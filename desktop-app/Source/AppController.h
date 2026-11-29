@@ -27,6 +27,7 @@
 #include "ui/shared/CommandPaletteController.h"
 #include "ui/shared/DataLifecycleController.h"
 #include "ui/shared/IntakeProgressHud.h"
+#include "ui/shared/GlassTooltipWindow.h"
 #include "ui/shared/KhensuLookAndFeel.h"
 #include "ui/shared/KhensuTheme.h" // ThemeListener
 #include "ui/shared/SessionStateStrip.h"
@@ -409,7 +410,7 @@ class AppController final : public juce::Component,
     AbControlStrip abControlStrip_{*this};
     static constexpr int kTopStripH = 40;
     juce::TextButton reportModeButton_{TRANS("Engineer Detail")};
-    juce::TooltipWindow tooltipWindow_{this}; // makes every setTooltip() in the app actually render
+    GlassTooltipWindow tooltipWindow_{this}; // makes every setTooltip() in the app actually render (LG-15: as glass)
     // Worker pools, session epoch, shutdown flag: drained first thing in
     // ~AppController, before any member a job could touch goes away.
     BackgroundRunner runner_;
@@ -485,7 +486,7 @@ class AppController final : public juce::Component,
     // freezes automatically under reduced motion or when unfocused).
     std::unique_ptr<juce::VBlankAttachment> smokeVBlank_;
     double lastSmokeFrameMs_ = 0.0;
-    float smokeAudioEnergy_ = 0.0f;
+    float smokeLevel_ = 0.0f; ///< LG-3: programme level 0..1 from momentary LUFS
 
     // Declared last - see ThemeListener's note on member ordering.
     ThemeListener themeListener_{[this] {

@@ -56,6 +56,9 @@ void CopilotOutputStage::prepareToPlay(double sampleRate, int samplesPerBlock, i
 
     lookaheadSamples_ = juce::jmax(1, static_cast<int>(std::round(sampleRate_ * 0.0015)));
     brickwall_.prepare(sampleRate_, preparedChannels_, lookaheadSamples_);
+    // Program-dependent release: fast after a transient, slow under held
+    // limiting, so sustained bass is not modulated by the gain.
+    brickwall_.setAutoRelease(true);
 
     oversampler_ = std::make_unique<juce::dsp::Oversampling<float>>(
         static_cast<size_t>(preparedChannels_), 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true);
@@ -65,16 +68,21 @@ void CopilotOutputStage::prepareToPlay(double sampleRate, int samplesPerBlock, i
     alignRing_.setSize(preparedChannels_, alignSamples_);
     alignRing_.clear();
     alignPos_ = 0;
-    previousUpsampledPeak_ = 0.0f;
+    previousUpsampledPeak_.fill(0.0f);
 
-    upsampledPeak_.assign(static_cast<size_t>(blockSize), 0.0f);
-    detectorPeak_.assign(static_cast<size_t>(blockSize), 0.0f);
+    for (auto& v : upsampledPeak_) v.assign(static_cast<size_t>(blockSize), 0.0f);
+    for (auto& v : detectorPeak_) v.assign(static_cast<size_t>(blockSize), 0.0f);
     abDryBuffer_.setSize(preparedChannels_, blockSize);
     abDryBuffer_.clear();
     // One second of hosted latency up front; reserveHostedLatency() grows it.
     abDryDelay_.prepare(sampleRate_, blockSize, preparedChannels_,
                         latencySamples() + static_cast<int>(std::ceil(sampleRate_)) + 8);
 
+    {
+        const auto kw = analysis::kWeightingCoefficients(sampleRate_);
+        for (auto& f : wetK_) f.setCoefficients(kw);
+        for (auto& f : dryK_) f.setCoefficients(kw);
+    }
     wetMs_ = dryMs_ = 0.0;
     matchGain_ = 1.0f;
     matchGainDb_.store(0.0f, std::memory_order_relaxed);
@@ -86,6 +94,7 @@ void CopilotOutputStage::prepareToPlay(double sampleRate, int samplesPerBlock, i
     lastAbMode_ = 0;
 
     fadeSamples_ = juce::jmax(1, static_cast<int>(std::round(sampleRate_ * kSwitchFadeSeconds)));
+    abBlend_.reset(sampleRate_, kBlendRampSeconds); // keeps the target, lands on it
     listenFrom_ = listenTo_ = Listen::Processed;
     listenFadePos_ = fadeSamples_;
 }
@@ -97,14 +106,17 @@ void CopilotOutputStage::resetState() noexcept
     abDryBuffer_.clear();
     alignRing_.clear();
     alignPos_ = 0;
-    previousUpsampledPeak_ = 0.0f;
+    previousUpsampledPeak_.fill(0.0f);
     if (oversampler_ != nullptr) oversampler_->reset();
+    for (auto& f : wetK_) f.reset();
+    for (auto& f : dryK_) f.reset();
     wetMs_ = dryMs_ = 0.0;
     matchGain_ = 1.0f;
     matchGainDb_.store(0.0f, std::memory_order_relaxed);
     dryPeak_.reset();
     deltaPeak_.reset();
     monitorTrimDb_.store(0.0f, std::memory_order_relaxed);
+    abBlend_.setCurrentAndTargetValue(abBlend_.getTargetValue());
 }
 
 void CopilotOutputStage::captureDry(const juce::AudioBuffer<float>& buffer, int /*abMode*/)
@@ -121,11 +133,12 @@ void CopilotOutputStage::captureDry(const juce::AudioBuffer<float>& buffer, int 
 
 void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBypass, bool limiterOn,
                                  float limiterThresholdDb, int abMode, int activeHostedLatency,
-                                 int reportedHostedLatency)
+                                 int reportedHostedLatency, float abBlend, float limiterLink)
 {
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
     if (numSamples <= 0) return;
+    abBlend_.setTargetValue(std::isfinite(abBlend) ? juce::jlimit(0.0f, 1.0f, abBlend) : 1.0f);
 
     // Fully bypassed (fade finished): the chain was skipped upstream.
     const bool bypassSettled = !needsProcessedPath(globalBypass);
@@ -136,10 +149,11 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
     const float ceiling = juce::Decibels::decibelsToGain(limiterThresholdDb);
     const int channels = juce::jmin(numChannels, preparedChannels_);
     const bool detectorReady = oversampler_ != nullptr && channels > 0
-                               && numSamples <= static_cast<int>(detectorPeak_.size());
+                               && numSamples <= static_cast<int>(detectorPeak_[0].size());
 
-    // 1. Upsampled peak per base-rate sample. Runs every block, also with the
-    //    limiter off, so the oversampler never holds stale state (CORE-02).
+    // 1. Upsampled peak per base-rate sample and channel (lim_link keys each
+    //    channel on its own peak). Runs every block, also with the limiter
+    //    off, so the oversampler never holds stale state (CORE-02).
     if (detectorReady) {
         juce::dsp::AudioBlock<const float> inputBlock(buffer.getArrayOfReadPointers(),
                                                       static_cast<size_t>(channels),
@@ -147,47 +161,54 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
         auto upsampled = oversampler_->processSamplesUp(inputBlock);
         const int factor = static_cast<int>(oversampler_->getOversamplingFactor());
         const int upsampledSamples = static_cast<int>(upsampled.getNumSamples());
-        for (int i = 0; i < numSamples; ++i) {
-            float peak = 0.0f;
-            for (int k = 0; k < factor; ++k) {
-                const int index = i * factor + k;
-                if (index < upsampledSamples)
-                    for (int c = 0; c < channels; ++c)
-                        peak = juce::jmax(peak, std::abs(upsampled.getSample(c, index)));
+        for (int c = 0; c < channels; ++c) {
+            float* peaks = upsampledPeak_[static_cast<size_t>(c)].data();
+            for (int i = 0; i < numSamples; ++i) {
+                float peak = 0.0f;
+                for (int k = 0; k < factor; ++k) {
+                    const int index = i * factor + k;
+                    if (index < upsampledSamples) peak = juce::jmax(peak, std::abs(upsampled.getSample(c, index)));
+                }
+                peaks[i] = peak;
             }
-            upsampledPeak_[static_cast<size_t>(i)] = peak;
         }
     }
 
     // 2. Delay the audio by alignSamples_ so it lines up with the detector,
-    //    and build the per-sample detector: the upsampled peaks covering this
-    //    sample and the span back to the previous one, plus the sample itself
-    //    (so the sample-peak ceiling holds exactly).
+    //    and build each channel's per-sample detector: the upsampled peaks
+    //    covering this sample and the span back to the previous one, plus the
+    //    sample itself (so the sample-peak ceiling holds exactly). Fully
+    //    linked, the limiter keys on the max of these - the single detector
+    //    of earlier versions, bit for bit.
     const int ringChannels = juce::jmin(channels, alignRing_.getNumChannels());
     for (int i = 0; i < numSamples; ++i) {
-        float samplePeak = 0.0f;
         for (int c = 0; c < ringChannels; ++c) {
             float* ring = alignRing_.getWritePointer(c);
             float* data = buffer.getWritePointer(c);
             const float delayed = ring[alignPos_];
             ring[alignPos_] = data[i];
             data[i] = delayed;
-            samplePeak = juce::jmax(samplePeak, std::abs(delayed));
+            if (detectorReady) {
+                const auto& up = upsampledPeak_[static_cast<size_t>(c)];
+                const float prev = i > 0 ? up[static_cast<size_t>(i - 1)] : previousUpsampledPeak_[static_cast<size_t>(c)];
+                detectorPeak_[static_cast<size_t>(c)][static_cast<size_t>(i)] =
+                    juce::jmax(std::abs(delayed), up[static_cast<size_t>(i)], prev);
+            }
         }
         alignPos_ = (alignPos_ + 1) % juce::jmax(1, alignSamples_);
-        if (detectorReady) {
-            const float up = upsampledPeak_[static_cast<size_t>(i)];
-            const float prev = i > 0 ? upsampledPeak_[static_cast<size_t>(i - 1)] : previousUpsampledPeak_;
-            detectorPeak_[static_cast<size_t>(i)] = juce::jmax(samplePeak, up, prev);
-        }
     }
-    if (detectorReady) previousUpsampledPeak_ = upsampledPeak_[static_cast<size_t>(numSamples - 1)];
+    if (detectorReady)
+        for (int c = 0; c < channels; ++c)
+            previousUpsampledPeak_[static_cast<size_t>(c)] =
+                upsampledPeak_[static_cast<size_t>(c)][static_cast<size_t>(numSamples - 1)];
     // Channels the stage was not prepared for cannot be aligned; silence them
     // (the limiter does the same) rather than pass them through early.
     for (int c = ringChannels; c < numChannels; ++c) buffer.clear(c, 0, numSamples);
 
-    brickwall_.process(buffer.getArrayOfWritePointers(), channels, numSamples, ceiling, limiterEnabled,
-                       detectorReady ? detectorPeak_.data() : nullptr);
+    brickwall_.setStereoLink(limiterLink);
+    const float* detectors[2] = {detectorPeak_[0].data(), detectorPeak_[1].data()};
+    brickwall_.processPerChannel(buffer.getArrayOfWritePointers(), channels, numSamples, ceiling, limiterEnabled,
+                                 detectorReady ? detectors : nullptr);
     {
         // VIZ-6b: the limiter's reduction at the end of the block (its gain
         // moves smoothly, so the block's last gain is its depth to within the
@@ -200,7 +221,10 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
     // The processor splits host blocks to the prepared size, so this only
     // trips for a caller that skipped prepareToPlay.
     const int abChannels = juce::jmin(numChannels, preparedChannels_, 2);
-    if (numSamples > abDryBuffer_.getNumSamples() || abChannels <= 0) return;
+    if (numSamples > abDryBuffer_.getNumSamples() || abChannels <= 0) {
+        abBlend_.skip(numSamples);
+        return;
+    }
 
     // Align the dry signal with what the host is told. When bypassed, the
     // hosted chain was skipped but its latency is still reported, so delay
@@ -216,6 +240,7 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
         for (int c = 0; c < abChannels; ++c) buffer.copyFrom(c, 0, abDryBuffer_.getReadPointer(c), numSamples);
         wasBypassSettled_ = true;
         monitorTrimDb_.store(0.0f, std::memory_order_relaxed);
+        abBlend_.skip(numSamples); // bypass hears no blend; keep its ramp in time
         return;
     }
     // Leaving bypass: the limiter/align delays still hold unprocessed input
@@ -226,14 +251,20 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
     if (wasBypassSettled_) bypassHold_ = latencySamples() + juce::jmax(0, reportedHostedLatency);
     wasBypassSettled_ = false;
 
-    // Running mean-squares of processed (B) and aligned dry (A).
+    // Running K-weighted mean-squares of processed (B) and aligned dry (A):
+    // the match follows loudness, so an EQ that lifts the lows is not turned
+    // down for power the ear barely weighs.
     double wetSum = 0.0, drySum = 0.0;
     for (int c = 0; c < abChannels; ++c) {
         const float* w = buffer.getReadPointer(c);
         const float* d = abDryBuffer_.getReadPointer(c);
+        auto& wk = wetK_[static_cast<size_t>(c)];
+        auto& dk = dryK_[static_cast<size_t>(c)];
         for (int i = 0; i < numSamples; ++i) {
-            wetSum += static_cast<double>(w[i]) * w[i];
-            drySum += static_cast<double>(d[i]) * d[i];
+            const double kw = wk.process(static_cast<double>(w[i]));
+            const double kd = dk.process(static_cast<double>(d[i]));
+            wetSum += kw * kw;
+            drySum += kd * kd;
         }
     }
     const double n = static_cast<double>(numSamples) * juce::jmax(1, abChannels);
@@ -243,6 +274,8 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
     // A non-finite EMA would otherwise disable matching until the next
     // prepare (AUDIT-025).
     if (!std::isfinite(wetMs_) || !std::isfinite(dryMs_)) {
+        for (auto& f : wetK_) f.reset();
+        for (auto& f : dryK_) f.reset();
         wetMs_ = dryMs_ = 0.0;
         matchGain_ = 1.0f;
     }
@@ -295,12 +328,14 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
                              abChannels > 1 ? abDryBuffer_.getReadPointer(1) : nullptr};
     // The trims of the last sample, for monitorTrimDb().
     float originalTrim = 1.0f, deltaTrim = 1.0f;
+    float blend = abBlend_.getCurrentValue();
 
     for (int i = 0; i < numSamples; ++i) {
         // Per-block linear ramp avoids zipper noise as the match moves.
         const float g =
             startGain + (targetGain - startGain) * static_cast<float>(i + 1) / static_cast<float>(numSamples);
         const bool abFading = listenFadePos_ < fadeSamples_;
+        blend = abBlend_.getNextValue();
         const float abT = abFading ? static_cast<float>(listenFadePos_ + 1) * fadeStep : 1.0f;
         if (bypassHold_ > 0)
             --bypassHold_;
@@ -339,6 +374,11 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
                 sides.blindProcessed = wet * originalTrim;
             }
             if (deltaCapped) sides.delta = juce::jlimit(-ceiling, ceiling, sides.delta * deltaTrim);
+            // A/B blend: the Processed position mixes the level-matched (and
+            // ceiling-capped) Original with the processed sample. Written as
+            // a weighted sum so blend 0 / 1 give A / B bit for bit; a mix of
+            // two sides under the ceiling stays under it.
+            if (blend < 1.0f) sides.processed = (1.0f - blend) * sides.original + blend * wet;
             float v = listenValue(listenTo_, sides);
             if (abFading) {
                 const float from = listenValue(listenFrom_, sides);
@@ -359,7 +399,8 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
     matchGain_ = targetGain;
     matchGainDb_.store(juce::Decibels::gainToDecibels(targetGain), std::memory_order_relaxed);
     float heardTrim = 1.0f;
-    if (listenTo_ == Listen::Original || listenTo_ == Listen::BlindProcessed)
+    if (listenTo_ == Listen::Original || listenTo_ == Listen::BlindProcessed
+        || (listenTo_ == Listen::Processed && blend < 1.0f)) // a blend carries the trimmed A
         heardTrim = originalTrim;
     else if (listenTo_ == Listen::Delta)
         heardTrim = deltaTrim;

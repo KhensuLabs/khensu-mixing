@@ -47,11 +47,11 @@ void SongTimelineView::MomentCard::paint(juce::Graphics& g)
 {
     const auto b = getLocalBounds().toFloat();
     g.setColour(KhensuTheme::shadowColour);
-    g.fillRoundedRectangle(b.translated(0.0f, 2.0f).reduced(1.0f), 6.0f);
+    g.fillRoundedRectangle(b.translated(0.0f, 2.0f).reduced(1.0f), KhensuTheme::radiusInset);
     g.setColour(KhensuTheme::bgOverlay);
-    g.fillRoundedRectangle(b.reduced(1.0f), 6.0f);
+    g.fillRoundedRectangle(b.reduced(1.0f), KhensuTheme::radiusInset);
     g.setColour(KhensuTheme::borderActive);
-    g.drawRoundedRectangle(b.reduced(1.5f), 6.0f, 1.0f);
+    g.drawRoundedRectangle(b.reduced(1.5f), KhensuTheme::radiusInset, 1.0f);
     title.setColour(juce::Label::textColourId, KhensuTheme::textPrimary);
 }
 

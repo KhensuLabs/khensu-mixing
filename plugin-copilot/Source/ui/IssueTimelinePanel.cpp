@@ -368,10 +368,7 @@ float IssueTimelinePanel::Strip::timeToX(double t) const noexcept
 void IssueTimelinePanel::Strip::paint(juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
-    g.setColour(PluginLookAndFeel::bgPanel);
-    g.fillRoundedRectangle(bounds, 3.0f);
-    g.setColour(PluginLookAndFeel::controlOutline);
-    g.drawRoundedRectangle(bounds.reduced(0.5f), 3.0f, 1.0f);
+    PluginLookAndFeel::drawGlassPanel(g, bounds, 3.0f); // LG-16
 
     const auto& issues = owner_.issues_;
     const int selected = owner_.list_.getSelectedRow();

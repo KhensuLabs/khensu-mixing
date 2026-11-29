@@ -1,4 +1,5 @@
 #include "CopilotCorrectiveDsp.h"
+#include <khensu/mixerchain/RecommendationDspMapper.h>
 
 namespace khensu {
 
@@ -84,6 +85,32 @@ void CopilotCorrectiveDsp::prepareToPlay(double sampleRate, int samplesPerBlock,
     for (auto& band : bands_) band.prepare(sampleRate_, preparedChannels_);
     transient_.prepare(sampleRate_);
     saturation_.prepare(sampleRate_);
+    // State v6: the oversampled saturation paths (allocated here, never on
+    // the audio thread). Linear-phase FIR half-bands. Their latency is a
+    // whole number of OVERSAMPLED samples but can be a fraction of a base
+    // sample; JUCE's integer-latency option rounds it with an all-pass that
+    // smears the phase near the top of the band, so instead the path is
+    // padded with whole samples at the high rate up to the next whole base
+    // sample - an exact delay the rest of the chain can match.
+    using Os = juce::dsp::Oversampling<float>;
+    satOs2_ = std::make_unique<Os>(static_cast<size_t>(preparedChannels_), 1, Os::filterHalfBandFIREquiripple, true, false);
+    satOs4_ = std::make_unique<Os>(static_cast<size_t>(preparedChannels_), 2, Os::filterHalfBandFIREquiripple, true, false);
+    satOs2_->initProcessing(static_cast<size_t>(kControlBlockSamples));
+    satOs4_->initProcessing(static_cast<size_t>(kControlBlockSamples));
+    osLatency_[0].store(0, std::memory_order_relaxed);
+    osPadSamples_[0] = 0;
+    for (int choice = 1; choice <= 2; ++choice) {
+        const double factor = choice == 1 ? 2.0 : 4.0;
+        const double raw = static_cast<double>((choice == 1 ? satOs2_ : satOs4_)->getLatencyInSamples());
+        const int whole = static_cast<int>(std::ceil(raw - 1.0e-6));
+        const double pad = (whole - raw) * factor;
+        jassert(std::abs(pad - std::round(pad)) < 1.0e-3 && pad < kMaxOsPad + 0.5);
+        osPadSamples_[static_cast<size_t>(choice)] = juce::jlimit(0, kMaxOsPad, static_cast<int>(std::lround(pad)));
+        osLatency_[static_cast<size_t>(choice)].store(whole, std::memory_order_relaxed);
+    }
+    jassert(osLatency_[2].load() <= kMaxChainLatency && osLatency_[1].load() <= kMaxChainLatency);
+    satOsDry_.setSize(preparedChannels_, 4 * kControlBlockSamples);
+    satOsStage_.prepare(sampleRate_ * 2.0);
     bassMono_.prepare(sampleRate_);
     deessSplit_.prepare(spec);
     comp_.prepare(spec);
@@ -102,6 +129,10 @@ void CopilotCorrectiveDsp::prepareToPlay(double sampleRate, int samplesPerBlock,
     outGain_.prepare(spec);
     dryWet_.prepare(spec);
     dryWet_.setMixingRule(juce::dsp::DryWetMixingRule::linear);
+    chainDryRing_.setSize(preparedChannels_, kMaxChainLatency);
+    chainDryDelayed_.setSize(preparedChannels_, blockSize);
+    chainDryRing_.clear();
+    chainDryPos_ = 0;
     outGain_.setRampDurationSeconds(kParamSmoothingSeconds);
 
     auto initSmooth = [this](juce::SmoothedValue<float>& value, float start) {
@@ -162,12 +193,107 @@ void CopilotCorrectiveDsp::prepareToPlay(double sampleRate, int samplesPerBlock,
     deessFade_.snap(loadSwitch(parameters_.deessOn));
     tsFade_.snap(loadSwitch(parameters_.tsOn));
     satFade_.snap(loadSwitch(parameters_.satOn));
+    satShape_ = wantedSatShape();
+    osGate_.step = fadeStep;
+    osGate_.snap(true);
+    osGateHold_ = 0;
     bassMonoFade_.snap(loadSwitch(parameters_.bassMonoOn));
     widthFade_.snap(loadSwitch(parameters_.widthOn));
 
     advanceSmoothers(0);
     updateCoefficients(true);
+    // Start the output gain and the chain dry/wet at their current values:
+    // reset() snaps a smoother to its target, and before the first block
+    // both targets were still the defaults (gain 0, so every start ramped in
+    // from silence over 20 ms - the path was not bit-exact at 0 dB).
+    outGain_.setGainDecibels(loadParam(parameters_.outGainDb));
+    dryWet_.setWetMixProportion(smChainMix_.getCurrentValue());
     reset();
+    activeOs_ = -1; // adopt the current choice (and its dry/wet latency) now
+    updateOversampling();
+}
+
+int CopilotCorrectiveDsp::pendingLatencySamples() const noexcept
+{
+    return latencyForOversampling(juce::roundToInt(loadParam(parameters_.satOversampling)));
+}
+
+void CopilotCorrectiveDsp::updateOversampling() noexcept
+{
+    // Audio thread (and prepare): a new choice switches the saturation path
+    // and moves every aligned path's delay with it. Allocation-free.
+    const int want = juce::jlimit(0, 2, juce::roundToInt(loadParam(parameters_.satOversampling)));
+    if (want == activeOs_) return;
+    activeOs_ = want;
+    if (want == 1 && satOs2_ != nullptr) satOs2_->reset();
+    if (want == 2 && satOs4_ != nullptr) satOs4_->reset();
+    for (auto& ch : osPadHistory_) ch.fill(0.0f);
+    if (want != 0) satOsStage_.prepare(sampleRate_ * (want == 1 ? 2.0 : 4.0));
+    const int latency = latencyForOversampling(want);
+    chainDryRing_.clear();
+    chainDryPos_ = 0;
+    activeLatency_.store(latency, std::memory_order_relaxed);
+}
+
+void CopilotCorrectiveDsp::padOversampled(juce::dsp::AudioBlock<float>& up) noexcept
+{
+    const int pad = osPadSamples_[static_cast<size_t>(juce::jlimit(0, 2, activeOs_))];
+    if (pad <= 0) return;
+    const auto n = static_cast<int>(up.getNumSamples());
+    const auto channels = juce::jmin(up.getNumChannels(), osPadHistory_.size());
+    for (size_t c = 0; c < channels; ++c) {
+        float* x = up.getChannelPointer(c);
+        auto& hist = osPadHistory_[c];
+        std::array<float, kMaxOsPad> tail{};
+        for (int i = 0; i < pad; ++i) tail[static_cast<size_t>(i)] = n - pad + i >= 0 ? x[n - pad + i] : 0.0f;
+        for (int i = n - 1; i >= pad; --i) x[i] = x[i - pad];
+        for (int i = 0; i < pad && i < n; ++i) x[i] = hist[static_cast<size_t>(i)];
+        hist = tail;
+    }
+}
+
+void CopilotCorrectiveDsp::delayChainDry(const juce::dsp::AudioBlock<float>& in, int latency) noexcept
+{
+    // A ring `latency` samples long per channel: each sample out is the one
+    // that went in `latency` samples earlier.
+    latency = juce::jlimit(1, kMaxChainLatency, latency);
+    const auto n = static_cast<int>(in.getNumSamples());
+    const auto channels = juce::jmin(static_cast<int>(in.getNumChannels()), chainDryRing_.getNumChannels());
+    int pos = chainDryPos_;
+    for (int c = 0; c < channels; ++c) {
+        const float* x = in.getChannelPointer(static_cast<size_t>(c));
+        float* ring = chainDryRing_.getWritePointer(c);
+        float* out = chainDryDelayed_.getWritePointer(c);
+        pos = chainDryPos_;
+        for (int i = 0; i < n; ++i) {
+            out[i] = ring[pos];
+            ring[pos] = x[i];
+            if (++pos >= latency) pos = 0;
+        }
+    }
+    chainDryPos_ = pos;
+}
+
+dsp::RealtimeSaturation::Settings CopilotCorrectiveDsp::saturationSettings() const noexcept
+{
+    dsp::RealtimeSaturation::Settings s;
+    s.driveDb = smSatDrive_.getCurrentValue();
+    s.warmth = smSatWarmth_.getCurrentValue();
+    s.mix = smSatMix_.getCurrentValue();
+    s.trimDb = smSatTrim_.getCurrentValue();
+    s.curve = satShape_.curve;
+    s.softClip = satShape_.softClip;
+    s.autoGain = satShape_.autoGain;
+    return s;
+}
+
+CopilotCorrectiveDsp::SatShape CopilotCorrectiveDsp::wantedSatShape() const noexcept
+{
+    SatShape shape;
+    shape.curve = juce::jlimit(0, dsp::saturation::kNumCurves - 1, juce::roundToInt(loadParam(parameters_.satCurve)));
+    shape.softClip = loadSwitch(parameters_.satSoftClip);
+    shape.autoGain = loadOr(parameters_.satAutoGain, 1.0f) > 0.5f;
+    return shape;
 }
 
 void CopilotCorrectiveDsp::applyCoefficientValues(StereoIIR& filter, const CoefficientValues& values) noexcept
@@ -223,6 +349,11 @@ void CopilotCorrectiveDsp::advanceSmoothers(int numSamples)
         filtersMoved |= advance(smBandQ_[i], legacy ? loadParam(bound_[i].q) : loadOr(bound_[i].q, kDefaultBandQ));
     }
     filtersMoved |= advance(smDeessFreq_, loadOr(parameters_.deessFreq, 6500.0f));
+    // MH-1: the bells' and shelves' design (matched unless the vintage switch
+    // is on); a change re-designs each band at once.
+    const auto design = loadSwitch(parameters_.eqVintage) ? dsp::EqDesign::Vintage : dsp::EqDesign::Matched;
+    for (auto& band : bands_)
+        band.setDesign(design);
     // A type or channel change rebuilds the band at once (a switch, not a ramp).
     for (int i = 0; i < kNumBands; ++i) {
         const auto k = static_cast<size_t>(i);
@@ -275,7 +406,7 @@ void CopilotCorrectiveDsp::advanceSmoothers(int numSamples)
     advance(smSatMix_, loadOr(parameters_.satMix, 1.0f));
     advance(smSatTrim_, loadOr(parameters_.satTrimDb, 0.0f));
     advance(smBassMonoFreq_, loadOr(parameters_.bassMonoFreq, dsp::RealtimeBassMono::kDefaultCrossoverHz));
-    advance(smWidth_, juce::jlimit(0.0f, 2.0f, loadOr(parameters_.widthAmount, 1.0f)));
+    advance(smWidth_, juce::jlimit(0.0f, mixerchain::kMaxStereoWidth, loadOr(parameters_.widthAmount, 1.0f)));
     bassMono_.setCrossover(smBassMonoFreq_.getCurrentValue());
 }
 
@@ -313,7 +444,20 @@ void CopilotCorrectiveDsp::readStageTargets() noexcept
     }
     multibandFade_.target = multiband ? 1.0f : 0.0f;
     target(tsFade_, loadSwitch(parameters_.tsOn), [this] { transient_.reset(); });
-    target(satFade_, loadSwitch(parameters_.satOn), [this] { saturation_.reset(); });
+    // A new curve / soft clip / auto gain is adopted at the stage's dry point:
+    // the stage fades to dry (kStageFadeSeconds), switches, and fades back,
+    // so a change during playback never steps the waveform.
+    bool satOn = loadSwitch(parameters_.satOn);
+    if (const auto want = wantedSatShape(); !(want == satShape_)) {
+        if (satFade_.value <= 0.0f)
+            satShape_ = want;
+        else
+            satOn = false;
+    }
+    target(satFade_, satOn, [this] {
+        saturation_.reset();
+        satOsStage_.reset();
+    });
     target(bassMonoFade_, loadSwitch(parameters_.bassMonoOn), [this] { bassMono_.reset(); });
     target(widthFade_, loadSwitch(parameters_.widthOn), [this] { width_.reset(smWidth_.getCurrentValue()); });
 }
@@ -332,10 +476,16 @@ void CopilotCorrectiveDsp::reset() noexcept
     compHigh_.reset();
     transient_.reset();
     saturation_.reset();
+    satOsStage_.reset();
+    if (satOs2_ != nullptr) satOs2_->reset();
+    if (satOs4_ != nullptr) satOs4_->reset();
+    for (auto& ch : osPadHistory_) ch.fill(0.0f);
     bassMono_.reset();
     width_.reset(smWidth_.getCurrentValue());
     outGain_.reset();
     dryWet_.reset();
+    chainDryRing_.clear();
+    chainDryPos_ = 0;
 }
 
 template <typename ProcessFn>
@@ -519,14 +669,40 @@ void CopilotCorrectiveDsp::processSubBlock(juce::dsp::AudioBlock<float> block)
         s.releaseMs = loadOr(parameters_.tsReleaseMs, 200.0f);
         withChannels(b, [this, &s](float* const* ch, int nch, int ns) { transient_.process(ch, nch, ns, s); });
     });
-    runStage(satFade_, block, [this, &withChannels](juce::dsp::AudioBlock<float>& b) {
-        dsp::RealtimeSaturation::Settings s;
-        s.driveDb = smSatDrive_.getCurrentValue();
-        s.warmth = smSatWarmth_.getCurrentValue();
-        s.mix = smSatMix_.getCurrentValue();
-        s.trimDb = smSatTrim_.getCurrentValue();
-        withChannels(b, [this, &s](float* const* ch, int nch, int ns) { saturation_.process(ch, nch, ns, s); });
-    });
+    if (activeOs_ == 0) {
+        runStage(satFade_, block, [this, &withChannels](juce::dsp::AudioBlock<float>& b) {
+            const auto s = saturationSettings();
+            withChannels(b, [this, &s](float* const* ch, int nch, int ns) { saturation_.process(ch, nch, ns, s); });
+        });
+    } else {
+        // State v6: oversampled. The block always goes up and down (the
+        // chain's latency must not depend on the stage switch); the curve
+        // and its crossfade run at the high rate, so the faded dry and the
+        // wet see the same filters and stay aligned.
+        auto& os = activeOs_ == 1 ? *satOs2_ : *satOs4_;
+        const size_t factor = activeOs_ == 1 ? 2 : 4;
+        const bool silent = satFade_.silent(), settled = satFade_.settledOn();
+        const auto baseN = block.getNumSamples();
+        if (!silent && !settled)
+            for (size_t i = 0; i < baseN; ++i) fadeGains_[i] = satFade_.next();
+        auto up = os.processSamplesUp(juce::dsp::AudioBlock<const float>(block));
+        padOversampled(up); // up to a whole base-rate sample of latency
+        if (!silent) {
+            const auto channels = up.getNumChannels(), un = up.getNumSamples();
+            juce::dsp::AudioBlock<float> dryAll(satOsDry_);
+            auto dry = dryAll.getSubsetChannelBlock(0, channels).getSubBlock(0, un);
+            if (!settled) dry.copyFrom(up);
+            const auto s = saturationSettings();
+            withChannels(up, [this, &s](float* const* ch, int nch, int ns) { satOsStage_.process(ch, nch, ns, s); });
+            if (!settled)
+                for (size_t c = 0; c < channels; ++c) {
+                    float* out = up.getChannelPointer(c);
+                    const float* in = dry.getChannelPointer(c);
+                    for (size_t i = 0; i < un; ++i) out[i] = in[i] + fadeGains_[i / factor] * (out[i] - in[i]);
+                }
+        }
+        os.processSamplesDown(block);
+    }
     runStage(bassMonoFade_, block, [this, &withChannels](juce::dsp::AudioBlock<float>& b) {
         withChannels(b, [this](float* const* ch, int nch, int ns) { bassMono_.process(ch, nch, ns); });
     });
@@ -555,10 +731,33 @@ void CopilotCorrectiveDsp::process(juce::AudioBuffer<float>& buffer, bool bypass
     juce::dsp::AudioBlock<float> block(buffer);
     auto processBlock = block.getSubsetChannelBlock(0, channels);
 
+    // A new oversampling choice moves the whole chain's delay, which no
+    // crossfade inside the chain can hide: the output fades out over
+    // kStageFadeSeconds, the path switches on the next block, and it fades
+    // back in.
+    const int wantOs = juce::jlimit(0, 2, juce::roundToInt(loadParam(parameters_.satOversampling)));
+    if (wantOs != activeOs_ && osGate_.value <= 0.0f) {
+        updateOversampling(); // before the dry side is delayed
+        // Stay silent until the new path's delay line has filled (and its
+        // half-bands settled), or the signal would arrive as a step part-way
+        // up the fade.
+        osGateHold_ = activeLatency_.load(std::memory_order_relaxed) + 2 * kControlBlockSamples;
+    }
+    osGate_.target = wantOs != activeOs_ ? 0.0f : 1.0f;
     smChainMix_.setTargetValue(parameters_.chainMix != nullptr ? loadParam(parameters_.chainMix) : 1.0f);
     smChainMix_.skip(numSamples);
     dryWet_.setWetMixProportion(smChainMix_.getCurrentValue());
-    dryWet_.pushDrySamples(processBlock);
+    // State v6: with the saturation oversampling, the dry side waits as long
+    // as the processed side; otherwise the input goes in untouched.
+    const int chainLatency = activeLatency_.load(std::memory_order_relaxed);
+    if (chainLatency > 0) {
+        delayChainDry(processBlock, chainLatency);
+        dryWet_.pushDrySamples(juce::dsp::AudioBlock<float>(chainDryDelayed_)
+                                   .getSubsetChannelBlock(0, channels)
+                                   .getSubBlock(0, static_cast<size_t>(numSamples)));
+    } else {
+        dryWet_.pushDrySamples(processBlock);
+    }
     deessBlockMaxGr_ = 0.0f;
 
     for (int start = 0; start < numSamples; start += kControlBlockSamples) {
@@ -567,6 +766,17 @@ void CopilotCorrectiveDsp::process(juce::AudioBuffer<float>& buffer, bool bypass
     }
 
     dryWet_.mixWetSamples(processBlock);
+    if (!osGate_.settledOn() || osGateHold_ > 0) {
+        const auto nch = processBlock.getNumChannels();
+        for (int i = 0; i < numSamples; ++i) {
+            float g = 0.0f;
+            if (osGateHold_ > 0)
+                --osGateHold_;
+            else
+                g = osGate_.next();
+            for (size_t c = 0; c < nch; ++c) processBlock.getChannelPointer(c)[i] *= g;
+        }
+    }
     deessReductionDb_.store(deessBlockMaxGr_, std::memory_order_relaxed);
 }
 

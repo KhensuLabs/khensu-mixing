@@ -413,9 +413,9 @@ void SignalFlowRackPanel::paintCanvas(juce::Graphics& g)
         const bool on = moduleOn(static_cast<int>(i));
         auto r = m.bounds.toFloat().reduced(0.5f);
         g.setColour(KhensuTheme::bgRaised.withAlpha(on ? 0.75f : 0.4f));
-        g.fillRoundedRectangle(r, 6.0f);
+        g.fillRoundedRectangle(r, KhensuTheme::radiusInset);
         g.setColour(on ? KhensuTheme::borderActive.withAlpha(0.6f) : KhensuTheme::borderSubtle);
-        g.drawRoundedRectangle(r, 6.0f, 1.0f);
+        g.drawRoundedRectangle(r, KhensuTheme::radiusInset, 1.0f);
 
         // Title, right of the power switch.
         auto header = m.bounds.withHeight(kModuleHeaderH).reduced(kModulePad - 2, 5);

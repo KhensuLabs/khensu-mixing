@@ -87,8 +87,11 @@ void PlaybackEngine::AbMixer::getNextAudioBlock(const juce::AudioSourceChannelIn
     const bool alt = altActive_.load(std::memory_order_acquire);
     // Keep the alternate on the main deck's sample: both read from here on in
     // the same callback, so they cannot drift apart by a block.
-    if (alt && resync_.exchange(false, std::memory_order_acq_rel))
-        alt_.setNextReadPosition(main_.getNextReadPosition());
+    // ALIGN-1: plus the measured offset when B is a shifted copy of A.
+    if (alt && resync_.exchange(false, std::memory_order_acq_rel)) {
+        const auto shift = (juce::int64)std::llround(offsetSec_.load(std::memory_order_acquire) * sampleRate_);
+        alt_.setNextReadPosition(juce::jmax((juce::int64)0, main_.getNextReadPosition() + shift));
+    }
     main_.getNextAudioBlock(info);
     if (info.buffer == nullptr || info.numSamples <= 0) return;
 
@@ -231,6 +234,12 @@ bool PlaybackEngine::isPlaying() const { return transportSource_.isPlaying(); }
 void PlaybackEngine::setGain(float linear) { transportSource_.setGain(linear); }
 void PlaybackEngine::setAlternateGain(float linear) { altTransport_.setGain(linear); }
 
+void PlaybackEngine::setAlternateOffsetSeconds(double seconds) noexcept
+{
+    mixer_.setOffsetSeconds(std::isfinite(seconds) ? seconds : 0.0);
+    if (hasAlternate()) mixer_.requestResync();
+}
+
 double PlaybackEngine::loadFile(const juce::File& file)
 {
     clearSource();
@@ -273,6 +282,7 @@ double PlaybackEngine::loadAlternate(const juce::File& file)
     altTransport_.setSource(altBufferingSource_.get(), 0, nullptr, sampleRate, juce::jmax(2, channels));
     altTransport_.setPosition(transportSource_.getCurrentPosition());
     mixer_.snapTo(0.0f); // the main deck stays the audible one
+    mixer_.setOffsetSeconds(0.0); // ALIGN-1: sample-locked until an offset is measured
     mixer_.requestResync();
     mixer_.setAltActive(true);
     altLoaded_.store(true, std::memory_order_release);

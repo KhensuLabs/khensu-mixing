@@ -128,7 +128,8 @@ class SpectralDenoiseStage final : public ChainStage {
   public:
     SpectralDenoiseStage(double reductionDb, double sensitivity, int numChannels, int exactProfileFrames)
         : numChannels_(numChannels), sensitivity_(sensitivity),
-          floorPow_(std::pow(10.0, -std::abs(reductionDb) / 10.0)), exactFrames_(exactProfileFrames), fft_(kFftSize)
+          floorPow_(std::pow(10.0, -std::abs(reductionDb) / 10.0)), neutral_(reductionDb == 0.0),
+          exactFrames_(exactProfileFrames), fft_(kFftSize)
     {
         window_.resize(kFftSize);
         for (int i = 0; i < kFftSize; ++i) // np.hanning(n + 1)[:-1]: periodic
@@ -141,7 +142,7 @@ class SpectralDenoiseStage final : public ChainStage {
         }
     }
 
-    bool needsProfile() const override { return true; }
+    bool needsProfile() const override { return !neutral_; }
 
     void profile(const PlanarBlock& in) override
     {
@@ -216,8 +217,10 @@ class SpectralDenoiseStage final : public ChainStage {
     };
 
     /// No profile (a caller that skipped the pass) or a track shorter than
-    /// one frame: the service returns those unchanged.
-    bool bypass() const noexcept { return !profiled_ || profiledSamples_ < kFftSize; }
+    /// one frame: the service returns those unchanged. So does reduction 0
+    /// (a floor of 1 still smooths the edge bins and resynthesises): an exact
+    /// bypass.
+    bool bypass() const noexcept { return neutral_ || !profiled_ || profiledSamples_ < kFftSize; }
 
     void startRender()
     {
@@ -302,6 +305,7 @@ class SpectralDenoiseStage final : public ChainStage {
 
     int numChannels_;
     double sensitivity_, floorPow_;
+    bool neutral_;
     int exactFrames_;
     RealFft fft_;
     std::vector<double> window_, frame_, out_, power_, gain_, smooth_;

@@ -8,8 +8,9 @@
 //
 //   HighpassFilter / LowpassFilter  causal Butterworth, order = slope / 6
 //                                   (dsp_filters.butterworth_filter)
-//   PeakFilter / LowShelfFilter /   pedalboard's (JUCE) RBJ biquads
-//   HighShelfFilter
+//   PeakFilter / LowShelfFilter /   matched (analogue-shaped) biquads,
+//   HighShelfFilter                 or the RBJ cookbook with vintage = 1
+//                                   (dsp_eq.py; IirDesign.h, MH-1)
 //   Compressor                      pedalboard's (juce::dsp::Compressor):
 //                                   peak ballistics, per channel, no knee
 //   DeEsser                         dsp_dynamics._apply_deesser: zero-phase
@@ -30,6 +31,7 @@
 //   DynamicEQ, MultibandCompressor, MidSideProcessor, Exciter, BassMonoMaker,
 //   NoiseGate (ENH-6)               see ExtendedChainStages.h; DynamicEQ can
 //                                   key on a second signal (attachKey)
+//   UpwardExpander, PhaseRotation   see ExtendedChainStages.h (T3-A / T3-B)
 //
 // So every effect buildRecommendationChain emits renders natively. Everything
 // else (reverbs, ...) needs the engine: prepare() refuses the chain and names
@@ -70,6 +72,9 @@ struct PlanarBlock {
 
 /// True when the native renderer implements `effect`.
 bool isNativeChainEffect(const std::string& effect);
+/// Every effect the native renderer implements, in its parameter table's
+/// order (tests enumerate it so a new stage cannot be skipped silently).
+std::vector<std::string> nativeChainEffects();
 /// The effects of `chain` only the engine can render (empty: all native).
 std::vector<std::string> effectsNeedingEngine(const std::vector<ChainStageSpec>& chain);
 /// dsp.chain_output_ceiling_dbtp: the last Limiter's threshold_db (or

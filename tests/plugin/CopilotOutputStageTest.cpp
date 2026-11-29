@@ -69,6 +69,31 @@ TEST_CASE("A/B Original side is loudness matched to the processed side", "[plugi
     CHECK(stage.matchGainDb() == Catch::Approx(6.02f).margin(0.1f));
 }
 
+TEST_CASE("A/B level match follows loudness, not raw power", "[plugin][kweighting]")
+{
+    // "Processing" adds a 30 Hz sine as strong as the 997 Hz one. Raw power
+    // doubles (+3 dB), but the ear barely weighs 30 Hz: BS.1770 puts the
+    // loudness change near +0.5 dB, so the Original must not be pushed up
+    // by the whole 3 dB the RMS match used to give it.
+    CopilotOutputStage stage;
+    stage.prepareToPlay(kRate, kBlock, 2);
+    int phase = 0;
+    juce::AudioBuffer<float> buf(2, kBlock);
+    for (int block = 0; block < 2000; ++block) {
+        const int start = phase;
+        fillSine(buf, 0.1f, phase);
+        stage.captureDry(buf, 1);
+        for (int i = 0; i < kBlock; ++i) {
+            const float bass = 0.1f * static_cast<float>(
+                std::sin(2.0 * juce::MathConstants<double>::pi * 30.0 * (start + i) / kRate));
+            for (int c = 0; c < 2; ++c) buf.setSample(c, i, buf.getSample(c, i) + bass);
+        }
+        stage.process(buf, false, false, 0.0f, /*Original*/ 1, 0);
+    }
+    CHECK(stage.matchGainDb() > 0.2f);
+    CHECK(stage.matchGainDb() < 1.0f);
+}
+
 TEST_CASE("Processed mode output is not altered by level matching", "[plugin][audit]")
 {
     CopilotOutputStage stage;

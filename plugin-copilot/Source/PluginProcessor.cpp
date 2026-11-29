@@ -172,6 +172,8 @@ KhensuCopilotProcessor::KhensuCopilotProcessor()
     pDeessThreshDb_ = apvts_.getRawParameterValue(ParamIDs::deessThreshDb);
     pDeessRangeDb_ = apvts_.getRawParameterValue(ParamIDs::deessRangeDb);
     pFixAmount_ = apvts_.getRawParameterValue(ParamIDs::fixAmount);
+    pAbBlend_ = apvts_.getRawParameterValue(ParamIDs::abBlend);
+    pLimLink_ = apvts_.getRawParameterValue(ParamIDs::limLink);
 
     // Any change to an AI-set parameter that did not come from setParamFromAI
     // clears its AI dot (PLG-20): typed values, arrow keys, host automation
@@ -277,6 +279,11 @@ KhensuCopilotProcessor::KhensuCopilotProcessor()
     dspParams.bassMonoFreq = apvts_.getRawParameterValue(ParamIDs::bassMonoFreq);
     dspParams.widthOn = apvts_.getRawParameterValue(ParamIDs::widthOn);
     dspParams.widthAmount = apvts_.getRawParameterValue(ParamIDs::widthAmount);
+    dspParams.eqVintage = apvts_.getRawParameterValue(ParamIDs::eqVintage);
+    dspParams.satCurve = apvts_.getRawParameterValue(ParamIDs::satCurve);
+    dspParams.satSoftClip = apvts_.getRawParameterValue(ParamIDs::satSoftClip);
+    dspParams.satAutoGain = apvts_.getRawParameterValue(ParamIDs::satAutoGain);
+    dspParams.satOversampling = apvts_.getRawParameterValue(ParamIDs::satOversampling);
     correctiveDsp_.bindParameters(dspParams);
 
     // Transport sync: owned worker POSTs playhead + meter state at ~5 Hz so the
@@ -471,8 +478,36 @@ juce::AudioProcessorValueTreeState::ParameterLayout KhensuCopilotProcessor::crea
     layout.add(std::make_unique<FloatParam>(ParamIDs::bassMonoFreq, "Bass Mono Freq", logRange(40.0f, 300.0f), 120.0f,
                                             logAttributes));
     layout.add(std::make_unique<BoolParam>(ParamIDs::widthOn, "Width On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::widthAmount, "Width",
-                                            juce::NormalisableRange<float>(0.0f, 2.0f, 0.01f), 1.0f));
+    // STU-16: x0-5 (was x0-2): undoing a side cut to a fifth needs up to x5.
+    // Skewed so unity stays at the centre of the knob and of a host's
+    // automation lane; the state stores real values, so no migration.
+    auto widthRange = juce::NormalisableRange<float>(0.0f, mixerchain::kMaxStereoWidth, 0.01f);
+    widthRange.setSkewForCentre(1.0f);
+    layout.add(std::make_unique<FloatParam>(ParamIDs::widthAmount, "Width", widthRange, 1.0f));
+    // ---- State v6: the A/B blend (monitoring), appended so no earlier
+    // parameter moves. A v5 state loads it at its default 1 (= B, the
+    // processed output), which is how v5 sounded - no migration needed.
+    layout.add(std::make_unique<FloatParam>(ParamIDs::abBlend, "A/B Blend",
+                                            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f, percentAttributes));
+    // ---- State v6 (MH-1): the EQ bands' design - off = the matched design
+    // (keeps a bell's shape up to Nyquist), on = the RBJ cookbook biquad every
+    // band ran up to v5. migrateState turns it on for a v5 state.
+    layout.add(std::make_unique<BoolParam>(ParamIDs::eqVintage, "EQ Vintage Curve", false));
+    // ---- State v6: the saturation character (khensu/dsp/SaturationCurves.h)
+    // and the live stage's oversampling. Auto gain is on for a new instance;
+    // migrateState turns it off for a v5 state, which sounds as it did.
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        ParamIDs::satCurve, "Saturation Curve",
+        juce::StringArray{"Classic", "Pure 2nd", "2nd-dominant", "Balanced 2nd+3rd", "Odd only"}, 0));
+    layout.add(std::make_unique<BoolParam>(ParamIDs::satSoftClip, "Saturation Soft Clip", false));
+    layout.add(std::make_unique<BoolParam>(ParamIDs::satAutoGain, "Saturation Auto Gain", true));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(ParamIDs::satOversampling, "Saturation Oversampling",
+                                                            juce::StringArray{"Off", "2x", "4x"}, 0));
+    // The output limiter's stereo link, appended last so no parameter moves.
+    // 100 % (the default) is the fully linked limiter every earlier state
+    // ran, so an old project sounds as it did.
+    layout.add(std::make_unique<FloatParam>(ParamIDs::limLink, "Limiter Stereo Link",
+                                            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f, percentAttributes));
     return layout;
 }
 
@@ -596,6 +631,13 @@ void KhensuCopilotProcessor::setMixHubRoleOverride(const juce::String& role)
     markNonParameterStateChanged();
 }
 
+mixerchain::FixTarget KhensuCopilotProcessor::fixTarget() const
+{
+    const auto chosen = mixHubTap_.getRoleOverride();
+    const auto role = chosen.isNotEmpty() ? chosen : mixhub::guessRole(mixHubTap_.getTrackName(), mixhub::silentBands());
+    return role == mixhub::kMixBusRole ? mixerchain::FixTarget::Master : mixerchain::FixTarget::Mix;
+}
+
 juce::String KhensuCopilotProcessor::getInstanceId() const
 {
     const juce::ScopedLock sl(instanceIdLock_);
@@ -649,6 +691,26 @@ void KhensuCopilotProcessor::migrateState(juce::ValueTree& state, int fromVersio
     // changed, so the saved values (and a host's automation) still land.
     if (fromVersion < 5) {
         // (no-op)
+    }
+    // v5 -> v6 (MH-1): the EQ bands moved to the matched design; a project
+    // saved before keeps the cookbook curve it was mixed with.
+    if (fromVersion < 6) {
+        auto vintage = state.getChildWithProperty("id", juce::String(ParamIDs::eqVintage));
+        if (!vintage.isValid()) {
+            vintage = juce::ValueTree("PARAM");
+            vintage.setProperty("id", juce::String(ParamIDs::eqVintage), nullptr);
+            state.appendChild(vintage, nullptr);
+        }
+        vintage.setProperty("value", 1.0f, nullptr);
+        // v5 -> v6: the saturation's drive raised its level; keep it doing so
+        // (auto gain off) for a project saved before.
+        auto autoGain = state.getChildWithProperty("id", juce::String(ParamIDs::satAutoGain));
+        if (!autoGain.isValid()) {
+            autoGain = juce::ValueTree("PARAM");
+            autoGain.setProperty("id", juce::String(ParamIDs::satAutoGain), nullptr);
+            state.appendChild(autoGain, nullptr);
+        }
+        autoGain.setProperty("value", 0.0f, nullptr);
     }
     state.setProperty(kStateVersionId, kStateVersion, nullptr);
 }
@@ -792,6 +854,11 @@ void KhensuCopilotProcessor::processChunk(juce::AudioBuffer<float>& buffer, bool
     const bool skipChain = !outputStage_.needsProcessedPath(globalBypass);
 
     correctiveDsp_.process(buffer, skipChain, nSamples);
+    // State v6: the saturation's oversampling delays the corrective chain;
+    // a new choice is reported to the host from the message thread.
+    const int chainLatency = correctiveDsp_.activeLatencySamples();
+    const int reportedChainLatency = reportedChainLatency_.load(std::memory_order_relaxed);
+    if (correctiveDsp_.pendingLatencySamples() != reportedChainLatency) triggerAsyncUpdate();
 
     // ---- Hosted third-party plugin chain -------------------------------------
     // The manager owns snapshot publication, partial-wet compensation, and
@@ -808,9 +875,12 @@ void KhensuCopilotProcessor::processChunk(juce::AudioBuffer<float>& buffer, bool
         outputStage_.resetState();
     }
 
+    // The A/B blend is monitoring: offline renders hear B, as with the switch.
+    const float abBlend = isNonRealtime() || pAbBlend_ == nullptr ? 1.0f : pAbBlend_->load(std::memory_order_relaxed);
     outputStage_.process(buffer, globalBypass, pLimOn_->load(std::memory_order_relaxed) > 0.5f,
-                         pLimThreshDb_->load(std::memory_order_relaxed), abMode, activeHostedLatency,
-                         reportedHostedLatency_.load(std::memory_order_relaxed));
+                         pLimThreshDb_->load(std::memory_order_relaxed), abMode, activeHostedLatency + chainLatency,
+                         reportedHostedLatency_.load(std::memory_order_relaxed) + reportedChainLatency, abBlend,
+                         pLimLink_ != nullptr ? pLimLink_->load(std::memory_order_relaxed) : 1.0f);
 
     realtimeTelemetry_.process(buffer);
 
@@ -1470,12 +1540,17 @@ void KhensuCopilotProcessor::updateLatency()
     // to the whole chain, so what is reported is what is compensated.
     hostedPlugins_.reserveDryLines();
     const int hosted = hostedPlugins_.getActiveLatency();
-    outputStage_.reserveHostedLatency(hosted);
+    // State v6: the corrective chain's latency (the saturation's
+    // oversampling) sits in front of the hosted chain; the A/B and bypass
+    // dry lines cover both, so the line is reserved for its maximum.
+    const int chain = correctiveDsp_.pendingLatencySamples();
+    outputStage_.reserveHostedLatency(hosted + CopilotCorrectiveDsp::kMaxChainLatency);
+    reportedChainLatency_.store(chain, std::memory_order_relaxed);
     // The audio thread needs this for latency-aligned bypass and must not
     // take the chain manager's lock, so publish it atomically.
     reportedHostedLatency_.store(hosted, std::memory_order_relaxed);
     hostedTailSeconds_.store(hostedPlugins_.getTailLengthSeconds(), std::memory_order_relaxed);
-    setLatencySamples(outputStage_.latencySamples() + hosted);
+    setLatencySamples(outputStage_.latencySamples() + hosted + chain);
 }
 
 void KhensuCopilotProcessor::handleAsyncUpdate()
@@ -1633,7 +1708,7 @@ KhensuCopilotProcessor::LiveFixResult KhensuCopilotProcessor::applyLiveFix(const
         const auto it = base.find(id);
         return it != base.end() ? it->second : 0.0f;
     };
-    result.mapped = mixerchain::mapRecommendationToDsp(rec, getFixAmount(), baseOf);
+    result.mapped = mixerchain::mapRecommendationToDsp(rec, getFixAmount(), baseOf, fixTarget());
     if (requireSafe) {
         result.blockedReason = autoApplyBlockReason(rec);
         if (result.blockedReason.isNotEmpty()) return result;
@@ -1659,7 +1734,7 @@ KhensuCopilotProcessor::ApplyAllResult KhensuCopilotProcessor::applyAllSafeFixes
         const auto it = base.find(id);
         return it != base.end() ? it->second : 0.0f;
     };
-    result.batch = copilot::combineFixes(recs, getFixAmount(), baseOf, true);
+    result.batch = copilot::combineFixes(recs, getFixAmount(), baseOf, true, fixTarget());
     if (result.batch.empty()) return result;
     std::vector<Recommendation> applied;
     for (const auto& id : result.batch.appliedIds)
@@ -1705,14 +1780,14 @@ void KhensuCopilotProcessor::reapplyLiveFix()
     const float amount = getFixAmount();
     if (amount < 0.005f) {
         // Amount 0: the parameters the fix touches go back to before it.
-        for (const auto& [id, value] : copilot::combineFixes(liveFixes_, 1.0f, baseOf, false).values) {
+        for (const auto& [id, value] : copilot::combineFixes(liveFixes_, 1.0f, baseOf, false, fixTarget()).values) {
             juce::ignoreUnused(value);
             setParamFromUi(id.c_str(), baseOf(id));
             clearAiSet(id.c_str());
         }
         return;
     }
-    for (const auto& [id, value] : copilot::combineFixes(liveFixes_, amount, baseOf, false).values)
+    for (const auto& [id, value] : copilot::combineFixes(liveFixes_, amount, baseOf, false, fixTarget()).values)
         if (std::abs(readPlain(id.c_str()) - value) > 1.0e-5f || !isAiSet(id.c_str())) setParamFromAI(id.c_str(), value);
 }
 

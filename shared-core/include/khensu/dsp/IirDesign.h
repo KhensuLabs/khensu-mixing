@@ -7,7 +7,20 @@
 //   * peak / low shelf / high shelf = juce::dsp::IIR::Coefficients'
 //     makePeakFilter / makeLowShelf / makeHighShelf, which is what
 //     pedalboard's PeakFilter / LowShelfFilter / HighShelfFilter run (RBJ
-//     cookbook, gain factor 10^(dB/20), A = sqrt(gain factor)).
+//     cookbook, gain factor 10^(dB/20), A = sqrt(gain factor)) - kept as
+//     the "vintage" EQ design;
+//   * matched peak / low shelf / high shelf (the default EQ design, MH-1):
+//     the same analogue prototypes as the cookbook, but with the poles
+//     mapped exactly (impulse invariance, z = e^(sT)) and the numerator
+//     solved so |H| equals the analogue |H| at DC, at the corner and at
+//     Nyquist (Vicanek, "Matched Second Order Digital Filters", 2016). The
+//     cookbook's bilinear transform squashes a bell or shelf near Nyquist
+//     ("cramping": +12 dB at 15 kHz gives +3 dB at 18 kHz at 44.1 kHz);
+//     the matched design keeps the analogue shape there with no latency and
+//     no oversampling. A cut is the exact reciprocal of the matching boost
+//     (low shelf, peak) and a high-shelf boost the reciprocal of its cut, so
+//     the poles always sit at or below the corner. Gain 0 is an exact
+//     bypass in both designs. The service's copy is copilot/dsp_eq.py.
 // THREAD_CONTEXT(Any) - pure functions and plain value types.
 #include <vector>
 
@@ -46,9 +59,25 @@ enum class ButterworthType { Lowpass, Highpass, Bandpass };
 std::vector<BiquadCoefficients> butterworth(ButterworthType type, int order, double sampleRate, double lowHz,
                                             double highHz = 0.0);
 
-/// juce::dsp::IIR::Coefficients::makePeakFilter / makeLowShelf / makeHighShelf.
+/// juce::dsp::IIR::Coefficients::makePeakFilter / makeLowShelf / makeHighShelf
+/// (the "vintage" cookbook design).
 BiquadCoefficients peakFilter(double sampleRate, double frequencyHz, double q, double gainDb) noexcept;
 BiquadCoefficients lowShelf(double sampleRate, double frequencyHz, double q, double gainDb) noexcept;
 BiquadCoefficients highShelf(double sampleRate, double frequencyHz, double q, double gainDb) noexcept;
+
+enum class EqShape { Peak, LowShelf, HighShelf };
+enum class EqDesign { Matched, Vintage };
+
+/// The matched (analogue-shaped) design of `shape` - see the file comment.
+BiquadCoefficients matchedEq(EqShape shape, double sampleRate, double frequencyHz, double q, double gainDb) noexcept;
+
+/// The EQ band every surface runs (renderer, live stages, plugin, drawn
+/// curve): `design` picks matched (default) or the vintage cookbook biquad.
+/// Gain 0 returns the exact identity section.
+BiquadCoefficients eqBand(EqShape shape, EqDesign design, double sampleRate, double frequencyHz, double q,
+                          double gainDb) noexcept;
+
+/// |H(e^jw)| of one section at `frequencyHz`.
+double magnitudeAt(const BiquadCoefficients& c, double frequencyHz, double sampleRate) noexcept;
 
 } // namespace khensu::dsp

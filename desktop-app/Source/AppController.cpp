@@ -106,8 +106,15 @@ AppController::AppController() : commandPaletteController_(*this, *this), playba
         const auto s = OnlineSettings::load(juce::File(juce::String(AppPaths::dataDirectory())));
         LiquidSmokeBackdrop::setAmbientMotionEnabled(s.ambientBackdrop);
     }
-    playback_.addRealTimeMeterListener(this, [this](float lp, float rp, float, float, float, float) {
-        smokeAudioEnergy_ = juce::jlimit(0.0f, 1.0f, juce::jmax(lp, rp));
+    playback_.addRealTimeMeterListener(this, [this](float lp, float rp, float momLufs, float, float, float) {
+        // LG-3: the smoke follows the programme LEVEL (momentary loudness: a
+        // K-weighted 400 ms mean square, i.e. RMS-like), not the sample peak,
+        // which twitched on every transient. -30 LUFS -> 0, -4 LUFS -> 1.
+        // Before the loudness window fills, fall back to the peak in dB.
+        if (std::isfinite(momLufs) && momLufs > -70.0f)
+            smokeLevel_ = juce::jlimit(0.0f, 1.0f, (momLufs + 30.0f) / 26.0f);
+        else
+            smokeLevel_ = juce::jlimit(0.0f, 1.0f, (juce::Decibels::gainToDecibels(juce::jmax(lp, rp), -100.0f) + 40.0f) / 40.0f) * 0.6f;
     });
     smokeVBlank_ = std::make_unique<juce::VBlankAttachment>(this, [this] { onSmokeVBlank(); });
     // Playback starts at the transport slider's level. Applied here, once every
@@ -629,16 +636,27 @@ void AppController::timerCallback()
 
 void AppController::onSmokeVBlank()
 {
-    if (!isShowing() || !LiquidSmokeBackdrop::shouldAnimate()) return;
-    if (!juce::Process::isForegroundProcess()) return;
+    if (!isShowing()) return;
+    auto& smoke = LiquidSmokeBackdrop::instance();
+    // LG-4: animate only while one of the app's own windows is active (the
+    // main window, a popped-out card, a dialog) - not merely while the
+    // process is in front - and with ambient motion on and reduced motion
+    // off. Otherwise freeze on the chosen rest frame, repainting once.
+    const bool appWindowActive = juce::TopLevelWindow::getActiveTopLevelWindow() != nullptr;
+    if (!appWindowActive || !LiquidSmokeBackdrop::shouldAnimate()) {
+        lastSmokeFrameMs_ = 0.0;
+        if (smoke.freezeToRestFrame()) repaint();
+        return;
+    }
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
     // ~25 FPS (40 ms) keeps CPU negligible while looking silky at slow smoke speeds.
     if (lastSmokeFrameMs_ > 0.0 && (nowMs - lastSmokeFrameMs_) < 38.0) return;
     const float dt = lastSmokeFrameMs_ > 0.0 ? static_cast<float>((nowMs - lastSmokeFrameMs_) / 1000.0) : 0.04f;
     lastSmokeFrameMs_ = nowMs;
-    const float energy = playback_.isPlaying() ? smokeAudioEnergy_ : 0.0f;
-    LiquidSmokeBackdrop::instance().advance(dt, energy);
-    repaint();
+    const float level = playback_.isPlaying() ? smokeLevel_ : 0.0f;
+    const auto before = smoke.generation();
+    smoke.advance(dt, level);
+    if (smoke.generation() != before) repaint();
 }
 
 void AppController::paint(juce::Graphics& g)

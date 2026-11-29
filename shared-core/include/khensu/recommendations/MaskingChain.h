@@ -99,4 +99,33 @@ inline std::optional<MaskingDynamicEq> maskingDynamicEq(const Recommendation& re
     return out;
 }
 
+// ---- T3-B: kick / bass phase alignment (multitrack only) ----------------------
+
+/// A rotation smaller than this, or one that wins back less low end than
+/// kMinPhaseRotationGainDb, is not offered.
+inline constexpr float kMinPhaseRotationDeg = 15.0f;
+inline constexpr float kMinPhaseRotationGainDb = 0.5f;
+
+/// The stem fix the sub_bass_phase analysis suggests: the BASS stem rotated by
+/// a constant angle (the PhaseRotation chain stage, whole band) so its low end
+/// sums with the kick instead of cancelling. Solved against the drums stem
+/// (referenceStem); the stage does not key on it.
+struct StemPhaseRotation {
+    std::string targetStem = "bass";
+    std::string referenceStem = "drums";
+    dsp::ChainStageSpec stage;
+};
+
+/// The rotation for the analysis' best_rotation_degrees / rotation_gain_db,
+/// or nullopt when it is too small to be worth a render.
+inline std::optional<StemPhaseRotation> kickBassPhaseRotation(float angleDeg, float gainDb)
+{
+    if (!std::isfinite(angleDeg) || !std::isfinite(gainDb)) return std::nullopt;
+    if (std::abs(angleDeg) < kMinPhaseRotationDeg || gainDb < kMinPhaseRotationGainDb) return std::nullopt;
+    StemPhaseRotation out;
+    out.stage.effect = "PhaseRotation";
+    out.stage.parameters = {{"angle_deg", std::clamp(angleDeg, -180.0f, 180.0f)}};
+    return out;
+}
+
 } // namespace khensu

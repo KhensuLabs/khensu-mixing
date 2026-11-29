@@ -3,12 +3,19 @@ from __future__ import annotations
 
 import logging
 import os
+from concurrent.futures import Future
+
 from fastapi import APIRouter
 from pydantic import Field
 from khensu_services.common.api_models import RequestModel, ResponseModel
 from khensu_services.copilot.dsp import render_delta
-from khensu_services.common.errors import internal_error, invalid_input, not_found
-from khensu_services.common.executors import run_blocking
+from khensu_services.common.errors import conflict, internal_error, invalid_input, not_found, unavailable
+from khensu_services.common.executors import run_blocking, run_io_blocking
+from khensu_services.common.job_status import JobStatus
+from khensu_services.common.jobs import (
+    JobStore, job_begin, job_cancel_requested, job_settle, job_update, make_job_routes,
+    request_fingerprint, start_job,
+)
 from khensu_services.copilot.response_models import AbCritiqueResponse, CrossfeedAbResponse, ReferenceChainResponse
 from khensu_services.copilot.router_render import _require_audio_decode_budget
 
@@ -102,6 +109,9 @@ class ReferenceChainRequest(RequestModel):
     reference_path: str
     # FEAT-3: how far toward the reference (0 = nothing, 1 = all the way).
     amount: float = Field(default=1.0, ge=0.0, le=1.0)
+    # EQ-FIT: the file is a master - cap the match-EQ at the master guard
+    # rails (+/-4 dB, Q <= 1.5).
+    master: bool = False
 
 
 @router.post("/reference_chain", response_model=ReferenceChainResponse, response_model_exclude_unset=True)
@@ -116,7 +126,8 @@ async def reference_chain_endpoint(req: ReferenceChainRequest) -> dict:
         not_found(f"Reference not found: {req.reference_path}")
     await _require_audio_decode_budget(req.file_path, req.reference_path)
     from khensu_services.copilot.reference_chain import build_reference_chain
-    return await run_blocking(build_reference_chain, req.file_path, req.reference_path, amount=req.amount)
+    return await run_blocking(build_reference_chain, req.file_path, req.reference_path, amount=req.amount,
+                              master=req.master)
 
 
 @router.post("/render_delta", response_model=RenderDeltaResponse, response_model_exclude_unset=True)
@@ -151,6 +162,10 @@ async def render_delta_endpoint(req: RenderDeltaRequest) -> RenderDeltaResponse:
 class StemRebalanceSuggestRequest(RequestModel):
     stems: dict[str, str]
     genre_id: str = ""
+    # Target this track's own stem balance instead of the genre's (separated
+    # once with Demucs, then read from the disk tier). The synchronous route
+    # needs it separated already (409 otherwise); /suggest/start separates it.
+    reference_path: str = ""
 
 
 class StemRebalanceSuggestResponse(ResponseModel):
@@ -159,6 +174,20 @@ class StemRebalanceSuggestResponse(ResponseModel):
     gains_db: dict[str, float]
     measured_share: dict[str, float]
     target_share: dict[str, float] = {}
+    target: str = "genre"                      # "genre" | "reference": which balance the gains aim at
+    reference_separation: str | None = None    # "<separator>:<model>" for a reference target
+
+
+class StemRebalanceSuggestStartResponse(ResponseModel):
+    job_id: str
+    status: JobStatus
+
+
+class StemRebalanceSuggestStatusResponse(ResponseModel):
+    status: JobStatus
+    progress: float = 0.0
+    result: StemRebalanceSuggestResponse | None = None
+    error: str | None = None
 
 
 class StemRebalanceRequest(RequestModel):
@@ -187,15 +216,106 @@ def _require_stems(stems: dict[str, str]) -> None:
         require_file(path, f"{name} stem")
 
 
+async def _validate_suggest(req: StemRebalanceSuggestRequest) -> None:
+    _require_stems(req.stems)
+    paths = list(req.stems.values())
+    if req.reference_path:
+        from khensu_services.common.errors import require_file
+        require_file(req.reference_path, "reference")
+        paths.append(req.reference_path)
+    await _require_audio_decode_budget(*paths)
+
+
 @router.post("/stem_rebalance/suggest", response_model=StemRebalanceSuggestResponse,
              response_model_exclude_unset=True)
 async def stem_rebalance_suggest(req: StemRebalanceSuggestRequest) -> dict:
     """Gains per stem that move each stem's share of the mix energy toward
-    the genre's stem balance (FEAT-4); +/-6 dB at most."""
-    _require_stems(req.stems)
-    await _require_audio_decode_budget(*req.stems.values())
-    from khensu_services.copilot.stem_rebalance import suggest
-    return await run_blocking(suggest, req.stems, req.genre_id)
+    the genre's stem balance (FEAT-4), or toward ``reference_path``'s own
+    balance when it has been separated already; +/-6 dB at most."""
+    await _validate_suggest(req)
+    from khensu_services.copilot import stem_rebalance as sr
+    reference = None
+    if req.reference_path:
+        reference = await run_io_blocking(sr.cached_reference_balance, req.reference_path)
+        if reference is None:
+            conflict("The reference has not been separated yet - start a suggestion job "
+                     "(/copilot/stem_rebalance/suggest/start) to separate it.")
+    return await run_blocking(sr.suggest, req.stems, req.genre_id, reference)
+
+
+# A suggestion toward a reference separates the reference once (minutes, on
+# the single separation worker); the job routes carry it.
+_suggest_jobs = JobStore(name="stem_rebalance_suggest", max_active=2)
+_suggest_futures: dict[str, Future] = {}
+
+
+def _run_suggest_job(job_id: str, stems: dict[str, str], genre_id: str, reference_path: str) -> None:
+    from khensu_services.analysis.separator import SeparationCancelled
+    from khensu_services.copilot import stem_rebalance as sr
+    if not job_begin(_suggest_jobs, job_id):
+        return
+
+    def _progress(frac: float) -> None:
+        if job_cancel_requested(_suggest_jobs, job_id):
+            raise SeparationCancelled()
+        job_update(_suggest_jobs, job_id, progress=0.95 * float(frac))
+
+    try:
+        reference = sr.reference_balance(reference_path, _progress) if reference_path else None
+        if job_cancel_requested(_suggest_jobs, job_id):
+            job_settle(_suggest_jobs, job_id)
+            return
+        result = sr.suggest(stems, genre_id, reference)
+        job_settle(_suggest_jobs, job_id, status=JobStatus.COMPLETED.value, progress=1.0, result=result)
+    except SeparationCancelled:
+        job_settle(_suggest_jobs, job_id)
+    except sr.ReferenceSeparationUnavailable as exc:
+        job_settle(_suggest_jobs, job_id, status=JobStatus.FAILED.value,
+                   error=f"The reference could not be separated: {exc}")
+    except Exception:
+        _log.exception("Stem rebalance suggestion job %s failed", job_id)
+        job_settle(_suggest_jobs, job_id, status=JobStatus.FAILED.value,
+                   error="The suggestion failed - see the service log.")
+    finally:
+        if job_cancel_requested(_suggest_jobs, job_id):
+            job_settle(_suggest_jobs, job_id)
+
+
+@router.post("/stem_rebalance/suggest/start", response_model=StemRebalanceSuggestStartResponse,
+             response_model_exclude_unset=True)
+async def stem_rebalance_suggest_start(req: StemRebalanceSuggestRequest) -> dict:
+    """The suggestion as a job: with ``reference_path`` the reference is
+    separated with Demucs first unless its balance is stored (503 when Demucs
+    cannot run and nothing is stored). Poll /suggest/status/{job_id}."""
+    await _validate_suggest(req)
+    from khensu_services.common.executors import long_job_executor, separation_executor
+    from khensu_services.copilot import stem_rebalance as sr
+    executor = long_job_executor
+    if req.reference_path:
+        cached = await run_io_blocking(sr.cached_reference_balance, req.reference_path)
+        if cached is None:
+            from khensu_services.analysis.separator import demucs_unavailable_reason
+            reason = await run_io_blocking(demucs_unavailable_reason)
+            if reason is not None:
+                unavailable(f"Separating the reference needs Demucs: {reason}")
+            executor = separation_executor     # one separation at a time
+    inputs = [*req.stems.values(), *([req.reference_path] if req.reference_path else [])]
+    stamps = await run_io_blocking(lambda: [(os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in inputs])
+    dedup = request_fingerprint(sorted(req.stems.items()), req.genre_id, req.reference_path, stamps)
+    job_id, _ = start_job(_suggest_jobs, executor, _run_suggest_job, dict(req.stems), req.genre_id,
+                          req.reference_path,
+                          payload={"status": JobStatus.PENDING.value, "progress": 0.0,
+                                   "result": None, "error": None},
+                          dedup_key=dedup, futures=_suggest_futures)
+    status = (_suggest_jobs.get(job_id) or {}).get("status", JobStatus.PENDING.value)
+    return {"job_id": job_id, "status": status}
+
+
+make_job_routes(router, _suggest_jobs,
+                status_path="/stem_rebalance/suggest/status/{job_id}",
+                cancel_path="/stem_rebalance/suggest/{job_id}/cancel",
+                status_model=StemRebalanceSuggestStatusResponse,
+                futures=_suggest_futures)
 
 
 @router.post("/stem_rebalance", response_model=StemRebalanceResponse, response_model_exclude_unset=True)

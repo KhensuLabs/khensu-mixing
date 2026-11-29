@@ -16,7 +16,9 @@
 #include <khensu/mixerchain/RecommendationDspMapper.h>
 
 #include <cmath>
+#include <algorithm>
 #include <set>
+#include <vector>
 
 using khensu::CopilotCorrectiveDsp;
 using khensu::KhensuCopilotProcessor;
@@ -43,10 +45,19 @@ struct Params {
     std::atomic<float> tsOn{0}, tsAttackDb{0}, tsSustainDb{0}, tsAttackMs{3}, tsReleaseMs{200}, satOn{0},
         satDriveDb{6}, satWarmth{0.5f}, satMix{1}, satTrimDb{0}, bassMonoOn{0}, bassMonoFreq{120}, widthOn{0},
         widthAmount{1};
+    std::atomic<float> eqVintage{0}; // MH-1
+    // State v6: the saturation character (plugin defaults: classic, no clip,
+    // auto gain on, no oversampling).
+    std::atomic<float> satCurve{0}, satSoftClip{0}, satAutoGain{1}, satOversampling{0};
 
     CopilotCorrectiveDsp::Parameters bind()
     {
         CopilotCorrectiveDsp::Parameters p;
+        p.eqVintage = &eqVintage;
+        p.satCurve = &satCurve;
+        p.satSoftClip = &satSoftClip;
+        p.satAutoGain = &satAutoGain;
+        p.satOversampling = &satOversampling;
         p.chainMix = &chainMix;
         p.hpfOn = &hpfOn;
         p.hpfFreq = &hpfFreq;
@@ -270,6 +281,9 @@ TEST_CASE("A v4 state loads identically and the v5 parameters default to off (ST
     KhensuCopilotProcessor byHand;
     byHand.setPlayConfigDetails(2, 2, kRate, kBlock);
     for (const char* id : KhensuCopilotProcessor::kLegacyDspParamIds) setPlain(byHand, id, plain(source, id));
+    // MH-1: an old state is migrated to the cookbook EQ it was mixed with.
+    CHECK(plain(loaded, P::eqVintage) > 0.5f);
+    setPlain(byHand, P::eqVintage, 1.0f);
     loaded.prepareToPlay(kRate, kBlock);
     byHand.prepareToPlay(kRate, kBlock);
     juce::Random rng(5);
@@ -291,11 +305,11 @@ TEST_CASE("A v4 state loads identically and the v5 parameters default to off (ST
     }
     CHECK(maxDiff == 0.0);
 
-    // It saves as v5 from then on, and migrateState stamps v5.
+    // It saves as the current version from then on, and migrateState stamps it.
     const auto resaved = save(loaded);
     std::unique_ptr<juce::XmlElement> v5xml(juce::AudioProcessor::getXmlFromBinary(resaved.getData(), (int)resaved.getSize()));
     REQUIRE(v5xml != nullptr);
-    CHECK(v5xml->getIntAttribute("khensuStateVersion") == 5);
+    CHECK(v5xml->getIntAttribute("khensuStateVersion") == KhensuCopilotProcessor::kStateVersion);
     juce::ValueTree migrated("KhensuCopilotState");
     KhensuCopilotProcessor::migrateState(migrated, 4);
     CHECK(static_cast<int>(migrated.getProperty("khensuStateVersion")) == KhensuCopilotProcessor::kStateVersion);
@@ -316,6 +330,7 @@ TEST_CASE("A v4 EQ band runs the same filter it ran before (STU-10)", "[plugin][
         rig.params.bands[1].freq = 1400.0f;
         rig.params.bands[1].gainDb = -4.5f;
         rig.params.bands[1].q = 1.7f;
+        rig.params.eqVintage = 1.0f; // MH-1: the v4 band is the vintage design
         rig.prepare();
 
         StereoIIR ref;
@@ -463,6 +478,7 @@ TEST_CASE("Saturation soft-clips, and its mix and trim work (STU-10)", "[plugin]
     rig.params.satWarmth = 0.0f;
     rig.params.satMix = 1.0f;
     rig.params.satTrimDb = 0.0f;
+    rig.params.satAutoGain = 0.0f; // the v5 behaviour: drive raises the level
     rig.prepare();
     // A 0.5 sine driven 10x: tanh holds the peaks just under 1.
     const auto hot = runSine(rig.dsp, 100.0, 0.5f);
@@ -703,11 +719,12 @@ TEST_CASE("The More stages page covers the v5 parameters and rebinds to the chos
     proc.setPlayConfigDetails(2, 2, kRate, kBlock);
     khensu::DspControlGridPanel more(proc, khensu::DspControlGridPanel::Page::More);
     // EQ 4-6 (3 knobs each), band dynamics (4), transient (4), saturation (4),
-    // bass mono (1), width (1); switches: 3 bands, dynamic, 4 stages; shapes:
-    // 3 band shapes + the band's filter and channels.
+    // bass mono (1), width (1); switches: 3 bands, dynamic, 4 stages, the
+    // saturation's soft clip; shapes: 3 band shapes + the band's filter and
+    // channels + the saturation's curve and oversampling.
     CHECK(more.getNumKnobsForTest() == 23);
-    CHECK(more.getNumTogglesForTest() == 8);
-    CHECK(more.getNumShapeSelectorsForTest() == 5);
+    CHECK(more.getNumTogglesForTest() == 9);
+    CHECK(more.getNumShapeSelectorsForTest() == 7);
     CHECK(more.knobForTest(mc::kEqBandParamIds[0].dynThreshDb) != nullptr);
     more.selectBand(4);
     CHECK(more.selectedBand() == 4);
@@ -730,4 +747,402 @@ TEST_CASE("The More stages page covers the v5 parameters and rebinds to the chos
                 CHECK_FALSE(knob->getBounds().isEmpty());
             }
     }
+}
+
+// ---- MH-1: matched EQ ------------------------------------------------------------
+
+TEST_CASE("A band runs the matched design unless Vintage EQ is on (MH-1)", "[plugin][mh1][eq]")
+{
+    // A +9 dB bell at 15 kHz, measured at 18 kHz: the matched band keeps the
+    // analogue skirt, the vintage (cookbook) band squashes it.
+    double gain[2] = {};
+    for (int vintage : {0, 1}) {
+        Rig rig;
+        rig.params.bands[1].on = 1.0f;
+        rig.params.bands[1].freq = 15000.0f;
+        rig.params.bands[1].gainDb = 9.0f;
+        rig.params.bands[1].q = 1.41f;
+        rig.params.eqVintage = static_cast<float>(vintage);
+        rig.prepare();
+        gain[vintage] = runSine(rig.dsp, 18000.0, 0.1f).gainDb();
+    }
+    const auto expect = [](khensu::dsp::EqDesign d) {
+        const auto c = khensu::dsp::eqBand(khensu::dsp::EqShape::Peak, d, kRate, 15000.0, 1.41, 9.0);
+        return 20.0 * std::log10(khensu::dsp::magnitudeAt(c, 18000.0, kRate));
+    };
+    CHECK(gain[0] == Catch::Approx(expect(khensu::dsp::EqDesign::Matched)).margin(0.1));
+    CHECK(gain[1] == Catch::Approx(expect(khensu::dsp::EqDesign::Vintage)).margin(0.1));
+    CHECK(gain[0] - gain[1] > 2.0);
+}
+
+TEST_CASE("A new instance starts on the matched EQ; a v5 state loads with Vintage EQ (MH-1)",
+          "[plugin][mh1][state][migration]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    KhensuCopilotProcessor fresh;
+    CHECK(plain(fresh, P::eqVintage) < 0.5f);
+    juce::ValueTree v5("KhensuCopilotState");
+    KhensuCopilotProcessor::migrateState(v5, 5);
+    const auto node = v5.getChildWithProperty("id", juce::String(P::eqVintage));
+    REQUIRE(node.isValid());
+    CHECK(static_cast<float>(node.getProperty("value")) == 1.0f);
+    juce::ValueTree v6("KhensuCopilotState");
+    KhensuCopilotProcessor::migrateState(v6, 6);
+    CHECK_FALSE(v6.getChildWithProperty("id", juce::String(P::eqVintage)).isValid());
+}
+
+// ---- state v6: the saturation character and its oversampling -----------------
+
+namespace {
+/// Runs `seconds` of a sine (both channels) through `dsp`; the left output.
+std::vector<double> renderSine(CopilotCorrectiveDsp& dsp, double hz, float amp, double seconds = 0.5)
+{
+    const int blocks = static_cast<int>(seconds * kRate / kBlock);
+    juce::AudioBuffer<float> buffer(2, kBlock);
+    std::vector<double> out;
+    long long n = 0;
+    for (int b = 0; b < blocks; ++b) {
+        for (int i = 0; i < kBlock; ++i) {
+            const auto v = static_cast<float>(amp * std::sin(2.0 * kPi * hz * static_cast<double>(n + i) / kRate));
+            buffer.setSample(0, i, v);
+            buffer.setSample(1, i, v);
+        }
+        n += kBlock;
+        dsp.process(buffer, false, kBlock);
+        for (int i = 0; i < kBlock; ++i) out.push_back(buffer.getSample(0, i));
+    }
+    return out;
+}
+
+/// Amplitude of `hz` in the second half of `y` (Hann-windowed DFT).
+double toneAt(const std::vector<double>& y, double hz)
+{
+    const size_t from = y.size() / 2, len = y.size() - from;
+    double re = 0.0, im = 0.0, ws = 0.0;
+    for (size_t i = 0; i < len; ++i) {
+        const double w = 0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(i) / static_cast<double>(len));
+        const double ph = 2.0 * kPi * hz * static_cast<double>(from + i) / kRate;
+        re += w * y[from + i] * std::cos(ph);
+        im += w * y[from + i] * std::sin(ph);
+        ws += w;
+    }
+    return 2.0 * std::sqrt(re * re + im * im) / ws;
+}
+
+double dbOf(double a) { return 20.0 * std::log10(std::max(a, 1e-30)); }
+} // namespace
+
+TEST_CASE("Saturation auto gain keeps a quiet signal's level at any drive (state v6)", "[plugin][sat6]")
+{
+    Rig rig;
+    rig.params.satOn = 1.0f;
+    rig.params.satWarmth = 0.5f;
+    rig.prepare();
+    for (float drive : {0.0f, 6.0f, 12.0f, 20.0f}) {
+        rig.params.satDriveDb = drive;
+        INFO("drive " << drive);
+        CHECK(runSine(rig.dsp, 1000.0, 0.003f).gainDb() == Catch::Approx(0.0).margin(0.1));
+    }
+    rig.params.satAutoGain = 0.0f;
+    rig.params.satDriveDb = 12.0f;
+    rig.params.satWarmth = 0.0f;
+    CHECK(runSine(rig.dsp, 1000.0, 0.003f).gainDb() == Catch::Approx(12.0).margin(0.2));
+}
+
+TEST_CASE("Saturation curves give their harmonics in the plugin, at every oversampling (state v6)",
+          "[plugin][sat6]")
+{
+    for (float os : {0.0f, 1.0f, 2.0f}) {
+        Rig rig;
+        rig.params.satOn = 1.0f;
+        rig.params.satDriveDb = 6.0f;
+        rig.params.satOversampling = os;
+        rig.prepare();
+        INFO("oversampling " << os);
+        rig.params.satCurve = 4.0f; // odd only
+        auto y = renderSine(rig.dsp, 1000.0, 0.5f);
+        CHECK(dbOf(toneAt(y, 2000.0) / toneAt(y, 1000.0)) < -80.0);
+        CHECK(dbOf(toneAt(y, 3000.0) / toneAt(y, 1000.0)) > -40.0);
+        rig.params.satCurve = 1.0f; // pure 2nd
+        y = renderSine(rig.dsp, 1000.0, 0.5f);
+        const double h2 = dbOf(toneAt(y, 2000.0) / toneAt(y, 1000.0));
+        const double h3 = dbOf(toneAt(y, 3000.0) / toneAt(y, 1000.0));
+        CHECK(h2 > -30.0);
+        CHECK(h3 < h2 - 30.0);
+        rig.params.satSoftClip = 1.0f; // bounded near full scale
+        rig.params.satDriveDb = 0.0f;
+        const auto hot = runSine(rig.dsp, 200.0, 1.0f);
+        CHECK(hot.finite);
+        CHECK(hot.outPeak < 1.1);
+    }
+}
+
+TEST_CASE("Saturation oversampling delays every path alike, so switching never combs (state v6)",
+          "[plugin][sat6][latency]")
+{
+    Rig rig;
+    rig.params.satOversampling = 2.0f;
+    rig.prepare();
+    const int latency = rig.dsp.latencyForOversampling(2);
+    CHECK(latency > 0);
+    CHECK(latency <= CopilotCorrectiveDsp::kMaxChainLatency);
+    CHECK(rig.dsp.latencyForOversampling(1) > 0);
+    CHECK(rig.dsp.latencyForOversampling(1) < latency);
+    CHECK(rig.dsp.latencyForOversampling(0) == 0);
+    CHECK(rig.dsp.activeLatencySamples() == latency);
+    CHECK(rig.dsp.pendingLatencySamples() == latency);
+
+    // Saturation off: the chain is a pure delay of `latency` (the half-band
+    // filters are flat well below Nyquist).
+    const auto delayedErrorDb = [&](double hz) {
+        const auto y = renderSine(rig.dsp, hz, 0.25f);
+        double err = 0.0, ref = 0.0;
+        for (size_t i = y.size() / 2; i < y.size(); ++i) {
+            const double x = 0.25 * std::sin(2.0 * kPi * hz * (static_cast<double>(i) - latency) / kRate);
+            err += (y[i] - x) * (y[i] - x);
+            ref += x * x;
+        }
+        return 10.0 * std::log10(err / ref);
+    };
+    CHECK(delayedErrorDb(440.0) < -60.0);
+    CHECK(delayedErrorDb(9000.0) < -40.0);
+    // Saturation on at mix 0 under half chain mix: still the same delayed
+    // signal - the stage's dry, the chain dry/wet and the wet line up.
+    rig.params.satOn = 1.0f;
+    rig.params.satMix = 0.0f;
+    rig.params.chainMix = 0.5f;
+    CHECK(delayedErrorDb(9000.0) < -40.0);
+    // Back to off: the next block runs without the delay.
+    rig.params.satOversampling = 0.0f;
+    rig.params.satOn = 0.0f;
+    rig.params.chainMix = 1.0f;
+    renderSine(rig.dsp, 440.0, 0.25f, 0.05);
+    CHECK(rig.dsp.activeLatencySamples() == 0);
+}
+
+TEST_CASE("The plugin reports the saturation's oversampling latency to the host (state v6)",
+          "[plugin][sat6][latency]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    KhensuCopilotProcessor off;
+    off.setPlayConfigDetails(2, 2, kRate, kBlock);
+    off.prepareToPlay(kRate, kBlock);
+    KhensuCopilotProcessor four;
+    four.setPlayConfigDetails(2, 2, kRate, kBlock);
+    setPlain(four, P::satOversampling, 2.0f);
+    four.prepareToPlay(kRate, kBlock);
+    KhensuCopilotProcessor two;
+    two.setPlayConfigDetails(2, 2, kRate, kBlock);
+    setPlain(two, P::satOversampling, 1.0f);
+    two.prepareToPlay(kRate, kBlock);
+    const int base = off.getLatencySamples();
+    CHECK(four.getLatencySamples() > base);
+    CHECK(two.getLatencySamples() > base);
+    CHECK(two.getLatencySamples() < four.getLatencySamples());
+
+    // Bypass stays aligned: a bypassed 4x instance puts an impulse out
+    // exactly as late as it reports.
+    setPlain(four, P::bypass, 1.0f);
+    four.prepareToPlay(kRate, kBlock);
+    juce::AudioBuffer<float> buffer(2, kBlock);
+    juce::MidiBuffer midi;
+    std::vector<float> out;
+    for (int b = 0; b < 8; ++b) {
+        buffer.clear();
+        if (b == 0) {
+            buffer.setSample(0, 10, 1.0f);
+            buffer.setSample(1, 10, 1.0f);
+        }
+        four.processBlock(buffer, midi);
+        for (int i = 0; i < kBlock; ++i) out.push_back(buffer.getSample(0, i));
+    }
+    const auto peak =
+        std::max_element(out.begin(), out.end(), [](float a, float b) { return std::abs(a) < std::abs(b); });
+    CHECK(static_cast<int>(peak - out.begin()) == 10 + four.getLatencySamples());
+}
+
+TEST_CASE("A v5 state keeps its saturation level: auto gain loads off (state v6)", "[plugin][sat6][migration]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    KhensuCopilotProcessor fresh;
+    CHECK(plain(fresh, P::satAutoGain) == 1.0f);
+    CHECK(plain(fresh, P::satCurve) == 0.0f);
+    CHECK(plain(fresh, P::satSoftClip) == 0.0f);
+    CHECK(plain(fresh, P::satOversampling) == 0.0f);
+
+    juce::ValueTree v5("KhensuCopilotState");
+    KhensuCopilotProcessor::migrateState(v5, 5);
+    const auto node = v5.getChildWithProperty("id", juce::String(P::satAutoGain));
+    REQUIRE(node.isValid());
+    CHECK(static_cast<float>(node.getProperty("value")) == 0.0f);
+    juce::ValueTree v6("KhensuCopilotState");
+    KhensuCopilotProcessor::migrateState(v6, 6);
+    CHECK_FALSE(v6.getChildWithProperty("id", juce::String(P::satAutoGain)).isValid());
+
+    // Through the host: a saved v5 session (no v6 nodes) loads auto gain off.
+    KhensuCopilotProcessor source;
+    setPlain(source, P::satOn, 1.0f);
+    const auto block = save(source);
+    std::unique_ptr<juce::XmlElement> xml(juce::AudioProcessor::getXmlFromBinary(block.getData(), (int)block.getSize()));
+    REQUIRE(xml != nullptr);
+    auto tree = juce::ValueTree::fromXml(*xml);
+    tree.setProperty("khensuStateVersion", 5, nullptr);
+    for (const char* id : {P::satCurve, P::satSoftClip, P::satAutoGain, P::satOversampling, P::eqVintage}) {
+        const auto child = tree.getChildWithProperty("id", juce::String(id));
+        if (child.isValid()) tree.removeChild(child, nullptr);
+    }
+    std::unique_ptr<juce::XmlElement> v5xml(tree.createXml());
+    juce::MemoryBlock v5Block;
+    juce::AudioProcessor::copyXmlToBinary(*v5xml, v5Block);
+    KhensuCopilotProcessor loaded;
+    loaded.setStateInformation(v5Block.getData(), (int)v5Block.getSize());
+    CHECK(loaded.lastStateRejection().isEmpty());
+    CHECK(plain(loaded, P::satOn) == 1.0f);
+    CHECK(plain(loaded, P::satAutoGain) == 0.0f);
+}
+
+TEST_CASE("processBlock with oversampled saturation and its character automated does not allocate (state v6)",
+          "[plugin][sat6][cq03]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    KhensuCopilotProcessor proc;
+    proc.setPlayConfigDetails(2, 2, kRate, kBlock);
+    setPlain(proc, P::satOn, 1.0f);
+    setPlain(proc, P::satOversampling, 2.0f);
+    proc.prepareToPlay(kRate, kBlock);
+    juce::AudioBuffer<float> buffer(2, kBlock);
+    juce::MidiBuffer midi;
+    juce::Random rng(11);
+    const auto fill = [&] {
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < kBlock; ++i) buffer.setSample(c, i, rng.nextFloat() * 1.6f - 0.8f);
+    };
+    const auto automate = [&](const char* id, float value) {
+        auto* p = proc.getAPVTS().getParameter(id);
+        p->setValue(p->convertTo0to1(value));
+    };
+    for (int b = 0; b < 4; ++b) {
+        fill();
+        proc.processBlock(buffer, midi);
+    }
+    khensu::test::resetViolations();
+    bool finite = true;
+    for (int b = 0; b < 48; ++b) {
+        fill();
+        {
+            khensu::test::ScopedAllocationGuard guard;
+            automate(P::satCurve, static_cast<float>(b % 5));
+            automate(P::satSoftClip, b % 2 == 0 ? 1.0f : 0.0f);
+            automate(P::satAutoGain, b % 3 == 0 ? 0.0f : 1.0f);
+            automate(P::satOversampling, static_cast<float>((b / 8) % 3));
+            automate(P::satOn, b % 7 == 0 ? 0.0f : 1.0f);
+            automate(P::satDriveDb, static_cast<float>(b % 18));
+            proc.processBlock(buffer, midi);
+        }
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < kBlock; ++i) finite = finite && std::isfinite(buffer.getSample(c, i));
+    }
+    CHECK(khensu::test::violationCount() == 0);
+    CHECK(finite);
+}
+
+TEST_CASE("Apply all sets the saturation's character with its drive (state v6)", "[plugin][sat6][applyall]")
+{
+    const auto zero = [](const std::string&) { return 0.0f; };
+    const auto plainFix = mc::mapRecommendationToDsp(rec("sat", {{"saturation_drive_db", 4.0f}}), 1.0f, zero);
+    CHECK(plainFix.values.at(P::satAutoGain) == 1.0f);
+    CHECK(plainFix.values.at(P::satCurve) == 0.0f);
+    CHECK(plainFix.values.at(P::satSoftClip) == 0.0f);
+    const auto named = mc::mapRecommendationToDsp(
+        rec("sat2", {{"saturation_drive_db", 4.0f},
+                     {"saturation_curve", 3.0f},
+                     {"saturation_soft_clip", 1.0f},
+                     {"saturation_auto_gain", 0.0f}}),
+        1.0f, zero);
+    CHECK(named.values.at(P::satCurve) == 3.0f);
+    CHECK(named.values.at(P::satSoftClip) == 1.0f);
+    CHECK(named.values.at(P::satAutoGain) == 0.0f);
+    CHECK(named.unmappedKeys.empty());
+}
+
+namespace {
+/// The largest sample-to-sample step of a 200 Hz sine through the chain,
+/// split into before / around a parameter change made at block `switchBlock`.
+struct StepProfile {
+    double steady = 0.0, aroundSwitch = 0.0;
+};
+
+template <typename Change>
+StepProfile stepsAcrossSwitch(Rig& rig, Change&& change)
+{
+    StepProfile p;
+    juce::AudioBuffer<float> buffer(2, kBlock);
+    constexpr int blocks = 120, switchBlock = 60;
+    long long n = 0;
+    float last = 0.0f;
+    for (int b = 0; b < blocks; ++b) {
+        if (b == switchBlock) change();
+        for (int i = 0; i < kBlock; ++i) {
+            const auto v = static_cast<float>(0.5 * std::sin(2.0 * kPi * 200.0 * static_cast<double>(n + i) / kRate));
+            buffer.setSample(0, i, v);
+            buffer.setSample(1, i, v);
+        }
+        rig.dsp.process(buffer, false, kBlock);
+        for (int i = 0; i < kBlock; ++i) {
+            const float y = buffer.getSample(0, i);
+            const double step = std::abs(static_cast<double>(y - last));
+            last = y;
+            if (b >= 20 && b < switchBlock) p.steady = std::max(p.steady, step);
+            if (b >= switchBlock) p.aroundSwitch = std::max(p.aroundSwitch, step);
+        }
+        n += kBlock;
+    }
+    return p;
+}
+} // namespace
+
+TEST_CASE("Changing the saturation curve or oversampling during playback does not click (MH-2)",
+          "[plugin][sat6][mh2]")
+{
+    {
+        Rig rig;
+        rig.params.satOn = 1.0f;
+        rig.params.satDriveDb = 18.0f;
+        rig.params.satCurve = 0.0f;
+        rig.prepare();
+        const auto p = stepsAcrossSwitch(rig, [&] { rig.params.satCurve = 4.0f; });
+        INFO("steady " << p.steady << " around switch " << p.aroundSwitch);
+        CHECK(p.aroundSwitch < p.steady * 1.5);
+    }
+    {
+        Rig rig;
+        rig.params.satOn = 1.0f;
+        rig.params.satDriveDb = 6.0f;
+        rig.params.satOversampling = 0.0f;
+        rig.prepare();
+        const auto p = stepsAcrossSwitch(rig, [&] { rig.params.satOversampling = 2.0f; });
+        INFO("steady " << p.steady << " around switch " << p.aroundSwitch);
+        CHECK(p.aroundSwitch < p.steady * 1.5);
+        CHECK(rig.dsp.activeLatencySamples() == rig.dsp.latencyForOversampling(2));
+    }
+}
+
+TEST_CASE("Width reaches x5 with unity at the centre of its range (STU-16)", "[plugin][stu16]")
+{
+    // Undoing a side cut to a fifth needs up to x5 (the old x2 left most
+    // too-narrow fixes short). Unity stays at the knob's and an automation
+    // lane's centre, so a lane written before the change keeps its neutral.
+    juce::ScopedJuceInitialiser_GUI juceInit; // the processor starts timers
+    KhensuCopilotProcessor proc;
+    auto* p = dynamic_cast<juce::RangedAudioParameter*>(proc.getAPVTS().getParameter(P::widthAmount));
+    REQUIRE(p != nullptr);
+    const auto& range = p->getNormalisableRange();
+    CHECK(range.start == Catch::Approx(0.0f));
+    CHECK(range.end == Catch::Approx(mc::kMaxStereoWidth));
+    CHECK(range.convertFrom0to1(0.5f) == Catch::Approx(1.0f).margin(0.01f));
+    CHECK(p->getDefaultValue() == Catch::Approx(0.5f).margin(0.01f));
+
+    // The stage applies a side gain past the old x2 limit.
+    setPlain(proc, P::widthAmount, 4.0f);
+    CHECK(plain(proc, P::widthAmount) == Catch::Approx(4.0f).margin(0.02f));
 }

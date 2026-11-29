@@ -8,6 +8,7 @@
 #include <khensu/common/AppPaths.h>
 #include <khensu/feedback/FeedbackManager.h>
 #include <khensu/ipc/HttpServiceBridge.h>
+#include <khensu/recommendations/PlaybackIntentTargets.h>
 #include <khensu/recommendations/RecommendationEngine.h>
 #include <khensu/session/SessionManager.h>
 #include <khensu/targets/GenreEntry.h>
@@ -229,6 +230,7 @@ void CopilotAnalysisController::runWorker(std::shared_ptr<State> state, uint64_t
                     state->recs = std::move(loaded->recs);
                     state->states = std::move(loaded->states);
                     state->sessionId = std::move(loaded->sessionId);
+                    state->loudnessTarget = loaded->loudnessTarget;
                 }
             }
         }
@@ -313,6 +315,13 @@ CopilotAnalysisController::loadSession(const std::string& sessionId, const Cance
     GenreEntry genre;
     if (auto g = embeddedGenres().findById(session.target.primary_genre)) genre = *g;
     snapshot.recs = engine.generate(snapshot.analysis, genre, session.target);
+    // T3-C: the window the loudness findings grade against.
+    if (const auto intent = loudnessOverrideForIntent(session.target.playback_intent)) {
+        snapshot.loudnessTarget = {intent->lufs, intent->tolerance_lu};
+    } else if (genre.lufs_range_max > genre.lufs_range_min) {
+        snapshot.loudnessTarget = {0.5f * (genre.lufs_range_min + genre.lufs_range_max),
+                                   0.5f * (genre.lufs_range_max - genre.lufs_range_min)};
+    }
 
     try {
         // Read-only, never provisions khensu.db (PLG-10 / CORE-16).
@@ -358,6 +367,12 @@ std::string CopilotAnalysisController::getSessionId() const
 {
     juce::SpinLock::ScopedLockType lock(state_->mutex);
     return state_->sessionId;
+}
+
+CopilotAnalysisController::LoudnessTarget CopilotAnalysisController::loudnessTarget() const
+{
+    juce::SpinLock::ScopedLockType lock(state_->mutex);
+    return state_->loudnessTarget;
 }
 
 } // namespace khensu

@@ -228,3 +228,259 @@ TEST_CASE("LookaheadBrickwallLimiter holds the ceiling only with a time-aligned 
     CHECK(run(false) > ceiling * 1.5f); // the defect: a late detector overshoots
     CHECK(run(true) <= ceiling + 1e-4f);
 }
+
+// ---------------------------------------------------------------------------
+// Auto release and stereo link.
+
+namespace {
+
+constexpr double kTwoPiD = 6.283185307179586476925286766559;
+
+/// Runs `data` (per channel) through `lim` in blocks; returns the output.
+/// With `usePerChannel` each channel is keyed on its own sample magnitude
+/// (aligned by construction), otherwise the single-detector process() runs.
+std::vector<std::vector<float>> runPerChannel(LookaheadBrickwallLimiter& lim, std::vector<std::vector<float>> data,
+                                              int blockSize, float ceiling, bool usePerChannel = true)
+{
+    const int channels = static_cast<int>(data.size());
+    const int total = static_cast<int>(data[0].size());
+    std::vector<std::vector<float>> detector = data;
+    for (auto& ch : detector)
+        for (float& v : ch)
+            v = std::abs(v);
+    for (int start = 0; start < total; start += blockSize) {
+        const int n = std::min(blockSize, total - start);
+        std::vector<float*> ptrs(static_cast<size_t>(channels));
+        std::vector<const float*> det(static_cast<size_t>(channels));
+        for (int c = 0; c < channels; ++c) {
+            ptrs[static_cast<size_t>(c)] = &data[static_cast<size_t>(c)][static_cast<size_t>(start)];
+            det[static_cast<size_t>(c)] = &detector[static_cast<size_t>(c)][static_cast<size_t>(start)];
+        }
+        if (usePerChannel)
+            lim.processPerChannel(ptrs.data(), channels, n, ceiling, true, det.data());
+        else
+            lim.process(ptrs.data(), channels, n, ceiling, true);
+    }
+    return data;
+}
+
+/// Harmonic distortion of `y` (an integer number of cycles of `f` at `sr`):
+/// RMS of harmonics 2..10 over the fundamental, by direct DFT bins.
+double harmonicDistortion(const std::vector<float>& y, double f, double sr)
+{
+    const auto bin = [&](int k) {
+        double re = 0.0, im = 0.0;
+        for (size_t n = 0; n < y.size(); ++n) {
+            const double ph = kTwoPiD * static_cast<double>(k) * f * static_cast<double>(n) / sr;
+            re += static_cast<double>(y[n]) * std::cos(ph);
+            im -= static_cast<double>(y[n]) * std::sin(ph);
+        }
+        return std::sqrt(re * re + im * im);
+    };
+    double harmonics = 0.0;
+    for (int k = 2; k <= 10; ++k) {
+        const double m = bin(k);
+        harmonics += m * m;
+    }
+    return std::sqrt(harmonics) / bin(1);
+}
+
+} // namespace
+
+TEST_CASE("LookaheadBrickwallLimiter auto release cuts low-frequency distortion under sustained limiting",
+          "[limiter][autorelease]")
+{
+    // A 55 Hz sine 6 dB over the ceiling for 3 s: with the fixed 50 ms
+    // release the gain recovers between the peaks of every half-cycle and
+    // modulates the bass; the auto release settles near 400 ms.
+    const double sr = 48000.0;
+    const int look = 72;
+    const float ceiling = 0.5f;
+    const double f = 55.0;
+    const int total = static_cast<int>(3 * sr);
+
+    struct Result {
+        float ripple = 0.0f;
+        double thd = 0.0;
+        float peak = 0.0f;
+        double release = 0.0;
+    };
+    const auto run = [&](bool autoRelease) {
+        LookaheadBrickwallLimiter lim;
+        lim.prepare(sr, 1, look);
+        lim.setAutoRelease(autoRelease);
+        std::vector<float> buf(static_cast<size_t>(total));
+        for (int i = 0; i < total; ++i)
+            buf[static_cast<size_t>(i)] =
+                2.0f * ceiling * static_cast<float>(std::sin(kTwoPiD * f * static_cast<double>(i) / sr));
+        Result r;
+        float gMin = 1.0f, gMax = 0.0f;
+        const int analyseFrom = total - static_cast<int>(sr); // the last second: 55 whole cycles
+        for (int i = 0; i < total; ++i) {
+            float* p = buf.data() + i;
+            lim.process(&p, 1, 1, ceiling, true);
+            r.peak = std::max(r.peak, std::abs(*p));
+            if (i >= analyseFrom) {
+                gMin = std::min(gMin, lim.currentGain());
+                gMax = std::max(gMax, lim.currentGain());
+            }
+        }
+        r.ripple = gMax - gMin;
+        r.thd = harmonicDistortion(std::vector<float>(buf.begin() + analyseFrom, buf.end()), f, sr);
+        r.release = lim.currentReleaseSeconds();
+        return r;
+    };
+
+    const Result fixed = run(false);
+    const Result autoRel = run(true);
+    INFO("fixed ripple=" << fixed.ripple << " thd=" << fixed.thd << "; auto ripple=" << autoRel.ripple
+                         << " thd=" << autoRel.thd << " release=" << autoRel.release);
+    CHECK(fixed.peak <= ceiling + 1e-4f);
+    CHECK(autoRel.peak <= ceiling + 1e-4f);
+    CHECK(fixed.release == LookaheadBrickwallLimiter::kReleaseFastSeconds);
+    CHECK(autoRel.release > 0.3);
+    // A model of the limiter gives ~7x lower on both; require at least 3x.
+    CHECK(autoRel.ripple < fixed.ripple / 3.0f);
+    CHECK(autoRel.thd < fixed.thd / 3.0);
+}
+
+TEST_CASE("LookaheadBrickwallLimiter auto release keeps the fast release after an isolated transient",
+          "[limiter][autorelease]")
+{
+    LookaheadBrickwallLimiter lim;
+    lim.prepare(48000.0, 1, 72);
+    lim.setAutoRelease(true);
+    std::vector<float> buf(48000, 0.1f);
+    buf[1000] = 4.0f;
+    double maxRelease = 0.0;
+    for (size_t i = 0; i < buf.size(); ++i) {
+        float* p = buf.data() + i;
+        lim.process(&p, 1, 1, 0.5f, true);
+        maxRelease = std::max(maxRelease, lim.currentReleaseSeconds());
+    }
+    // One transient adds only ~L samples of reduction time: tau moves ~2 ms.
+    CHECK(maxRelease < 0.06);
+    CHECK(std::abs(buf[47000] - 0.1f) < 1e-3f); // released back to unity
+}
+
+TEST_CASE("LookaheadBrickwallLimiter holds the ceiling per channel for every link amount, auto release on and off",
+          "[limiter][link][autorelease]")
+{
+    for (const bool autoRelease : {false, true}) {
+        for (const float link : {0.0f, 0.3f, 0.7f, 1.0f}) {
+            for (double sr : {44100.0, 96000.0}) {
+                for (int block : {1, 64, 512}) {
+                    std::mt19937 rng(777);
+                    std::uniform_real_distribution<float> amp(-6.0f, 6.0f);
+                    LookaheadBrickwallLimiter lim;
+                    lim.prepare(sr, 2, std::max(1, static_cast<int>(std::round(sr * 0.0015))));
+                    lim.setAutoRelease(autoRelease);
+                    lim.setStereoLink(link);
+                    // The right channel is a quarter of the level, so the
+                    // channels' gains differ below link 1.
+                    std::vector<std::vector<float>> in(2, std::vector<float>(8000));
+                    for (size_t i = 0; i < 8000; ++i) {
+                        in[0][i] = amp(rng);
+                        in[1][i] = 0.25f * amp(rng);
+                    }
+                    const float ceiling = 0.7f;
+                    const auto out = runPerChannel(lim, in, block, ceiling);
+                    float peakL = 0.0f, peakR = 0.0f;
+                    for (size_t i = 0; i < 8000; ++i) {
+                        peakL = std::max(peakL, std::abs(out[0][i]));
+                        peakR = std::max(peakR, std::abs(out[1][i]));
+                    }
+                    INFO("auto=" << autoRelease << " link=" << link << " sr=" << sr << " block=" << block);
+                    CHECK(peakL <= ceiling + 1e-4f);
+                    CHECK(peakR <= ceiling + 1e-4f);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("LookaheadBrickwallLimiter link 1 is bit-identical to the single-detector limiter", "[limiter][link]")
+{
+    std::mt19937 rng(99);
+    std::uniform_real_distribution<float> amp(-3.0f, 3.0f);
+    std::vector<std::vector<float>> in(2, std::vector<float>(6000));
+    for (size_t i = 0; i < 6000; ++i) {
+        // Bursts, so both reduction and release are exercised.
+        const float env = (i / 700) % 2 == 0 ? 1.0f : 0.1f;
+        in[0][i] = env * amp(rng);
+        in[1][i] = 0.5f * env * amp(rng);
+    }
+    for (const bool autoRelease : {false, true}) {
+        LookaheadBrickwallLimiter single, perChannel;
+        single.prepare(48000.0, 2, 72);
+        perChannel.prepare(48000.0, 2, 72);
+        single.setAutoRelease(autoRelease);
+        perChannel.setAutoRelease(autoRelease);
+        perChannel.setStereoLink(1.0f);
+        const auto a = runPerChannel(single, in, 128, 0.6f, /*usePerChannel=*/false);
+        const auto b = runPerChannel(perChannel, in, 128, 0.6f, /*usePerChannel=*/true);
+        INFO("auto=" << autoRelease);
+        CHECK(a == b);
+    }
+    // The single-array overload has one detector, so it ignores the link.
+    LookaheadBrickwallLimiter linkedAnyway, reference;
+    linkedAnyway.prepare(48000.0, 2, 72);
+    reference.prepare(48000.0, 2, 72);
+    linkedAnyway.setStereoLink(0.0f);
+    const auto c = runPerChannel(linkedAnyway, in, 128, 0.6f, false);
+    const auto d = runPerChannel(reference, in, 128, 0.6f, false);
+    CHECK(c == d);
+}
+
+TEST_CASE("LookaheadBrickwallLimiter link 0 leaves a channel 12 dB quieter unreduced", "[limiter][link]")
+{
+    const double sr = 48000.0;
+    const int look = 72;
+    const float ceiling = 0.5f;
+    const int total = 24000;
+    // Left: 6 dB over the ceiling. Right: 12 dB below the left, so under it.
+    const float quiet = std::pow(10.0f, -12.0f / 20.0f);
+    std::vector<std::vector<float>> in(2, std::vector<float>(static_cast<size_t>(total)));
+    for (int i = 0; i < total; ++i) {
+        const auto s = static_cast<float>(std::sin(kTwoPiD * 200.0 * static_cast<double>(i) / sr));
+        in[0][static_cast<size_t>(i)] = 2.0f * ceiling * s;
+        in[1][static_cast<size_t>(i)] = 2.0f * ceiling * quiet * s;
+    }
+
+    LookaheadBrickwallLimiter unlinked;
+    unlinked.prepare(sr, 2, look);
+    unlinked.setStereoLink(0.0f);
+    const auto out = runPerChannel(unlinked, in, 256, ceiling);
+    float peakL = 0.0f;
+    bool rightUntouched = true;
+    for (int i = look; i < total; ++i) {
+        peakL = std::max(peakL, std::abs(out[0][static_cast<size_t>(i)]));
+        rightUntouched =
+            rightUntouched && out[1][static_cast<size_t>(i)] == in[1][static_cast<size_t>(i - look)];
+    }
+    CHECK(peakL <= ceiling + 1e-4f);
+    CHECK(unlinked.currentGain(0) < 0.9f);
+    CHECK(unlinked.currentGain(1) == 1.0f);
+    CHECK(rightUntouched);
+
+    // Fully linked, the quiet side is turned down with the loud one.
+    LookaheadBrickwallLimiter linked;
+    linked.prepare(sr, 2, look);
+    linked.setStereoLink(1.0f);
+    (void)runPerChannel(linked, in, 256, ceiling);
+    CHECK(linked.currentGain(1) == linked.currentGain(0));
+    CHECK(linked.currentGain(1) < 0.9f);
+}
+
+TEST_CASE("suggestedStereoLink maps correlation to a link amount", "[limiter][link]")
+{
+    using khensu::dsp::suggestedStereoLink;
+    CHECK(suggestedStereoLink(1.0f) == 1.0f);
+    CHECK(suggestedStereoLink(0.4f) == 0.0f);
+    CHECK(suggestedStereoLink(0.0f) == 0.0f);
+    CHECK(suggestedStereoLink(-1.0f) == 0.0f);
+    CHECK(std::abs(suggestedStereoLink(0.82f) - 0.7f) < 1e-5f);
+    CHECK(std::abs(suggestedStereoLink(0.7f) - 0.5f) < 1e-5f);
+    CHECK(suggestedStereoLink(1.5f) == 1.0f);
+    CHECK(suggestedStereoLink(std::nanf("")) == 1.0f);
+}

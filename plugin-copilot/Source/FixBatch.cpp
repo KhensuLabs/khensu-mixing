@@ -11,7 +11,8 @@ bool stacks(const std::string& id) { return id == "out_gain_db"; }
 } // namespace
 
 FixBatchResult combineFixes(const std::vector<Recommendation>& recs, float amount,
-                            const std::function<float(const std::string&)>& base, bool requireSafe)
+                            const std::function<float(const std::string&)>& base, bool requireSafe,
+                            mixerchain::FixTarget target)
 {
     FixBatchResult out;
     const auto chained = [&out, &base](const std::string& id) {
@@ -26,7 +27,7 @@ FixBatchResult combineFixes(const std::vector<Recommendation>& recs, float amoun
                 {rec.id, title, TRANS("needs your judgement (not marked safe to apply automatically)")});
             continue;
         }
-        const auto mapped = mixerchain::mapRecommendationToDsp(rec, amount, chained);
+        const auto mapped = mixerchain::mapRecommendationToDsp(rec, amount, chained, target);
         if (mapped.empty()) {
             juce::StringArray keys;
             for (const auto& key : mapped.unmappedKeys)

@@ -59,6 +59,7 @@ inline juce::String forPanel(const std::string& id)
         {"phase_heatmap", "Spatial"},
         {"stem_energy_tl", "Stems"},
         {"ref_spec_delta", "Quality"},
+        {"ref_bands", "Advanced"}, // experimental until checked on real pairs (VER-8 / OVH-7)
         {"recreate_sound", "Song insights"},
         {"spectrogram", "Spectrum"},
         {"eq_curve", "Spectrum"},

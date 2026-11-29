@@ -38,6 +38,14 @@ namespace khensu {
 ///     under the running thread.
 class CopilotAnalysisController final {
   public:
+    /// T3-C: the session's integrated-loudness window (LUFS) - its playback
+    /// intent's target when one overrides the genre (PlaybackIntentTargets.h),
+    /// else the genre's window - as centre +/- tolerance.
+    struct LoudnessTarget {
+        float lufs = -14.0f;      ///< the streaming default until a session loads
+        float toleranceLu = 1.0f;
+    };
+
     /// Everything one load publishes, swapped in atomically under the lock.
     struct LoadedSnapshot {
         AnalysisResult analysis;
@@ -49,6 +57,7 @@ class CopilotAnalysisController final {
         /// WF-8: graded from the desktop's stored measurements, not a
         /// fresh analysis of the file.
         bool fromStoredResult = false;
+        LoudnessTarget loudnessTarget; ///< T3-C
     };
 
     /// Returns true once the load should stop (superseded or shutting down).
@@ -73,6 +82,8 @@ class CopilotAnalysisController final {
     /// Open when the store has no row for it.
     issue_state::State issueState(const std::string& recId) const;
     std::string getSessionId() const;
+    /// T3-C: the loaded session's loudness window. THREAD_CONTEXT(AnyThread)
+    LoudnessTarget loudnessTarget() const;
 
     /// Number of workers that have not yet left plugin code (tests).
     int getNumRunningWorkers() const;
@@ -108,6 +119,7 @@ class CopilotAnalysisController final {
         std::vector<Recommendation> recs;
         std::map<std::string, issue_state::State> states;
         std::string sessionId;
+        LoudnessTarget loudnessTarget; ///< T3-C
 
         std::atomic<uint64_t> generation{0};
         std::atomic<bool> shutdown{false};

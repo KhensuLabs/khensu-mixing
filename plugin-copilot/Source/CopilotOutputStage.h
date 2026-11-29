@@ -1,8 +1,10 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <khensu/analysis/KWeighting.h>
 #include <khensu/dsp/LookaheadBrickwallLimiter.h>
 #include "GrowableDelayLine.h"
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <memory>
@@ -15,7 +17,8 @@ namespace khensu {
 ///
 /// A/B modes: 0 = Processed (B, untouched), 1 = Original (A), 2 = Delta,
 /// 3 = Blind (A or B at random, hidden). The ORIGINAL side is level-matched
-/// to the processed side using running RMS, so switching A/B compares tone
+/// to the processed side using running K-weighted (BS.1770) mean squares,
+/// so switching A/B compares tone
 /// and dynamics rather than loudness, while normal processed output is never
 /// altered. Delta subtracts the level-matched original, leaving only what
 /// the processing changed.
@@ -39,6 +42,14 @@ namespace khensu {
 /// works on sample peaks: the Original and Delta sides have no oversampled
 /// detector, so their inter-sample peaks can pass the ceiling.
 ///
+/// Limiter character: the brickwall runs its program-dependent auto release
+/// (50 ms after a transient, settling toward 400 ms under sustained limiting,
+/// so held bass is not modulated) and a stereo link (lim_link): one 4x
+/// detector and gain computer per channel, linked by the parameter. 100 %
+/// is the fully linked limiter of earlier versions; lower values let a quiet
+/// side keep its level while the loud side is limited. The ceiling holds per
+/// channel at every link (LookaheadBrickwallLimiter.h).
+///
 /// True-peak alignment (PLG-02 / CORE-02): the 4x oversampled detector sees
 /// each sample `upsampleDelay` base-rate samples late (the FIR group delay,
 /// measured at prepare). The audio is therefore delayed by
@@ -47,6 +58,15 @@ namespace khensu {
 /// sample. Total reported latency = alignSamples() + lookahead. The
 /// oversampler runs on every block (also with the limiter off) so its state is
 /// never stale when the limiter is switched on.
+///
+/// Continuous A/B blend (ab_blend): the Processed (B) position plays
+/// (1 - blend) * A + blend * B, where A is the level-matched Original exactly
+/// as mode 1 plays it (match gain and ceiling cap applied BEFORE mixing) and B
+/// the processed output. blend = 1 (the default) is B untouched, blend = 0 is
+/// the Original sample for sample. Both sides are already time aligned (the
+/// dry line delays A by the whole reported latency), so the mix never combs.
+/// The blend ramps per sample over kBlendRampSeconds; Original, Delta and
+/// Blind ignore it. The processor forces 1 in offline renders, like the A/B.
 ///
 /// A/B switches and global bypass crossfade over kSwitchFadeSeconds instead
 /// of hard-cutting (AUDIT-086). While a bypass fade is running the processed
@@ -57,6 +77,8 @@ class CopilotOutputStage final {
     /// VIZ-6b: the limiter's deepest gain reduction in the last block (dB, >= 0).
     float lastLimiterReductionDb() const noexcept { return limiterReductionDb_.load(std::memory_order_relaxed); }
     static constexpr double kSwitchFadeSeconds = 0.015;
+    /// Ramp of the A/B blend from one value to the next (no zipper noise).
+    static constexpr double kBlendRampSeconds = 0.03;
 
     CopilotOutputStage() = default;
 
@@ -65,8 +87,23 @@ class CopilotOutputStage final {
     /// `reportedHostedLatency` is what the processor reports for the hosted
     /// chain; when globally bypassed the chain is skipped, so the dry signal
     /// is delayed by the full reported latency to keep the host aligned.
+    /// `limiterLink` is the brickwall's stereo link, 0..1 (lim_link; 1 =
+    /// fully linked, as before it existed): each channel has its own
+    /// oversampled detector and gain computer, linked by this amount.
     void process(juce::AudioBuffer<float>& buffer, bool globalBypass, bool limiterOn, float limiterThresholdDb,
-                 int abMode, int activeHostedLatency, int reportedHostedLatency = 0);
+                 int abMode, int activeHostedLatency, int reportedHostedLatency = 0, float abBlend = 1.0f,
+                 float limiterLink = 1.0f);
+
+    /// The limiter's gain on `channel` after the last block (tests).
+    float limiterGainForTesting(int channel) const noexcept { return brickwall_.currentGain(channel); }
+    /// The limiter's current release time constant in seconds (tests).
+    double limiterReleaseSecondsForTesting(int channel = 0) const noexcept
+    {
+        return brickwall_.currentReleaseSeconds(channel);
+    }
+
+    /// The blend currently heard (after smoothing), 0 = A, 1 = B (tests).
+    float currentAbBlend() const noexcept { return abBlend_.getCurrentValue(); }
 
     /// Control thread (FIX-14): makes the A/B dry line long enough for a
     /// hosted chain of `hostedLatencySamples`, so Original stays aligned
@@ -164,9 +201,10 @@ class CopilotOutputStage final {
     float detectorDelay_ = 0.0f;
     double sampleRate_ = 44100.0;
     std::unique_ptr<juce::dsp::Oversampling<float>> oversampler_;
-    std::vector<float> upsampledPeak_;
-    std::vector<float> detectorPeak_;
-    float previousUpsampledPeak_ = 0.0f;
+    // Per channel (lim_link): upsampled peaks and the aligned detector.
+    std::array<std::vector<float>, 2> upsampledPeak_;
+    std::array<std::vector<float>, 2> detectorPeak_;
+    std::array<float, 2> previousUpsampledPeak_{};
     juce::AudioBuffer<float> alignRing_;
     int alignPos_ = 0;
     juce::AudioBuffer<float> abDryBuffer_;
@@ -174,7 +212,10 @@ class CopilotOutputStage final {
     khensu::dsp::LookaheadBrickwallLimiter brickwall_;
 
     // Level matching: exponential running mean-squares (3 s time constant)
-    // of the processed and delayed-dry signals, and a smoothed gain.
+    // of the K-weighted processed and delayed-dry signals (BS.1770, so a
+    // bass move is judged by its loudness, not its raw power), and a
+    // smoothed gain.
+    std::array<analysis::KWeightingFilter, 2> wetK_{}, dryK_{};
     double wetMs_ = 0.0, dryMs_ = 0.0;
     float matchGain_ = 1.0f;
     std::atomic<float> matchGainDb_{0.0f};
@@ -187,6 +228,8 @@ class CopilotOutputStage final {
     double peakRelease_ = 1.0;
     std::atomic<float> monitorTrimDb_{0.0f};
     int lastAbMode_ = 0;
+    /// A/B blend, smoothed per sample (audio thread only). Starts on B.
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> abBlend_{1.0f};
     juce::Random blindRandom_;
     std::atomic<bool> blindIsProcessed_{false};
     std::atomic<bool> blindReshuffle_{false};

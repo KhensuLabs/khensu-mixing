@@ -12,8 +12,8 @@ How:
   per bin, from ``dsp_metrics.averaged_power_spectrum`` + ``band_bin_index``).
   The target is the level-free band difference (reference - mix, mean
   removed), scaled by ``amount`` (FEAT-3). The EQ response at the band
-  centres is computed analytically from the same biquad formulas the renderer
-  (pedalboard / JUCE ``IIRCoefficients``) uses, and ``scipy.optimize``
+  centres is computed analytically from the design the renderer runs
+  (``dsp_eq``: the matched biquads since MH-1), and ``scipy.optimize``
   (L-BFGS-B, bounded) fits the shelves, then adds peaks greedily at the
   largest remaining error while each one still pays for itself.
 * **Dynamics.** The compressor is fitted on a cheap frame model (20 ms frames:
@@ -23,8 +23,12 @@ How:
   is deterministic) searches threshold / ratio / attack / release. A
   compressor can only *reduce* crest and LRA, so when the target is more
   dynamic than the mix none is fitted and the notes say why.
-* **Level.** A makeup gain keeps integrated loudness about where it was; the
-  renderer's clip guard keeps true peak under -1 dBTP.
+* **Level.** A makeup gain keeps integrated loudness about where it was: the
+  EQ's predicted K-weighted loudness change on the mix's spectrum
+  (``eq_fit.predict_loudness_change_db``, EQ-FIT) plus the compressor's
+  modelled loss; the renderer's clip guard keeps true peak under -1 dBTP.
+* **Master.** ``master=True`` fits within the master guard rails: EQ gains
+  within +/-4 dB and no peak narrower than Q 1.5 (``eq_fit``).
 
 The chain is emitted in the ``/copilot/apply_chain`` effect format
 (``LowShelfFilter``, ``PeakFilter``, ``HighShelfFilter``, ``Compressor``,
@@ -112,40 +116,16 @@ def level_free(delta: np.ndarray, w: np.ndarray) -> np.ndarray:
     return delta - _wmean(delta, w)
 
 
-# --- EQ response (JUCE IIRCoefficients / pedalboard formulas) -----------------
-
-def _biquad_db(b: tuple[float, float, float], a: tuple[float, float, float],
-               f: np.ndarray, sr: int) -> np.ndarray:
-    z1 = np.exp(-1j * 2.0 * np.pi * f / sr)
-    z2 = z1 * z1
-    h = (b[0] + b[1] * z1 + b[2] * z2) / (a[0] + a[1] * z1 + a[2] * z2)
-    return 20.0 * np.log10(np.abs(h) + 1e-20)
-
+# --- EQ response (the renderer's design: dsp_eq, matched since MH-1) ---------
 
 def peak_db(f: np.ndarray, sr: int, fc: float, gain_db: float, q: float) -> np.ndarray:
-    fc = min(fc, 0.45 * sr)
-    A = math.sqrt(10.0 ** (gain_db / 20.0))
-    w = 2.0 * math.pi * fc / sr
-    alpha = 0.5 * math.sin(w) / q
-    c2 = -2.0 * math.cos(w)
-    return _biquad_db((1 + alpha * A, c2, 1 - alpha * A), (1 + alpha / A, c2, 1 - alpha / A), f, sr)
+    from khensu_services.copilot.eq_fit import band_response_db
+    return band_response_db("peak", min(fc, 0.45 * sr), q, gain_db, f, sr)
 
 
 def _shelf(f: np.ndarray, sr: int, fc: float, gain_db: float, q: float, high: bool) -> np.ndarray:
-    fc = min(fc, 0.45 * sr)
-    A = math.sqrt(10.0 ** (gain_db / 20.0))
-    am1, ap1 = A - 1.0, A + 1.0
-    w = 2.0 * math.pi * fc / sr
-    coso = math.cos(w)
-    beta = math.sin(w) * math.sqrt(A) / q
-    amc = am1 * coso
-    if not high:
-        b = (A * (ap1 - amc + beta), A * 2.0 * (am1 - ap1 * coso), A * (ap1 - amc - beta))
-        a = (ap1 + amc + beta, -2.0 * (am1 + ap1 * coso), ap1 + amc - beta)
-    else:
-        b = (A * (ap1 + amc + beta), A * -2.0 * (am1 + ap1 * coso), A * (ap1 + amc - beta))
-        a = (ap1 - amc + beta, 2.0 * (am1 - ap1 * coso), ap1 - amc - beta)
-    return _biquad_db(b, a, f, sr)
+    from khensu_services.copilot.eq_fit import band_response_db
+    return band_response_db("high" if high else "low", min(fc, 0.45 * sr), q, gain_db, f, sr)
 
 
 def low_shelf_db(f, sr, fc, gain_db, q=SHELF_Q):
@@ -163,11 +143,20 @@ _PK_F = (50.0, 12000.0)
 _PK_Q = (0.4, 4.0)
 
 
-def _bounds(n_peaks: int) -> list[tuple[float, float]]:
-    b = [(math.log2(_LS_F[0]), math.log2(_LS_F[1])), (-MAX_GAIN_DB, MAX_GAIN_DB),
-         (math.log2(_HS_F[0]), math.log2(_HS_F[1])), (-MAX_GAIN_DB, MAX_GAIN_DB)]
+def _limits(master: bool) -> tuple[float, tuple[float, float]]:
+    """(max |gain| dB, peak Q range): the master guard rails when ``master``."""
+    if not master:
+        return MAX_GAIN_DB, _PK_Q
+    from khensu_services.copilot.eq_fit import MASTER_EQ_MAX_GAIN_DB, MASTER_EQ_MAX_Q
+    return min(MAX_GAIN_DB, MASTER_EQ_MAX_GAIN_DB), (_PK_Q[0], min(_PK_Q[1], MASTER_EQ_MAX_Q))
+
+
+def _bounds(n_peaks: int, master: bool = False) -> list[tuple[float, float]]:
+    g, pk_q = _limits(master)
+    b = [(math.log2(_LS_F[0]), math.log2(_LS_F[1])), (-g, g),
+         (math.log2(_HS_F[0]), math.log2(_HS_F[1])), (-g, g)]
     for _ in range(n_peaks):
-        b += [(math.log2(_PK_F[0]), math.log2(_PK_F[1])), (-MAX_GAIN_DB, MAX_GAIN_DB), _PK_Q]
+        b += [(math.log2(_PK_F[0]), math.log2(_PK_F[1])), (-g, g), pk_q]
     return b
 
 
@@ -191,16 +180,18 @@ def _stacked(x: np.ndarray, min_octaves: float = 0.25) -> bool:
     return any(b - a < min_octaves for a, b in zip(fs, fs[1:]))
 
 
-def fit_eq(centers: np.ndarray, target: np.ndarray, sr: int, max_peaks: int = MAX_PEAKS
-           ) -> dict[str, Any]:
-    """Fit shelves + up to `max_peaks` peaks to the level-free `target`."""
+def fit_eq(centers: np.ndarray, target: np.ndarray, sr: int, max_peaks: int = MAX_PEAKS,
+           master: bool = False) -> dict[str, Any]:
+    """Fit shelves + up to `max_peaks` peaks to the level-free `target`
+    (within the master guard rails when `master`)."""
     from scipy.optimize import minimize
     w = band_weights(centers)
     target = level_free(target, w)
+    max_gain, pk_q = _limits(master)
 
     def _solve(x0: np.ndarray) -> np.ndarray:
         res = minimize(_eq_objective, x0, args=(centers, sr, target, w), method="L-BFGS-B",
-                       bounds=_bounds((len(x0) - 4) // 3), options={"maxiter": 300})
+                       bounds=_bounds((len(x0) - 4) // 3, master), options={"maxiter": 300})
         return np.asarray(res.x, dtype=float)
 
     def _err(x: np.ndarray) -> float:
@@ -208,8 +199,8 @@ def fit_eq(centers: np.ndarray, target: np.ndarray, sr: int, max_peaks: int = MA
 
     lo = target[centers < 250.0]
     hi = target[centers > 4000.0]
-    x = _solve(np.array([math.log2(120.0), float(np.clip(lo.mean() if lo.size else 0.0, -6, 6)),
-                         math.log2(8000.0), float(np.clip(hi.mean() if hi.size else 0.0, -6, 6))]))
+    x = _solve(np.array([math.log2(120.0), float(np.clip(lo.mean() if lo.size else 0.0, -max_gain, max_gain)),
+                         math.log2(8000.0), float(np.clip(hi.mean() if hi.size else 0.0, -max_gain, max_gain))]))
     err = _err(x)
     for _ in range(max(0, min(MAX_PEAKS, max_peaks))):
         resid = level_free(target - eq_response_db(x, centers, sr), w)
@@ -218,7 +209,8 @@ def fit_eq(centers: np.ndarray, target: np.ndarray, sr: int, max_peaks: int = MA
             break
         k = int(np.argmax(np.where(inside, np.abs(resid) * w, -1.0)))
         cand = _solve(np.concatenate([x, [math.log2(centers[k]),
-                                          float(np.clip(resid[k], -MAX_GAIN_DB, MAX_GAIN_DB)), 1.4]]))
+                                          float(np.clip(resid[k], -max_gain, max_gain)),
+                                          min(1.4, pk_q[1])]]))
         cand_err = _err(cand)
         if err - cand_err < PEAK_MIN_IMPROVEMENT_DB or _stacked(cand):
             # Not worth a band - or the optimiser parked it on top of an
@@ -407,7 +399,7 @@ def _r(v: float | None, nd: int = 2) -> float | None:
 
 
 def fit_chain(file_path: str, reference_path: str | None = None, genre: str | None = None,
-              amount: float = 1.0, max_peaks: int = MAX_PEAKS) -> dict[str, Any]:
+              amount: float = 1.0, max_peaks: int = MAX_PEAKS, master: bool = False) -> dict[str, Any]:
     """Fit the chain (no rendering). See the module docstring."""
     amount = float(min(1.0, max(0.0, amount)))
     y, sr = sf.read(file_path, dtype="float32", always_2d=True)
@@ -445,7 +437,7 @@ def fit_chain(file_path: str, reference_path: str | None = None, genre: str | No
         target_info = {"kind": "genre", "label": str(profile.get("name") or genre)}
 
     target = amount * full_delta
-    eq = fit_eq(centers, target, int(sr), max_peaks=max_peaks)
+    eq = fit_eq(centers, target, int(sr), max_peaks=max_peaks, master=master)
     eq_resp = np.asarray(eq.pop("response_db"))
 
     crest_delta = None if crest_goal is None or mix["crest_db"] is None \
@@ -464,11 +456,13 @@ def fit_chain(file_path: str, reference_path: str | None = None, genre: str | No
     comp = fit_compressor(peak, power, frame_sec, crest_delta, lra_delta)
     gr = comp.pop("_gr") if comp else None
 
-    # Makeup: keep integrated loudness where it was (EQ energy change from the
-    # band powers, compressor loss from the frame model). The renderer's clip
-    # guard keeps true peak under -1 dBTP regardless.
-    eq_change = 10.0 * math.log10(float(np.sum(mix["power"] * 10.0 ** (eq_resp / 10.0)))
-                                  / float(np.sum(mix["power"]) + 1e-20) + 1e-20)
+    # Makeup: keep integrated loudness where it was (the EQ's K-weighted
+    # loudness change on the mix's spectrum - EQ-FIT; it was the unweighted
+    # energy change of the band powers - and the compressor loss from the
+    # frame model). The renderer's clip guard keeps true peak under -1 dBTP.
+    from khensu_services.copilot.eq_fit import predict_loudness_change_db, track_power_spectrum
+    spec_f, spec_p = track_power_spectrum(y, int(sr))
+    eq_change = predict_loudness_change_db(eq_chain_response_db(eq, spec_f, int(sr)), spec_f, spec_p, int(sr))
     comp_change = 0.0
     if gr is not None:
         comp_change = 10.0 * math.log10(float(np.mean(power * 10.0 ** (-gr / 10.0)))
@@ -522,6 +516,7 @@ def fit_chain(file_path: str, reference_path: str | None = None, genre: str | No
             k: round(comp[k], 2) for k in ("threshold_db", "ratio", "attack_ms", "release_ms",
                                            "mean_gain_reduction_db")},
         "makeup_gain_db": round(makeup, 2),
+        "eq_loudness_change_db": round(eq_change, 2),
     }
     return {
         "amount": amount,
@@ -568,12 +563,13 @@ def public(fit: dict[str, Any]) -> dict[str, Any]:
 
 def fit_and_render(file_path: str, reference_path: str | None, genre: str | None,
                    amount: float, max_peaks: int, output_path: str | None,
-                   render_fn: Callable[[list[dict], str], dict] | None) -> dict[str, Any]:
+                   render_fn: Callable[[list[dict], str], dict] | None,
+                   master: bool = False) -> dict[str, Any]:
     """Fit, then (when `output_path` and `render_fn` are given) render the
     chain and measure the result. `render_fn(effects, output_path)` returns a
     dict with a ``render_state`` ("validated" on success) and optionally
     ``render_error``."""
-    fit = fit_chain(file_path, reference_path, genre, amount, max_peaks)
+    fit = fit_chain(file_path, reference_path, genre, amount, max_peaks, master)
     out = public(fit)
     if output_path and render_fn is not None:
         if not fit["effects"]:

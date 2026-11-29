@@ -351,16 +351,34 @@ def _slice(y: np.ndarray, sr: int, start_s: float | None, end_s: float | None) -
     return y[a:b]
 
 
+#: Below this peak (-120 dBFS) a region is digital silence: it has no sound
+#: to compare, and every silent file would embed to the same point.
+_SILENT_PEAK = 1e-6
+
+
+def _require_audible(region: np.ndarray, sr: int) -> None:
+    """Refuse a region too short or too quiet to describe - before any model
+    loads: a one-sample or silent file used to wait for a cold CLAP load
+    (minutes from a synced folder) only to get a meaningless vector.
+    The messages name the region, so the routes answer 422."""
+    if region.size < int(0.5 * sr):
+        raise ValueError("region shorter than 0.5 s")
+    if float(np.max(np.abs(region))) < _SILENT_PEAK:
+        raise ValueError("region is silent: there is nothing to compare")
+
+
 def embed_file(path: str, backend: str, start_s: float | None = None,
                end_s: float | None = None) -> tuple[np.ndarray, float]:
     """(L2-normalised embedding, duration_s of the whole file)."""
     if backend == BACKEND_CLAP:
         y = _load_mono(path, CLAP_SR)
         region = _slice(y, CLAP_SR, start_s, end_s)
+        _require_audible(region, CLAP_SR)
         emb = _clap_embed_batch(_clap_audio_windows(region))
         return _l2(emb.mean(axis=0)), y.size / float(CLAP_SR)
     y = _load_mono(path, _HC_SR)
     region = _slice(y, _HC_SR, start_s, end_s)
+    _require_audible(region, _HC_SR)
     return handcrafted_embedding(region, _HC_SR), y.size / float(_HC_SR)
 
 
@@ -591,6 +609,8 @@ def section_search(file_path: str, start_s: float, end_s: float, backend: str, *
         win = float(window_s or CLAP_WINDOW_S)
         y = _load_mono(file_path, sr)
         dur = y.size / float(sr)
+        if start_s < dur:
+            _require_audible(_slice(y, sr, start_s, end_s), sr)   # before CLAP loads
         starts = _window_starts(dur, win)
         chunks = [_fit(y[int(s * sr):int((s + win) * sr)], int(win * sr)) for s in starts]
         vecs = _clap_embed_batch(chunks) if chunks else np.zeros((0, 512))

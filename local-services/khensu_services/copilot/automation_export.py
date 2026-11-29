@@ -99,6 +99,7 @@ FIX_KEY_MAP: dict[str, tuple[str, str]] = {
     "comp_attack_ms": ("comp_attack_ms", "absolute"),
     "comp_release_ms": ("comp_release_ms", "absolute"),
     "comp_makeup_gain_db": ("out_gain_db", "relative"),
+    "eq_makeup_gain_db": ("out_gain_db", "relative"),   # EQ-FIT
     "eq_freq_hz": ("eq_freq", "absolute"),
     "eq_gain_db": ("eq_gain_db", "absolute"),
     "eq_q": ("eq_q", "absolute"),

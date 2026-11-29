@@ -8,8 +8,8 @@
 
 namespace khensu {
 
-/// Filter shape of an EqBand. Drawn and rendered as the matching RBJ
-/// "Audio EQ Cookbook" biquad (AUDIT-008: shelves used to be drawn and
+/// Filter shape of an EqBand. Drawn and rendered as the same biquad (bells
+/// and shelves: the matched design, MH-1; HPF / LPF: RBJ) (AUDIT-008: shelves used to be drawn and
 /// rendered as peaking bells, so a "-3 dB high shelf at 5 kHz" left 10-20 kHz
 /// untouched).
 enum class EqBandType { Peak, LowShelf, HighShelf, HighPass, LowPass };
@@ -58,6 +58,9 @@ struct EqBand {
     /// Last, so existing positional {hz, gain, q, suggested, enabled}
     /// initialisers (the plugin's three peaking bands) stay valid.
     EqBandType type = EqBandType::Peak;
+    /// MH-1: a bell / shelf drawn as the RBJ cookbook biquad (the render's
+    /// vintage = 1) instead of the matched design every surface runs by default.
+    bool vintage = false;
 };
 
 /// A recommendation warning overlaid directly on the curve at the frequency
@@ -101,9 +104,9 @@ class EqCurveComponent final : public juce::Component {
 
     /// Magnitude (dB) of one analog peaking-EQ band at `hz`. Public for tests.
     static float peakingMagnitudeDb(float fc, float gain_db, float Q, float hz) noexcept;
-    /// |H(e^jw)| in dB of `band` as an RBJ digital biquad at `sampleRate`,
-    /// evaluated at `hz` (the curve the render's pedalboard filter has).
-    /// Public for tests.
+    /// |H(e^jw)| in dB of `band` as the digital biquad the render applies at
+    /// `sampleRate` (bells / shelves: IirDesign.h eqBand, matched unless
+    /// band.vintage; HPF / LPF: RBJ), evaluated at `hz`. Public for tests.
     static float bandMagnitudeDb(const EqBand& band, float hz, double sampleRate) noexcept;
     void setResonanceMarkers(const std::vector<AnalysisResult::ResonancePeak>& peaks);
     void setGenreReferenceCurve(float centroid_hz, float low_end_weight);

@@ -154,6 +154,28 @@ def test_clap_path_with_fake_model(client, tmp_path, index_root, monkeypatch):
     assert r.json()["results"][0]["path"].endswith("loud.wav")
 
 
+def test_short_or_silent_audio_is_422_before_clap_loads(client, tmp_path, index_root, monkeypatch):
+    # A one-sample or digitally silent file used to wait for a cold CLAP load
+    # (minutes on a synced folder) to get a meaningless vector; it is refused
+    # before any model loads.
+    monkeypatch.setattr(emb, "_clap_installed", lambda: True)
+    monkeypatch.setattr(emb, "_clap_cached", lambda: True)
+
+    def _no_load():
+        raise AssertionError("CLAP must not load for this input")
+
+    monkeypatch.setattr(emb, "_load_clap", _no_load)
+    one = _write(tmp_path / "one.wav", np.array([0.5]))
+    silent = _write(tmp_path / "silent.wav", np.zeros(int(3.0 * SR)))
+    for f in (one, silent):
+        r = client.post("/embeddings/similar", json={"file_path": f})
+        assert r.status_code == 422, r.text
+    r = client.post("/embeddings/sections", json={"file_path": silent, "start_s": 0.0, "end_s": 2.0})
+    assert r.status_code == 422, r.text
+    idx = client.post("/embeddings/index", json={"file_paths": [silent]}).json()
+    assert idx["results"][0]["status"] == "failed"
+
+
 def test_library_tags_and_genre_filter_and_survive_reindex(client, tmp_path, index_root):
     # FEAT-5: the user's tags and genre per library entry.
     d1 = _write(tmp_path / "drums1.wav", _drums(4.0, seed=1))

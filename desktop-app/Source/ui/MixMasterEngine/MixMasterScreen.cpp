@@ -336,8 +336,10 @@ void MixMasterScreen::pushDataToPanels(const AnalysisResult& r)
         if (rec.suggested_parameters.count("eq_center_hz") > 0) {
             EqBand band;
             band.hz = rec.suggested_parameters.at("eq_center_hz");
-            band.gain_db =
-                rec.suggested_parameters.count("eq_cut_db") ? -rec.suggested_parameters.at("eq_cut_db") : 0.0f;
+            // A resonance's dynamic notch (RES-1) is drawn at its deepest cut.
+            band.gain_db = rec.suggested_parameters.count("eq_cut_db")          ? -rec.suggested_parameters.at("eq_cut_db")
+                           : rec.suggested_parameters.count("dyneq_max_cut_db") ? -rec.suggested_parameters.at("dyneq_max_cut_db")
+                                                                                 : 0.0f;
             band.q = rec.suggested_parameters.count("eq_q") ? rec.suggested_parameters.at("eq_q") : 0.707f;
             band.is_suggested = true;
             band.enabled = true;

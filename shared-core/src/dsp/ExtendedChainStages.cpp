@@ -4,11 +4,16 @@
 // change the two together (tests/shared-core/test_extended_chain_stages.cpp
 // and the render parity fixture pin them).
 #include <khensu/dsp/ExtendedChainStages.h>
+#include <khensu/dsp/RealFft.h>
+#include <khensu/dsp/SaturationCurves.h>
+#include <khensu/dsp/UpwardExpanderCore.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <complex>
 #include <limits>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -322,6 +327,9 @@ class DynamicEqStage final : public ChunkedStage {
             bypass = lo >= hi || lo < 10.0; // the service returns the input unchanged
             if (!bypass) sos = butterworth(ButterworthType::Bandpass, 4, sampleRate, lo, hi);
         }
+        // Ratio 1 or no reduction allowed never moves the band: an exact
+        // bypass ((x - band) + band is not x).
+        if (p.at("ratio") <= 1.0 || p.at("max_reduction_db") <= 0.0) bypass = true;
         configure(bypass ? 0 : zeroPhaseSettleSamples(sos), bypass);
         if (bypass) return;
         filter_ = monoCascade(std::move(sos));
@@ -454,7 +462,16 @@ class MultibandCompressorStage final : public ChunkedStage {
             std::max({zeroPhaseSettleSamples(lowLp_.sections()),
                       zeroPhaseSettleSamples(midHp_.sections()) + zeroPhaseSettleSamples(midLp_.sections()),
                       zeroPhaseSettleSamples(highHp_.sections())});
-        configure(margin, false);
+        // Every band at ratio 1 with no makeup: the band sum is not x to the
+        // last bit (lo + mid + hi = 1 + HP_high LP_low), so an exact bypass.
+        bool neutral = true;
+        for (const char* band : {"low", "mid", "high"}) {
+            const std::string b(band);
+            const double makeup = param(p, (b + "_makeup_db").c_str(), p.at("makeup_db"));
+            if (p.at(b + "_ratio") > 1.0 || makeup != 0.0) neutral = false;
+        }
+        configure(margin, neutral);
+        if (neutral) return;
 
         const double sharedAtk = p.at("attack_ms"), sharedRel = p.at("release_ms"), sharedMakeup = p.at("makeup_db");
         const char* names[3] = {"low", "mid", "high"};
@@ -515,9 +532,10 @@ class MultibandCompressorStage final : public ChunkedStage {
 
 // ---- Exciter -----------------------------------------------------------------
 
-/// dsp_color._apply_exciter: per channel, band = HP(x), sat = HP(tanh(d (band
-/// + e band^2))) scaled to band_rms / sat_rms over the whole signal (the
-/// profile pass), out = x + mix sat.
+/// dsp_color._apply_exciter: per channel, band = HP(x), sat = HP(curve(d (band
+/// + e band^2))) - curve from SaturationCurves.h, classic = tanh - scaled to
+/// band_rms / sat_rms over the whole signal (the profile pass; auto_gain 0
+/// leaves it unscaled), out = x + mix sat.
 class ExciterStage final : public ChunkedStage {
   public:
     ExciterStage(const std::map<std::string, double>& p, double sampleRate, int numChannels) : ChunkedStage(numChannels)
@@ -527,6 +545,8 @@ class ExciterStage final : public ChunkedStage {
         mix_ = p.at("mix");
         drive_ = std::max(0.5, p.at("drive"));
         even_ = p.at("even_harmonics");
+        curve_ = saturation::curveIndex(p.count("curve") != 0 ? p.at("curve") : 0.0);
+        rmsMatch_ = p.count("auto_gain") == 0 || p.at("auto_gain") >= 0.5;
         const bool bypass = mix_ <= 0.0 || f >= nyq * 0.9;
         std::vector<BiquadCoefficients> sos;
         if (!bypass) sos = butterworth(ButterworthType::Highpass, 4, sampleRate, f);
@@ -541,11 +561,12 @@ class ExciterStage final : public ChunkedStage {
         scale_.assign(static_cast<size_t>(numChannels), 1.0);
     }
 
-    bool needsProfile() const override { return !bypass_; }
+    bool needsProfile() const override { return !bypass_ && rmsMatch_; }
     void profile(const PlanarBlock& in) override { profileBlock(in); }
     void endProfile() override
     {
         endProfileStream();
+        if (!rmsMatch_) return; // scale_ stays 1
         for (size_t c = 0; c < scale_.size(); ++c) {
             // band_rms / sat_rms (the sample count cancels).
             scale_[c] = satSq_[c] > 0.0 && std::sqrt(satSq_[c] / std::max(1LL, profiled_)) > 1e-12
@@ -590,13 +611,15 @@ class ExciterStage final : public ChunkedStage {
         zeroPhaseWindow(hp_, band_.data(), start, len);
         for (int k = 0; k < n; ++k) {
             const double b = band_[static_cast<size_t>(k)];
-            sat_[static_cast<size_t>(k)] = std::tanh(drive_ * (b + even_ * b * b));
+            sat_[static_cast<size_t>(k)] = saturation::shape(curve_, 0.0, drive_ * (b + even_ * b * b));
         }
         zeroPhaseWindow(hp_, sat_.data(), start, len);
     }
 
     BiquadCascade hp_;
     double mix_ = 0.0, drive_ = 4.0, even_ = 0.35;
+    int curve_ = 0;
+    bool rmsMatch_ = true;
     std::vector<double> band_, sat_, bandSq_, satSq_, scale_;
     long long profiled_ = 0;
 };
@@ -672,8 +695,10 @@ class MidSideStage final : public ChainStage {
             const std::string pre(prefix);
             const double g = param(p, (pre + "_eq_gain_db").c_str(), 0.0);
             if (g == 0.0) return; // an exact bypass, not a unity biquad
-            into.push_back(peakFilter(sampleRate, param(p, (pre + "_eq_frequency_hz").c_str(), 1000.0),
-                                      param(p, (pre + "_eq_q").c_str(), 0.7071067811865476), g));
+            // MH-1: the matched design, like the chain's other EQ bands.
+            into.push_back(eqBand(EqShape::Peak, EqDesign::Matched, sampleRate,
+                                  param(p, (pre + "_eq_frequency_hz").c_str(), 1000.0),
+                                  param(p, (pre + "_eq_q").c_str(), 0.7071067811865476), g));
         };
         const double sideHp = param(p, "side_highpass_frequency_hz", 0.0);
         if (sideHp > 20.0) {
@@ -691,6 +716,8 @@ class MidSideStage final : public ChainStage {
     void push(PlanarBlock& io) override
     {
         if (io.ch.size() < 2) return; // a mono source has no side to act on
+        // Unity gains, no EQ: an exact bypass (m + s does not round back to l).
+        if (!midOn_ && !sideOn_ && midGain_ == 1.0 && sideGain_ == 1.0) return;
         auto& l = io.ch[0];
         auto& r = io.ch[1];
         for (size_t i = 0; i < l.size(); ++i) {
@@ -759,7 +786,205 @@ class NoiseGateStage final : public ChainStage {
     std::vector<double> rms_, env_;
 };
 
+// ---- UpwardExpander (T3-A) ---------------------------------------------------
+
+/// dsp_dynamics._apply_upward_expander: the UpwardExpanderCore gain per frame,
+/// then (auto_gain 1) the input's whole-signal power over the output's -
+/// measured by a profile pass that runs a second core over the same input.
+class UpwardExpanderStage final : public ChainStage {
+  public:
+    UpwardExpanderStage(const std::map<std::string, double>& p, double sampleRate, int numChannels)
+        : params_(p), sampleRate_(sampleRate), numChannels_(std::max(1, numChannels))
+    {
+        core_.prepare(p, sampleRate, numChannels_);
+        match_ = !core_.bypassed() && param(p, "auto_gain", 1.0) >= 0.5;
+        frame_.assign(static_cast<size_t>(numChannels_), 0.0);
+    }
+
+    bool isCausalInPlace() const override { return !match_; } // STU-9 (no level match: in place)
+    bool needsProfile() const override { return match_; }
+
+    void profile(const PlanarBlock& in) override
+    {
+        if (!profiling_) {
+            probe_.prepare(params_, sampleRate_, numChannels_);
+            profiling_ = true;
+        }
+        const int n = in.numSamples();
+        const size_t chs = std::min(in.ch.size(), frame_.size());
+        for (int i = 0; i < n; ++i) {
+            const auto k = static_cast<size_t>(i);
+            for (size_t c = 0; c < chs; ++c) frame_[c] = in.ch[c][k];
+            const double g = probe_.gainFor(frame_.data(), static_cast<int>(chs));
+            for (size_t c = 0; c < chs; ++c) {
+                const double x = frame_[c];
+                const double y = x * g;
+                inSq_ += x * x;
+                outSq_ += y * y;
+            }
+        }
+    }
+    void endProfile() override { scale_ = inSq_ > 0.0 && outSq_ > 0.0 ? std::sqrt(inSq_ / outSq_) : 1.0; }
+    void adoptProfile(const ChainStage& other) override
+    {
+        if (const auto* o = dynamic_cast<const UpwardExpanderStage*>(&other)) scale_ = o->scale_;
+    }
+
+    void push(PlanarBlock& io) override
+    {
+        if (core_.bypassed()) return; // an exact bypass
+        const int n = io.numSamples();
+        const size_t chs = std::min(io.ch.size(), frame_.size());
+        for (int i = 0; i < n; ++i) {
+            const auto k = static_cast<size_t>(i);
+            for (size_t c = 0; c < chs; ++c) frame_[c] = io.ch[c][k];
+            const double g = core_.gainFor(frame_.data(), static_cast<int>(chs));
+            // (x g) scale: the service's operation order.
+            for (size_t c = 0; c < chs; ++c) io.ch[c][k] = match_ ? (frame_[c] * g) * scale_ : frame_[c] * g;
+        }
+    }
+
+  private:
+    std::map<std::string, double> params_;
+    double sampleRate_;
+    int numChannels_;
+    UpwardExpanderCore core_, probe_;
+    bool match_ = false, profiling_ = false;
+    double inSq_ = 0.0, outSq_ = 0.0, scale_ = 1.0;
+    std::vector<double> frame_;
+};
+
+// ---- PhaseRotation (T3-B) ----------------------------------------------------
+
+/// dsp_spatial._apply_phase_rotation: per channel, band = the window (or its
+/// zero-phase 4th-order low band, re-extended past the stream's ends as the
+/// service odd-extends its band), H{band} by FFT convolution with the
+/// hilbertFirTaps() FIR (the chunk margin covers its M taps either side), out
+/// = (x - band) + band cos - H{band} sin (x cos - H{x} sin for the full band).
+class PhaseRotationStage final : public ChunkedStage {
+  public:
+    PhaseRotationStage(const std::map<std::string, double>& p, double sampleRate, int numChannels)
+        : ChunkedStage(numChannels)
+    {
+        const double angle = p.at("angle_deg");
+        const double bandHz = param(p, "band_frequency_hz", 0.0);
+        const bool bypass = angle == 0.0;
+        limited_ = bandHz > 20.0;
+        const double theta = angle * kPi / 180.0;
+        cos_ = std::cos(theta);
+        sin_ = std::sin(theta);
+        std::vector<BiquadCoefficients> sos;
+        std::vector<double> taps;
+        if (!bypass) {
+            taps = hilbertFirTaps(sampleRate);
+            m_ = static_cast<int>((taps.size() - 1) / 2);
+            if (limited_)
+                sos = butterworth(ButterworthType::Lowpass, 4, sampleRate, std::min(bandHz, sampleRate * 0.45));
+        }
+        configure(bypass ? 0 : m_ + (limited_ ? zeroPhaseSettleSamples(sos) : 0), bypass);
+        if (bypass) return;
+        if (limited_) lp_ = monoCascade(std::move(sos));
+        int fftSize = 2;
+        while (static_cast<size_t>(fftSize) < spanCapacity() + 2 * static_cast<size_t>(m_) + 1) fftSize <<= 1;
+        fft_ = std::make_unique<RealFft>(fftSize);
+        pad_.assign(static_cast<size_t>(fftSize), 0.0);
+        std::copy(taps.begin(), taps.end(), pad_.begin());
+        fft_->forward(pad_.data(), tapSpec_);
+        spec_.assign(tapSpec_.size(), {});
+        conv_.assign(static_cast<size_t>(fftSize), 0.0);
+        win_.assign(spanCapacity(), 0.0);
+        band_.assign(spanCapacity(), 0.0);
+    }
+
+  protected:
+    void render(long long start, int len) override
+    {
+        const int n = span(len);
+        const long long winStart = start - margin_;
+        for (size_t c = 0; c < static_cast<size_t>(numChannels_); ++c) {
+            loadWindow(c, start, len, win_.data());
+            const double* b = win_.data();
+            if (limited_) {
+                std::copy(win_.begin(), win_.begin() + n, band_.begin());
+                zeroPhaseWindow(lp_, band_.data(), start, len);
+                reextend(band_.data(), n, winStart);
+                b = band_.data();
+            }
+            std::fill(pad_.begin(), pad_.end(), 0.0);
+            std::copy(b, b + n, pad_.begin());
+            fft_->forward(pad_.data(), spec_);
+            for (size_t k = 0; k < spec_.size(); ++k) spec_[k] *= tapSpec_[k];
+            fft_->inverse(spec_, conv_.data());
+            for (int k = 0; k < len; ++k) {
+                const auto q = static_cast<size_t>(margin_ + k);
+                const double hb = conv_[q + static_cast<size_t>(m_)]; // H{band} at window position q
+                const double x = win_[q];
+                out_[c][static_cast<size_t>(k)] =
+                    limited_ ? (x - b[q]) + b[q] * cos_ - hb * sin_ : x * cos_ - hb * sin_;
+            }
+        }
+    }
+
+  private:
+    /// The band outside the stream, as the service extends its band:
+    /// 2 b[0] - b[-a] before the start (0 past the stream's reach), 2 b[last]
+    /// - b[2 last - a] after the end (0 past the start).
+    void reextend(double* b, int n, long long winStart) const
+    {
+        const long long received = in_.received();
+        const auto inWin = [winStart, n](long long a) { return a >= winStart && a < winStart + n; };
+        const auto at = [b, winStart](long long a) -> double& { return b[a - winStart]; };
+        if (winStart < 0 && inWin(0)) {
+            const double b0 = at(0);
+            for (long long a = winStart; a < 0; ++a)
+                at(a) = (-a < received && inWin(-a)) ? 2.0 * b0 - at(-a) : 0.0;
+        }
+        if (!in_.ended()) return;
+        const long long last = received - 1;
+        if (!inWin(last)) return;
+        const double bl = at(last);
+        for (long long a = last + 1; a < winStart + n; ++a) {
+            const long long mirror = 2 * last - a;
+            at(a) = (mirror >= 0 && inWin(mirror)) ? 2.0 * bl - at(mirror) : 0.0;
+        }
+    }
+
+    bool limited_ = false;
+    double cos_ = 1.0, sin_ = 0.0;
+    int m_ = 0;
+    BiquadCascade lp_;
+    std::unique_ptr<RealFft> fft_;
+    std::vector<std::complex<double>> tapSpec_, spec_;
+    std::vector<double> pad_, conv_, win_, band_;
+};
+
 } // namespace
+
+std::vector<double> hilbertFirTaps(double sampleRate)
+{
+    const int m = std::max(1, static_cast<int>(std::floor(sampleRate / 10.0 + 0.5)));
+    std::vector<double> h(static_cast<size_t>(2 * m + 1), 0.0);
+    const double md = static_cast<double>(m);
+    for (int k = -m; k <= m; ++k) {
+        if (k % 2 == 0) continue;
+        const double kd = static_cast<double>(k);
+        const double window = 0.42 + 0.5 * std::cos(kPi * kd / md) + 0.08 * std::cos(2.0 * kPi * kd / md);
+        h[static_cast<size_t>(k + m)] = 2.0 / (kPi * kd) * window;
+    }
+    return h;
+}
+
+std::unique_ptr<ChainStage> makeUpwardExpanderStage(const std::map<std::string, double>& p, double sampleRate,
+                                                    int numChannels)
+{
+    return std::make_unique<UpwardExpanderStage>(p, sampleRate, numChannels);
+}
+
+std::unique_ptr<ChainStage> makePhaseRotationStage(const std::map<std::string, double>& p, double sampleRate,
+                                                   int numChannels)
+{
+    return std::make_unique<PhaseRotationStage>(p, sampleRate, numChannels);
+}
 
 int zeroPhaseSettleSamples(const std::vector<BiquadCoefficients>& sections)
 {

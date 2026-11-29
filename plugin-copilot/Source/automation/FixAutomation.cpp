@@ -58,6 +58,7 @@ constexpr KeyMapping kKeyMap[] = {
     {"comp_attack_ms", "comp_attack_ms", Mode::Absolute},
     {"comp_release_ms", "comp_release_ms", Mode::Absolute},
     {"comp_makeup_gain_db", "out_gain_db", Mode::Relative},
+    {"eq_makeup_gain_db", "out_gain_db", Mode::Relative}, // EQ-FIT
     {"eq_freq_hz", "eq_freq", Mode::Absolute},
     {"eq_gain_db", "eq_gain_db", Mode::Absolute},
     {"eq_q", "eq_q", Mode::Absolute},

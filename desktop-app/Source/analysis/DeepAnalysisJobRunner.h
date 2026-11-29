@@ -40,7 +40,14 @@ struct DeepAnalysisJobHooks {
 };
 
 struct DeepAnalysisPollConfig {
+    /// Stall deadline: the job is given up when it has shown no progress (a
+    /// new status, stage or stage index) for this long. A wall-clock limit on
+    /// the whole job failed a cold first run: the CLAP model's first load
+    /// alone takes ~45 s, and beside stem separation and the follow-up scans
+    /// the job passed 120 s while still moving.
     int deadlineMs = 120000;
+    /// Hard ceiling on the whole job, however it is progressing.
+    int maxTotalMs = 600000;
     int maxConsecutiveErrors = 20;
     int pollIntervalMs = 100;
 };

@@ -26,7 +26,7 @@ ANALYZER_VERSIONS: dict[str, str] = {
     # router_audio: the quick / advanced bundle and the extended extras
     # (analyze_quick, analyze_advanced, compute_extended_result).
     "analyze_base": "4",  # 2: NEW-1 song structure (roles, groups); 3: NEW-8 genre key profile; 4: RUN-10 call-and-response folding
-    "analyze_extended": "3",  # 2: harshness calibrated on released music (FULL-3); 3: presence-band bump (TUNE-9)
+    "analyze_extended": "4",  # 2: harshness calibrated on released music (FULL-3); 3: presence-band bump (TUNE-9); 4: resonance z-score edge, refined hz, q, level (RES-1)
     # router_audio: per-section pass, drums, chords, reference comparison.
     "analyze_sections": "3",  # 2: NEW-1 song structure; 3: RUN-10 call-and-response folding
     "analyze_drums": "1",
@@ -34,6 +34,7 @@ ANALYZER_VERSIONS: dict[str, str] = {
     "mix_metrics": "1",
     "windowed_metrics": "1",
     # One router each.
+    "align": "1",
     "measurement_quality": "1",
     "metric_timeline": "1",
     "mid_side_spectrogram": "1",
@@ -41,7 +42,10 @@ ANALYZER_VERSIONS: dict[str, str] = {
     "pan_balance": "1",
     "phase_heatmap": "1",
     "quick_stats": "1",
+    "reference_compare": "1",
     "reference_spectral_delta": "1",
+    # copilot/stem_rebalance: a reference's Demucs stem shares (the key names the model).
+    "reference_stem_balance": "1",
     "signal_integrity": "1",
     "source_forensics": "1",
     "source_triage": "2",  # 2: DC offset must hold through the file (MEAS-4)

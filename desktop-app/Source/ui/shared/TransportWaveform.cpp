@@ -36,6 +36,30 @@ TransportWaveform::~TransportWaveform() = default;
 void TransportWaveform::resized()
 {
     columns_ = peaks_ != nullptr ? tw::columns(*peaks_, juce::roundToInt(waveArea().getWidth())) : std::vector<float>{};
+    envelopeDirty_ = true;
+}
+
+void TransportWaveform::rebuildEnvelope(juce::Rectangle<float> wave)
+{
+    // LG-15: one closed envelope (top contour left to right, bottom contour
+    // back), rebuilt only when the peaks or the lane change - never per
+    // playback frame.
+    envelope_.clear();
+    envelopeDirty_ = false;
+    if (columns_.empty()) return;
+    const float midY = wave.getCentreY();
+    const float halfH = wave.getHeight() * 0.5f;
+    const auto heightAt = [&](size_t c) {
+        const float v = juce::jmax(columns_[c], c + 1 < columns_.size() ? columns_[c + 1] : 0.0f);
+        return juce::jmax(0.75f, std::sqrt(v) * halfH * 0.94f); // sqrt: quiet passages stay visible
+    };
+    envelope_.preallocateSpace(static_cast<int>(columns_.size()) * 3 + 8);
+    envelope_.startNewSubPath(wave.getX(), midY);
+    for (size_t c = 0; c < columns_.size(); c += 2)
+        envelope_.lineTo(wave.getX() + static_cast<float>(c) + 0.75f, midY - heightAt(c));
+    for (size_t c = ((columns_.size() - 1) / 2) * 2 + 2; c >= 2; c -= 2)
+        envelope_.lineTo(wave.getX() + static_cast<float>(c - 2) + 0.75f, midY + heightAt(c - 2));
+    envelope_.closeSubPath();
 }
 
 juce::Rectangle<float> TransportWaveform::waveArea() const
@@ -70,6 +94,7 @@ void TransportWaveform::update()
         auditionKey_ = {};
         peaks_.reset();
         columns_.clear();
+        envelopeDirty_ = true;
         dirty = true;
     }
     if (auditionPath_.isNotEmpty() && peaks_ == nullptr) {
@@ -167,15 +192,14 @@ void TransportWaveform::paint(juce::Graphics& g)
     const auto wave = waveArea();
     const auto marks = markerArea();
     const float midY = wave.getCentreY();
-    const float halfH = wave.getHeight() * 0.5f;
 
     // LG-15: recessed liquid-glass waveform lane with subtle specular rim.
     g.setColour(KhensuTheme::bgVoid.withAlpha(0.55f));
-    g.fillRoundedRectangle(wave, 6.0f);
+    g.fillRoundedRectangle(wave, KhensuTheme::radiusInset);
     juce::ColourGradient laneRim(KhensuTheme::borderActive.withMultipliedAlpha(0.75f), wave.getTopLeft(),
                                  KhensuTheme::borderSubtle, wave.getBottomRight(), false);
     g.setGradientFill(laneRim);
-    g.drawRoundedRectangle(wave.reduced(0.5f), 6.0f, 1.0f);
+    g.drawRoundedRectangle(wave.reduced(0.5f), KhensuTheme::radiusInset, 1.0f);
 
     // Changed regions (behind the waveform).
     for (size_t i = 0; i < regions_.size(); ++i) {
@@ -197,15 +221,41 @@ void TransportWaveform::paint(juce::Graphics& g)
 
     const float playX = wave.getX() + tw::xForTime(dragging_ ? dragSeconds_ : position_, wave.getWidth(), duration_);
     if (!columns_.empty()) {
-        // LG-15: luminous played peaks (teal-tinted bright gradient) vs calm unplayed peaks.
-        const auto played = KhensuTheme::textPrimary.interpolatedWith(KhensuTheme::accentTeal, 0.35f).withAlpha(0.78f);
-        const auto ahead = KhensuTheme::textSecondary.withAlpha(0.36f);
-        for (size_t c = 0; c < columns_.size(); c += 2) {
-            const float x = wave.getX() + static_cast<float>(c);
-            const float v = juce::jmax(columns_[c], c + 1 < columns_.size() ? columns_[c + 1] : 0.0f);
-            const float h = juce::jmax(1.0f, std::sqrt(v) * halfH * 0.94f); // sqrt: quiet passages stay visible
-            g.setColour(x < playX ? played : ahead);
-            g.fillRoundedRectangle(x, midY - h, 1.5f, h * 2.0f, 0.75f);
+        // LG-15: a filled envelope with a soft under-curve gradient (dense at
+        // the peaks, fading toward the centre line) and a two-pass glowing
+        // trace: calm for what is ahead, teal-lit for what has played.
+        if (envelopeDirty_ || envelopeFor_ != wave) {
+            envelopeFor_ = wave;
+            rebuildEnvelope(wave);
+        }
+        const auto drawEnvelope = [&](juce::Colour tone, float fillAlpha, float glowAlpha, float traceAlpha) {
+            juce::ColourGradient body(tone.withAlpha(fillAlpha), wave.getX(), wave.getY(),
+                                      tone.withAlpha(fillAlpha), wave.getX(), wave.getBottom(), false);
+            body.addColour(0.5, tone.withAlpha(fillAlpha * 0.28f));
+            g.setGradientFill(body);
+            g.fillPath(envelope_);
+            g.setColour(tone.withAlpha(glowAlpha));
+            g.strokePath(envelope_, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved));
+            g.setColour(tone.withAlpha(traceAlpha));
+            g.strokePath(envelope_, juce::PathStrokeType(1.0f, juce::PathStrokeType::curved));
+        };
+        const auto playedTone = KhensuTheme::textPrimary.interpolatedWith(KhensuTheme::accentTeal, 0.55f);
+        const auto aheadTone = KhensuTheme::textSecondary;
+        {
+            g.saveState();
+            g.excludeClipRegion(juce::Rectangle<float>(wave.getX(), wave.getY() - 2.0f, juce::jmax(0.0f, playX - wave.getX()),
+                                                       wave.getHeight() + 4.0f)
+                                    .toNearestInt());
+            drawEnvelope(aheadTone, 0.26f, 0.08f, 0.42f);
+            g.restoreState();
+        }
+        if (playX > wave.getX()) {
+            g.saveState();
+            g.reduceClipRegion(juce::Rectangle<float>(wave.getX(), wave.getY() - 2.0f, playX - wave.getX(),
+                                                      wave.getHeight() + 4.0f)
+                                   .toNearestInt());
+            drawEnvelope(playedTone, 0.42f, 0.16f, 0.85f);
+            g.restoreState();
         }
     } else {
         // No peaks yet (or nothing loaded): a centre line.

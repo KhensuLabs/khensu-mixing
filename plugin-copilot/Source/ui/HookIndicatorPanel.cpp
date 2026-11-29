@@ -1,6 +1,7 @@
 // plugin-copilot/Source/ui/HookIndicatorPanel.cpp
 #include "HookIndicatorPanel.h"
 #include <khensu/ui/KhensuPalette.h>
+#include <khensu/ui/StudioStyle.h>
 #include "PluginLookAndFeel.h"
 
 namespace khensu {
@@ -25,10 +26,10 @@ void HookIndicatorPanel::clearData() noexcept
 void HookIndicatorPanel::drawBadge(juce::Graphics& g, juce::Rectangle<int> bounds, const juce::String& label,
                                    const juce::String& value, juce::Colour accent)
 {
-    g.setColour(PluginLookAndFeel::bgPanel);
-    g.fillRoundedRectangle(bounds.toFloat(), 4.0f);
-    g.setColour(accent.withAlpha(0.4f));
-    g.drawRoundedRectangle(bounds.toFloat(), 4.0f, 1.0f);
+    // LG-16: a glass badge with an accent hairline just inside the rim.
+    PluginLookAndFeel::drawGlassPanel(g, bounds.toFloat(), 4.0f);
+    g.setColour(accent.withAlpha(0.35f));
+    g.drawRoundedRectangle(bounds.toFloat().reduced(1.5f), 3.0f, 1.0f);
 
     auto top = bounds.removeFromTop(bounds.getHeight() / 2);
     g.setColour(PluginLookAndFeel::textMuted);
@@ -42,8 +43,8 @@ void HookIndicatorPanel::drawBadge(juce::Graphics& g, juce::Rectangle<int> bound
 
 void HookIndicatorPanel::paint(juce::Graphics& g)
 {
-    g.setColour(PluginLookAndFeel::bgPanel);
-    g.fillRect(getLocalBounds());
+    g.fillAll(PluginLookAndFeel::bgDark);
+    PluginLookAndFeel::drawGlassPanel(g, getLocalBounds().toFloat(), ui::studio::kRadius); // LG-16
 
     auto b = getLocalBounds().reduced(8, 4);
 

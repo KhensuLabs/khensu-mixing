@@ -36,6 +36,7 @@ inline constexpr Route post_analyze{"POST", "/analyze"};
 inline constexpr Route post_analyze_album{"POST", "/analyze/album"};
 inline constexpr Route post_analyze_album_consistency{"POST", "/analyze/album/consistency"};
 inline constexpr Route post_analyze_album_normalization{"POST", "/analyze/album/normalization"};
+inline constexpr Route post_analyze_align{"POST", "/analyze/align"};
 inline constexpr Route post_analyze_align_takes{"POST", "/analyze/align_takes"};
 inline constexpr Route post_analyze_arrangement{"POST", "/analyze/arrangement"};
 inline constexpr Route post_analyze_artifacts_scan{"POST", "/analyze/artifacts_scan"};
@@ -88,6 +89,7 @@ inline constexpr Route post_analyze_pitch_accuracy{"POST", "/analyze/pitch_accur
 inline constexpr Route post_analyze_pitch_curve{"POST", "/analyze/pitch_curve"};
 inline constexpr Route post_analyze_quick_stats{"POST", "/analyze/quick_stats"};
 inline constexpr Route post_analyze_reference{"POST", "/analyze/reference"};
+inline constexpr Route post_analyze_reference_compare{"POST", "/analyze/reference_compare"};
 inline constexpr Route post_analyze_reference_match{"POST", "/analyze/reference_match"};
 inline constexpr Route post_analyze_reference_spectral_delta{"POST", "/analyze/reference_spectral_delta"};
 inline constexpr Route post_analyze_reverb_tail{"POST", "/analyze/reverb_tail"};
@@ -171,6 +173,9 @@ inline constexpr Route post_copilot_set_models_dir{"POST", "/copilot/set_models_
 inline constexpr Route post_copilot_start_download{"POST", "/copilot/start_download"};
 inline constexpr Route post_copilot_stem_rebalance{"POST", "/copilot/stem_rebalance"};
 inline constexpr Route post_copilot_stem_rebalance_suggest{"POST", "/copilot/stem_rebalance/suggest"};
+inline constexpr Route post_copilot_stem_rebalance_suggest_start{"POST", "/copilot/stem_rebalance/suggest/start"};
+inline constexpr Route get_copilot_stem_rebalance_suggest_status_by_job_id{"GET", "/copilot/stem_rebalance/suggest/status/{job_id}"};
+inline constexpr Route post_copilot_stem_rebalance_suggest_by_job_id_cancel{"POST", "/copilot/stem_rebalance/suggest/{job_id}/cancel"};
 inline constexpr Route post_copilot_stop_download{"POST", "/copilot/stop_download"};
 inline constexpr Route post_delivery_immersive_check{"POST", "/delivery/immersive_check"};
 inline constexpr Route get_delivery_immersive_targets{"GET", "/delivery/immersive_targets"};
@@ -601,6 +606,24 @@ inline constexpr const char* path = "path";
 inline constexpr const char* performer = "performer";
 inline constexpr const char* title = "title";
 } // namespace AlbumTrackSpecModel
+namespace AlignRequest {
+inline constexpr const char* max_lag_ms = "max_lag_ms";
+inline constexpr const char* reference_path = "reference_path";
+inline constexpr const char* target_path = "target_path";
+} // namespace AlignRequest
+namespace AlignResponse {
+inline constexpr const char* analysed_sec = "analysed_sec";
+inline constexpr const char* coherence = "coherence";
+inline constexpr const char* confidence = "confidence";
+inline constexpr const char* lag_ms = "lag_ms";
+inline constexpr const char* lag_samples = "lag_samples";
+inline constexpr const char* peak_to_noise = "peak_to_noise";
+inline constexpr const char* polarity_inverted = "polarity_inverted";
+inline constexpr const char* same_material = "same_material";
+inline constexpr const char* sample_rate_reference = "sample_rate_reference";
+inline constexpr const char* sample_rate_target = "sample_rate_target";
+inline constexpr const char* search_ms = "search_ms";
+} // namespace AlignResponse
 namespace AlignSegment {
 inline constexpr const char* end_sec = "end_sec";
 inline constexpr const char* shift_ms = "shift_ms";
@@ -1424,12 +1447,14 @@ inline constexpr const char* deleted = "deleted";
 inline constexpr const char* status = "status";
 } // namespace DeleteCountResponse
 namespace DeliveryCheck {
+inline constexpr const char* advisory = "advisory";
 inline constexpr const char* delta = "delta";
 inline constexpr const char* fix = "fix";
 inline constexpr const char* id = "id";
 inline constexpr const char* measured = "measured";
 inline constexpr const char* note = "note";
 inline constexpr const char* status = "status";
+inline constexpr const char* sustained_sec = "sustained_sec";
 inline constexpr const char* target = "target";
 } // namespace DeliveryCheck
 namespace DeliveryComplianceRequest {
@@ -1445,7 +1470,9 @@ inline constexpr const char* results = "results";
 } // namespace DeliveryComplianceResponse
 namespace DeliveryMeasurements {
 inline constexpr const char* integrated_lufs = "integrated_lufs";
+inline constexpr const char* low_end_correlation = "low_end_correlation";
 inline constexpr const char* lra_lu = "lra_lu";
+inline constexpr const char* plr_db = "plr_db";
 inline constexpr const char* short_term_max_lufs = "short_term_max_lufs";
 inline constexpr const char* true_peak_dbtp = "true_peak_dbtp";
 } // namespace DeliveryMeasurements
@@ -1945,11 +1972,15 @@ namespace ExportTarget {
 inline constexpr const char* category = "category";
 inline constexpr const char* id = "id";
 inline constexpr const char* integrated_tolerance_lu = "integrated_tolerance_lu";
+inline constexpr const char* low_end_correlation_floor = "low_end_correlation_floor";
+inline constexpr const char* low_end_correlation_source = "low_end_correlation_source";
 inline constexpr const char* lra_max = "lra_max";
 inline constexpr const char* lufs_integrated = "lufs_integrated";
 inline constexpr const char* measurement = "measurement";
 inline constexpr const char* name = "name";
 inline constexpr const char* notes = "notes";
+inline constexpr const char* plr_min_db = "plr_min_db";
+inline constexpr const char* plr_min_source = "plr_min_source";
 inline constexpr const char* short_term_max_lufs = "short_term_max_lufs";
 inline constexpr const char* standard = "standard";
 inline constexpr const char* true_peak_dbtp = "true_peak_dbtp";
@@ -2102,6 +2133,7 @@ namespace FitChainRequest {
 inline constexpr const char* amount = "amount";
 inline constexpr const char* file_path = "file_path";
 inline constexpr const char* genre = "genre";
+inline constexpr const char* master = "master";
 inline constexpr const char* max_peaks = "max_peaks";
 inline constexpr const char* output_path = "output_path";
 inline constexpr const char* reference_path = "reference_path";
@@ -2149,6 +2181,7 @@ inline constexpr const char* label = "label";
 } // namespace FitTarget
 namespace FittedChain {
 inline constexpr const char* compressor = "compressor";
+inline constexpr const char* eq_loudness_change_db = "eq_loudness_change_db";
 inline constexpr const char* high_shelf = "high_shelf";
 inline constexpr const char* low_shelf = "low_shelf";
 inline constexpr const char* makeup_gain_db = "makeup_gain_db";
@@ -3610,11 +3643,13 @@ inline constexpr const char* target_width = "target_width";
 namespace ReferenceChainRequest {
 inline constexpr const char* amount = "amount";
 inline constexpr const char* file_path = "file_path";
+inline constexpr const char* master = "master";
 inline constexpr const char* reference_path = "reference_path";
 } // namespace ReferenceChainRequest
 namespace ReferenceChainResponse {
 inline constexpr const char* amount = "amount";
 inline constexpr const char* effects = "effects";
+inline constexpr const char* eq_loudness_change_db = "eq_loudness_change_db";
 inline constexpr const char* measured = "measured";
 inline constexpr const char* pre_render = "pre_render";
 inline constexpr const char* predicted_curve = "predicted_curve";
@@ -3622,6 +3657,25 @@ inline constexpr const char* rationale = "rationale";
 inline constexpr const char* reference_path = "reference_path";
 inline constexpr const char* target_path = "target_path";
 } // namespace ReferenceChainResponse
+namespace ReferenceCompareBand {
+inline constexpr const char* hi_hz = "hi_hz";
+inline constexpr const char* lo_hz = "lo_hz";
+inline constexpr const char* mix_correlation = "mix_correlation";
+inline constexpr const char* punch_delta_db = "punch_delta_db";
+inline constexpr const char* ref_correlation = "ref_correlation";
+inline constexpr const char* tone_delta_db = "tone_delta_db";
+inline constexpr const char* width_delta_db = "width_delta_db";
+} // namespace ReferenceCompareBand
+namespace ReferenceCompareRequest {
+inline constexpr const char* reference_path = "reference_path";
+inline constexpr const char* target_path = "target_path";
+} // namespace ReferenceCompareRequest
+namespace ReferenceCompareResponse {
+inline constexpr const char* bands = "bands";
+inline constexpr const char* match_percent = "match_percent";
+inline constexpr const char* mean_abs_tone_delta_db = "mean_abs_tone_delta_db";
+inline constexpr const char* tolerance_db = "tolerance_db";
+} // namespace ReferenceCompareResponse
 namespace ReferenceIndexBrowseRequest {
 inline constexpr const char* index_url = "index_url";
 } // namespace ReferenceIndexBrowseRequest
@@ -4037,9 +4091,13 @@ inline constexpr const char* matched_plugin = "matched_plugin";
 inline constexpr const char* parameters = "parameters";
 } // namespace ResolvedEffectSpec
 namespace ResonanceHotspot {
+inline constexpr const char* band_hz = "band_hz";
 inline constexpr const char* db = "db";
 inline constexpr const char* hz = "hz";
+inline constexpr const char* level_db = "level_db";
 inline constexpr const char* prominence_db = "prominence_db";
+inline constexpr const char* q = "q";
+inline constexpr const char* z_score = "z_score";
 } // namespace ResonanceHotspot
 namespace ResonanceHotspotSummary {
 inline constexpr const char* db = "db";
@@ -4513,6 +4571,7 @@ inline constexpr const char* true_peak_dbtp = "true_peak_dbtp";
 } // namespace StemRebalanceResponse
 namespace StemRebalanceSuggestRequest {
 inline constexpr const char* genre_id = "genre_id";
+inline constexpr const char* reference_path = "reference_path";
 inline constexpr const char* stems = "stems";
 } // namespace StemRebalanceSuggestRequest
 namespace StemRebalanceSuggestResponse {
@@ -4520,8 +4579,20 @@ inline constexpr const char* available = "available";
 inline constexpr const char* gains_db = "gains_db";
 inline constexpr const char* measured_share = "measured_share";
 inline constexpr const char* reason = "reason";
+inline constexpr const char* reference_separation = "reference_separation";
+inline constexpr const char* target = "target";
 inline constexpr const char* target_share = "target_share";
 } // namespace StemRebalanceSuggestResponse
+namespace StemRebalanceSuggestStartResponse {
+inline constexpr const char* job_id = "job_id";
+inline constexpr const char* status = "status";
+} // namespace StemRebalanceSuggestStartResponse
+namespace StemRebalanceSuggestStatusResponse {
+inline constexpr const char* error = "error";
+inline constexpr const char* progress = "progress";
+inline constexpr const char* result = "result";
+inline constexpr const char* status = "status";
+} // namespace StemRebalanceSuggestStatusResponse
 namespace StemTaxonomyBucket {
 inline constexpr const char* band_profile = "band_profile";
 inline constexpr const char* confidence = "confidence";
@@ -4652,11 +4723,13 @@ inline constexpr const char* cutoff_hz = "cutoff_hz";
 inline constexpr const char* kick_path = "kick_path";
 } // namespace SubBassPhaseRequest
 namespace SubBassPhaseResponse {
+inline constexpr const char* best_rotation_degrees = "best_rotation_degrees";
 inline constexpr const char* correlation = "correlation";
 inline constexpr const char* correlation_over_time = "correlation_over_time";
 inline constexpr const char* cutoff_hz = "cutoff_hz";
 inline constexpr const char* goniometer = "goniometer";
 inline constexpr const char* phase_degrees = "phase_degrees";
+inline constexpr const char* rotation_gain_db = "rotation_gain_db";
 inline constexpr const char* verdict = "verdict";
 } // namespace SubBassPhaseResponse
 namespace SuccessResponse {

@@ -189,8 +189,8 @@ def test_get_midi_out_degrades_to_none_when_backend_unavailable(monkeypatch):
         raise FakeRtMidiSystemError("MidiOutAlsa::initialize: error creating "
                                     "ALSA sequencer client object.")
 
-    monkeypatch.setattr(rt.mido, "open_output", boom)
-    monkeypatch.setattr(rt.mido, "get_output_names", boom)
+    monkeypatch.setattr(rt._mido(), "open_output", boom)
+    monkeypatch.setattr(rt._mido(), "get_output_names", boom)
     monkeypatch.setattr(rt, "_midi_out_port", None)
 
     assert rt.get_midi_out() is None

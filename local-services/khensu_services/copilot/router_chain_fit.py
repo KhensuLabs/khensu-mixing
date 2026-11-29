@@ -26,6 +26,9 @@ class FitChainRequest(RequestModel):
     # FEAT-3: how far toward the target (0 = nothing, 1 = all the way).
     amount: float = Field(default=1.0, ge=0.0, le=1.0)
     max_peaks: int = Field(default=4, ge=0, le=4)
+    # EQ-FIT: the file is a master - fit within the master guard rails
+    # (EQ gains within +/-4 dB, no peak narrower than Q 1.5).
+    master: bool = False
     # False = fit only (no file written).
     render: bool = True
     # Empty = "<source>_fitchain_<timestamp>.wav" beside the source.
@@ -52,6 +55,9 @@ class FittedChain(ResponseModel):
     peaks: list[FitBand] = []
     compressor: FitCompressor | None = None
     makeup_gain_db: float = 0.0
+    # EQ-FIT: the EQ's predicted K-weighted loudness change (dB), which the
+    # makeup gain undoes (with the compressor's modelled loss).
+    eq_loudness_change_db: float = 0.0
 
 
 class FitEffect(ResponseModel):
@@ -136,7 +142,8 @@ async def fit_chain_endpoint(req: FitChainRequest) -> dict:
         return await run_long_blocking(
             fit_and_render, req.file_path, req.reference_path if has_ref else None,
             req.genre if has_genre else None, req.amount, req.max_peaks, output_path,
-            (lambda effects, out: _render(req.file_path, effects, out)) if output_path else None)
+            (lambda effects, out: _render(req.file_path, effects, out)) if output_path else None,
+            req.master)
     except ValueError as exc:
         invalid_input(str(exc))
     except Exception:

@@ -39,6 +39,8 @@ class DynamicsRecommender {
         return std::max(genre.crest_factor_target_db + kCrestToleranceDb, genre.crest_factor_ceiling_db);
     }
     static constexpr float kUnderCompressedLraRatio = 1.5f;
+    /// T3-A: the over_compressed finding's upward expansion ratio (unmeasured).
+    static constexpr float kUpwardExpansionRatio = 1.4f;
     static float underCompressedLraThreshold(const GenreEntry& genre) noexcept
     {
         return genre.lra_range_max * kUnderCompressedLraRatio;
@@ -79,6 +81,16 @@ class DynamicsRecommender {
             r.suggested_parameters["comp_ratio"] = 1.5f;
             r.suggested_parameters["comp_threshold_db"] = -10.0f;
             r.suggested_parameters["comp_makeup_gain_db"] = 0.0f;
+            // T3-A: the fix that acts on the cause - an upward expander
+            // (UpwardExpander chain stage, level-matched) lifting the peaks
+            // back over the body, its threshold halfway between the peak and
+            // the RMS level. buildRecommendationChain renders it in place of
+            // the compressor only behind upwardExpansionFixEnabled() (default
+            // off): it has not passed the MEAS-4 fix check yet (fixcheck on the
+            // limit_+8 defect). The numbers are a starting point, not tuned.
+            r.suggested_parameters["upexp_threshold_db"] =
+                std::clamp(result.loudness.true_peak_dbtp - 0.5f * d.crest_factor_db, -40.0f, -1.0f);
+            r.suggested_parameters["upexp_ratio"] = kUpwardExpansionRatio;
             out.push_back(std::move(r));
         }
 

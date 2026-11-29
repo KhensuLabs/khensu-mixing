@@ -166,6 +166,15 @@ std::optional<DeepAnalysisResponse> DeepAnalysisResponse::from_json(const juce::
             peak.hz = static_cast<float>(item[apif::ResonanceHotspot::hz]);
             peak.db = static_cast<float>(item[apif::ResonanceHotspot::db]);
             peak.prominence = static_cast<float>(item[apif::ResonanceHotspot::prominence_db]);
+            // RES-1: absent (unset) when the service could not measure them.
+            const auto optionalFloat = [&item](const char* key) -> std::optional<float> {
+                const auto& v = item[key];
+                if (v.isVoid() || v.isUndefined()) return std::nullopt;
+                return static_cast<float>(static_cast<double>(v));
+            };
+            peak.q = optionalFloat(apif::ResonanceHotspot::q);
+            peak.level_db = optionalFloat(apif::ResonanceHotspot::level_db);
+            peak.z_score = optionalFloat(apif::ResonanceHotspot::z_score);
             res.hotspots.push_back(peak);
         }
         r.resonance = res;

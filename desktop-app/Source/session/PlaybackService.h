@@ -126,8 +126,15 @@ class PlaybackService final : public IPlayback {
     void invalidateReads() noexcept;
     /// Session change: forget the A/B, preview and loaded file.
     void resetForSession();
+    /// ALIGN-1: how the A/B alignment asks the service (a POST
+    /// /analyze/align body in, the response or nothing out). The default
+    /// calls the bridge; tests install a stub so loading an A/B pair never
+    /// waits on a real connection.
+    using AlignFetcher = std::function<std::optional<juce::var>(const juce::var& body)>;
+    void setAlignFetcher(AlignFetcher f) { alignFetcher_ = std::move(f); }
 
   private:
+    AlignFetcher alignFetcher_;
     void measureAbProcessedLufs(const juce::String& path);
     void measureAbReferenceLufs(const juce::String& path);
     /// The file A plays: a pinned version (STU-8), else the original.
@@ -140,6 +147,9 @@ class PlaybackService final : public IPlayback {
     /// Loads A as the main deck and B as the alternate at the current
     /// position; false when B could not be loaded.
     bool loadAbPair();
+    /// ALIGN-1: measures how far B lags A off the message thread and shifts
+    /// the alternate deck when B is the same material (session/AbAlignment.h).
+    void alignAbPair();
     juce::String pairA_, pairB_; ///< the files the A/B pair holds ("" = no pair)
     void seekDaw(float seconds);
     template <typename Map, typename... Args> static void notify(const Map& listeners, const Args&... args)

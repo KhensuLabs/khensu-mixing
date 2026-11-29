@@ -420,11 +420,11 @@ def test_transport_never_uses_arbitrary_port(monkeypatch):
 
     monkeypatch.setattr(rt, "_midi_out_port", None)
     monkeypatch.delenv("KHENSU_MIDI_OUT_PORT", raising=False)
-    monkeypatch.setattr(rt.mido, "open_output", open_output)
-    monkeypatch.setattr(rt.mido, "get_output_names", lambda: ["Roland Synth", "Microsoft GS Wavetable"])
+    monkeypatch.setattr(rt._mido(), "open_output", open_output)
+    monkeypatch.setattr(rt._mido(), "get_output_names", lambda: ["Roland Synth", "Microsoft GS Wavetable"])
     assert rt.get_midi_out() is None
     assert opened == []
-    monkeypatch.setattr(rt.mido, "get_output_names", lambda: ["Roland Synth", "loopMIDI Khensu Port 1"])
+    monkeypatch.setattr(rt._mido(), "get_output_names", lambda: ["Roland Synth", "loopMIDI Khensu Port 1"])
     assert rt.get_midi_out() is not None
     assert opened == ["loopMIDI Khensu Port 1"]
     monkeypatch.setattr(rt, "_midi_out_port", None)

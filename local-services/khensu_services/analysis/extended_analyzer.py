@@ -476,7 +476,23 @@ RES_BAND_EDGES = 40.0 * 2.0 ** (np.arange(0, 12 * np.log2(16000.0 / 40.0) + 1) /
 RES_BAND_CENTRES = np.sqrt(RES_BAND_EDGES[:-1] * RES_BAND_EDGES[1:])
 RES_MIN_HZ = 300.0
 RES_MAX_HZ = 10000.0
+#: The old fixed edge, kept for detector="fixed" (comparison runs, MEAS-4).
 RES_EDGE_DB = 5.0
+#: RES-1: the statistical edge (detector="zscore", the default). A fixed
+#: 5 dB edge fires on any dense spectrum whose bands swing by 5 dB anyway;
+#: a peak now counts when its quarter-octave prominence stands out of the
+#: local distribution of prominence - its z-score against the bands within
+#: 1/3 octave either side (RES_Z_REACH), leaving out the bands next to it
+#: (RES_Z_GUARD, the quarter-octave average spreads the peak onto them) -
+#: by RES_Z_EDGE, and reaches the absolute floor RES_FLOOR_DB, so flat noise
+#: (whose prominences are all tiny, std floored at RES_Z_MIN_STD_DB) cannot
+#: produce hits. Calibrate against the corpus before shipping (MEAS-4).
+RES_Z_EDGE = 2.0
+RES_Z_GUARD = 1
+RES_Z_REACH = 4
+RES_Z_MIN_STD_DB = 1.0
+RES_FLOOR_DB = 3.0
+RES_DETECTORS = ("zscore", "fixed")
 RES_NEIGHBOURS = 6      # bands either side (half an octave)
 RES_SMOOTH_BANDS = 3    # 1/4 octave
 RES_PERSIST_DB = 3.0
@@ -502,19 +518,161 @@ def _band_prominence(db: npt.NDArray, valid: npt.NDArray) -> npt.NDArray:
     return out
 
 
+def _local_zscore(smooth: npt.NDArray, valid: npt.NDArray, k: int) -> float:
+    """RES-1: z-score of band k's (quarter-octave) prominence against the
+    bands RES_Z_GUARD+1 .. RES_Z_REACH either side; NaN with fewer than three
+    measured neighbours. The spread is floored at RES_Z_MIN_STD_DB, so a
+    smooth spectrum does not make a fraction of a dB significant."""
+    n = smooth.size
+    nb = [float(smooth[j]) for d in range(RES_Z_GUARD + 1, RES_Z_REACH + 1)
+          for j in (k - d, k + d) if 0 <= j < n and valid[j] and np.isfinite(smooth[j])]
+    if len(nb) < 3:
+        return float("nan")
+    arr = np.asarray(nb)
+    return float((smooth[k] - arr.mean()) / max(float(arr.std()), RES_Z_MIN_STD_DB))
+
+
+def _parabolic_offset(a: float, b: float, c: float) -> float:
+    """Peak offset (in bins, -0.5..0.5) of the parabola through three dB
+    values around a local maximum b: 0.5 (a - c) / (a - 2b + c)."""
+    den = a - 2.0 * b + c
+    if not np.isfinite(den) or den >= 0.0:
+        return 0.0
+    return float(np.clip(0.5 * (a - c) / den, -0.5, 0.5))
+
+
+def _refine_peak(power: npt.NDArray, freqs: npt.NDArray, j: int) -> dict[str, Any]:
+    """RES-1: band j's peak on the fine (n_fft-bin) average power spectrum.
+
+    - frequency: the strongest bin under the (lightly smoothed) peak within
+      a band either side, refined by parabolic interpolation of its dB value;
+    - width: where the smoothed spectrum falls to half the peak's dB height
+      over the local floor (the medians of the rings 1/2 to 1 octave below
+      and above, averaged; a wide peak is measured again with the rings
+      moved outside twice its width), interpolated between bins. That is the
+      bandwidth a peaking EQ's Q is defined on (RBJ: between the midpoint-dB
+      frequencies), so q = f / (f_hi - f_lo) is the bell that matches it.
+
+    Returns {"hz", "q" (None when the peak is under 1 dB over its floor),
+    "f_lo", "f_hi"}.
+    """
+    centre = float(RES_BAND_CENTRES[j])
+    out: dict[str, Any] = {"hz": centre, "q": None,
+                           "f_lo": float(RES_BAND_EDGES[j]), "f_hi": float(RES_BAND_EDGES[j + 1])}
+    df = float(freqs[1] - freqs[0])
+    lo_hz = float(RES_BAND_EDGES[max(j - 1, 0)])
+    hi_hz = float(RES_BAND_EDGES[min(j + 2, RES_BAND_EDGES.size - 1)])
+    search = np.nonzero((freqs >= lo_hz) & (freqs < hi_hz))[0]
+    search = search[(search >= 1) & (search <= power.size - 2)]
+    if search.size < 3:
+        return out
+    db = 10.0 * np.log10(power + 1e-30)
+    # ~1/96 octave of smoothing (odd, at least 3 bins) steadies the noise of
+    # the frame average without widening a mixing-scale resonance.
+    width = max(3, int(round(centre * (2.0 ** (1.0 / 96.0) - 1.0) / df)) | 1)
+    sdb = 10.0 * np.log10(np.convolve(power, np.ones(width) / width, mode="same") + 1e-30)
+    m = int(search[np.argmax(sdb[search])])
+    half_w = width // 2 + 1
+    lo_b, hi_b = max(1, m - half_w), min(power.size - 2, m + half_w)
+    b = lo_b + int(np.argmax(db[lo_b:hi_b + 1]))
+    hz = (b + _parabolic_offset(float(db[b - 1]), float(db[b]), float(db[b + 1]))) * df
+    if not hz > 0.0:
+        return out
+    out["hz"] = float(hz)
+
+    def _width(excl_oct: float, outer_oct: float) -> tuple[float, float] | None:
+        # The local floor under the peak: the medians of the rings between
+        # excl_oct and outer_oct octaves below and above it, interpolated to
+        # the peak in log frequency (so the spectrum's tilt does not move it).
+        lo_ring = (freqs >= hz / 2.0 ** outer_oct) & (freqs < hz / 2.0 ** excl_oct)
+        hi_ring = (freqs > hz * 2.0 ** excl_oct) & (freqs <= hz * 2.0 ** outer_oct)
+        if np.count_nonzero(lo_ring) < 2 or np.count_nonzero(hi_ring) < 2:
+            return None
+        floor = 0.5 * (float(np.median(sdb[lo_ring])) + float(np.median(sdb[hi_ring])))
+        height = float(sdb[m]) - floor
+        if height < 1.0:
+            return None
+        half = floor + 0.5 * height
+        i = m
+        while i > 0 and sdb[i] > half and freqs[i] > hz / 2.0:
+            i -= 1
+        r = m
+        while r < sdb.size - 1 and sdb[r] > half and freqs[r] < hz * 2.0:
+            r += 1
+
+        def _cross(i0: int, i1: int) -> float:
+            # Linear in frequency between the bin under `half` and the one over it.
+            d0, d1 = float(sdb[i0]), float(sdb[i1])
+            t = 0.5 if d1 == d0 else (half - d0) / (d1 - d0)
+            return float(freqs[i0] + np.clip(t, 0.0, 1.0) * (freqs[i1] - freqs[i0]))
+
+        f_lo, f_hi = _cross(i, i + 1), _cross(r, r - 1)
+        return (f_lo, f_hi) if f_hi > f_lo > 0.0 else None
+
+    # A bell's skirts fall slowly (a +12 dB, Q 8 bell is still +1.6 dB a
+    # quarter octave out), so the floor is read from half an octave out; a
+    # wide peak is measured again with it read outside twice its first width.
+    edges = _width(0.5, 1.0)
+    if edges is not None:
+        bw = float(np.log2(edges[1] / edges[0]))
+        if 2.0 * bw > 0.5:
+            edges = _width(2.0 * bw, 2.0 * bw + 0.5) or edges
+    if edges is not None:
+        f_lo, f_hi = edges
+        out.update(q=float(hz / (f_hi - f_lo)), f_lo=f_lo, f_hi=f_hi)
+    return out
+
+
+def _band_levels_db(mono: npt.NDArray, window: npt.NDArray, sr: int,
+                    bands: list[tuple[float, float]]) -> list[float]:
+    """RES-1: each band's typical level - the median over frames of its RMS
+    level in dBFS (RMS, so a full-scale sine reads -3 dB) - from the
+    frames' power spectra (Parseval: ms = 2 sum|X|^2 / (N sum w^2)). The
+    dynamic notch's threshold is set from it."""
+    n_fft, hop = _RES_N_FFT, _RES_HOP
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
+    df = float(freqs[1] - freqs[0])
+    masks = []
+    for lo, hi in bands:
+        mask = (freqs >= lo) & (freqs <= hi)
+        if not mask.any():   # narrower than a bin: the nearest bin
+            mask = np.zeros(freqs.size, dtype=bool)
+            mask[min(freqs.size - 1, int(round(np.sqrt(lo * hi) / df)))] = True
+        masks.append(mask)
+    norm = 2.0 / (n_fft * float(np.sum(window ** 2)))
+    rows = []
+    for i in range(0, mono.size - n_fft + 1, hop):
+        p = np.abs(np.fft.rfft(mono[i:i + n_fft] * window)) ** 2
+        rows.append([float(p[m].sum()) * norm for m in masks])
+    ms = np.asarray(rows)
+    return [float(np.median(10.0 * np.log10(ms[:, b] + 1e-20))) for b in range(len(bands))]
+
+
 def analyze_resonances(y: npt.NDArray, sr: int,
-                       max_hotspots: int = 5) -> dict[str, Any]:
+                       max_hotspots: int = 5,
+                       detector: str = "zscore") -> dict[str, Any]:
     """
     Resonance hotspots: bands between RES_MIN_HZ and RES_MAX_HZ whose
-    quarter-octave prominence over their surroundings reaches RES_EDGE_DB in
-    the whole-track average and stands out (>= RES_PERSIST_DB) in at least
-    half the frames - a static peak, not a passing note. At most
-    `max_hotspots`, most prominent first.
+    quarter-octave prominence over their surroundings stands out in the
+    whole-track average and stands out (>= RES_PERSIST_DB) in at least
+    RES_MIN_PERSISTENCE of the frames - a static peak, not a passing note.
+    At most `max_hotspots`, most prominent first.
 
-    Each entry: {"hz": band centre, "db": the band's peak level (dBFS, a
-    full-scale sine = 0), "prominence": dB over its surroundings,
-    "persistence": share of frames}.
+    `detector`: "zscore" (RES-1, default) - prominence >= RES_FLOOR_DB and a
+    z-score >= RES_Z_EDGE against the local distribution of prominence;
+    "fixed" - the old rule, prominence >= RES_EDGE_DB. Both stay callable so
+    the corpus runs can compare them (MEAS-4).
+
+    Each entry: {"hz": the refined peak frequency (parabolic interpolation
+    on the fine spectrum), "band_hz": the 1/12-octave band centre, "db": the
+    band's peak level (dBFS, a full-scale sine = 0), "prominence": dB over
+    its surroundings, "persistence": share of frames, "z_score": the
+    prominence's local z-score, "q": the peak's Q from its width at half
+    its height (None when unmeasurable), "level_db": the typical (median)
+    RMS level, dBFS, of the band between the half-height edges}.
     """
+    if detector not in RES_DETECTORS:
+        raise ValueError(f"detector must be one of {RES_DETECTORS}, got {detector!r}")
     mono = np.asarray(y.mean(axis=0) if y.ndim == 2 else y, dtype=np.float64)
     n_fft, hop = _RES_N_FFT, _RES_HOP
     if mono.size < n_fft:
@@ -528,9 +686,11 @@ def analyze_resonances(y: npt.NDArray, sr: int,
 
     rows = []
     mag_sum = np.zeros(freqs.size)
+    pow_sum = np.zeros(freqs.size)
     for i in range(0, mono.size - n_fft + 1, hop):
         mag = np.abs(np.fft.rfft(mono[i:i + n_fft] * window))
         mag_sum += mag
+        pow_sum += mag ** 2
         rows.append(np.bincount(band[in_band], weights=(mag ** 2)[in_band],
                                 minlength=RES_BAND_CENTRES.size) / np.maximum(counts, 1.0))
     frames_db = 10.0 * np.log10(np.asarray(rows) + 1e-20)
@@ -544,13 +704,17 @@ def analyze_resonances(y: npt.NDArray, sr: int,
     hotspots = []
     seen: set[int] = set()
     raw = np.nan_to_num(prom, nan=-np.inf)
+    edge = RES_EDGE_DB if detector == "fixed" else RES_FLOOR_DB
     for k in range(1, RES_BAND_CENTRES.size - 1):
-        if smooth[k] < RES_EDGE_DB or smooth[k] < smooth[k - 1] or smooth[k] < smooth[k + 1]:
+        if smooth[k] < edge or smooth[k] < smooth[k - 1] or smooth[k] < smooth[k + 1]:
             continue
         # The quarter-octave average spreads a peak over its neighbours: the
         # hotspot is the strongest band under it (its frequency, its
         # persistence), once.
         j = k - 1 + int(np.argmax(raw[k - 1:k + 2]))
+        z = _local_zscore(prom, valid, j)
+        if detector == "zscore" and not z >= RES_Z_EDGE:
+            continue
         hz = float(RES_BAND_CENTRES[j])
         if j in seen or not valid[j] or not (RES_MIN_HZ <= hz <= RES_MAX_HZ):
             continue
@@ -559,14 +723,26 @@ def analyze_resonances(y: npt.NDArray, sr: int,
         seen.add(j)
         k = j
         members = np.nonzero(band == k)[0]
+        fine = _refine_peak(pow_sum / len(rows), freqs, k)
         hotspots.append({
-            "hz": round(hz, 1),
+            "hz": round(float(fine["hz"]), 1),
+            "band_hz": round(hz, 1),
             "db": float(spectrum_db[members].max()) if members.size else float(avg_db[k]),
             "prominence": float(max(smooth[k - 1:k + 2])),
             "persistence": float(persistence[k]),
+            "z_score": round(z, 2) if np.isfinite(z) else None,
+            "q": round(float(fine["q"]), 2) if fine["q"] is not None else None,
+            "_edges": (float(fine["f_lo"]), float(fine["f_hi"])),
         })
     hotspots.sort(key=lambda h: h["prominence"], reverse=True)
-    return {"hotspots": hotspots[:max_hotspots]}
+    hotspots = hotspots[:max_hotspots]
+    if hotspots:
+        levels = _band_levels_db(mono, window, sr, [h["_edges"] for h in hotspots])
+        for h, level in zip(hotspots, levels):
+            h["level_db"] = round(level, 2)
+    for h in hotspots:
+        del h["_edges"]
+    return {"hotspots": hotspots}
 
 
 def analyze_symmetry(y: np.ndarray, sr: int) -> dict:

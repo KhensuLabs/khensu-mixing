@@ -174,14 +174,14 @@ class IssueQueuePanel::Row final : public juce::Component {
         auto b = getLocalBounds().toFloat().reduced(0.5f);
         const bool settled = issue_.settled();
         g.setColour(KhensuTheme::bgRaised.withAlpha(expanded_ ? 0.92f : settled ? 0.28f : 0.5f));
-        g.fillRoundedRectangle(b, 6.0f);
+        g.fillRoundedRectangle(b, KhensuTheme::radiusInset);
         if (expanded_) {
             g.setColour(KhensuTheme::borderActive);
-            g.drawRoundedRectangle(b, 6.0f, 1.0f);
+            g.drawRoundedRectangle(b, KhensuTheme::radiusInset, 1.0f);
         }
         if (hasKeyboardFocus(false)) {
             g.setColour(KhensuTheme::focusRing);
-            g.drawRoundedRectangle(b.reduced(1.0f), 6.0f, 1.5f);
+            g.drawRoundedRectangle(b.reduced(1.0f), KhensuTheme::radiusInset, 1.5f);
         }
         // Severity: a slim bar, not a block.
         g.setColour(severityColour(issue_));

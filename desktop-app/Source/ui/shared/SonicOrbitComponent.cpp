@@ -568,7 +568,7 @@ void SonicOrbitComponent::paint(juce::Graphics& g)
     // Draw transparent HUD backing overlay
     auto b = getLocalBounds();
     g.setColour(KhensuTheme::borderSubtle);
-    g.drawRoundedRectangle(b.toFloat(), 6.0f, 1.0f);
+    g.drawRoundedRectangle(b.toFloat(), KhensuTheme::radiusInset, 1.0f);
 
     float w = (float)b.getWidth();
     float h = (float)b.getHeight();

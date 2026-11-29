@@ -14,6 +14,7 @@ and metric, the median, the 10th / 90th percentiles and the track count:
     python scripts/measure_genre_norms.py evidence  # findings on released tracks (+ injected defects)
     python scripts/measure_genre_norms.py report    # -> resources/calibration/finding_evidence.json
     python scripts/measure_genre_norms.py full      # every finding through the service (FULL-1; slow)
+    python scripts/measure_genre_norms.py fullfix   # the fix check of deep-pass findings (STU-18; slow)
 
 ``apply`` writes the tonal and stereo targets (centroid, low-end share, tilt,
 crest, width range) for every genre with at least ``MIN_TRACKS`` measured
@@ -219,7 +220,7 @@ def _fix_results() -> list[dict]:
     """Every fix-check result: the main run's, with a limited run's
     (``fixcheck_extra.jsonl``) replacing it per track and defect."""
     by: dict[tuple[str, str], dict] = {}
-    for f in (FIX_RAW, FIX_RAW_EXTRA):
+    for f in (FIX_RAW, FIX_RAW_EXTRA, FULLFIX_RAW):
         if f.exists():
             for line in f.read_text(encoding="utf-8").splitlines():
                 r = json.loads(line)
@@ -310,9 +311,10 @@ def report() -> dict:
             add_detection(name, DYN_FINDINGS[name], pairs, {})
 
     # Fix check: per finding, the defects it caught and whether the Fix cleared them.
-    if FIX_RAW.exists() or FIX_RAW_EXTRA.exists():
+    if FIX_RAW.exists() or FIX_RAW_EXTRA.exists() or FULLFIX_RAW.exists():
         named = {name: codes for name, _h, _f, _g, codes in DEFECTS}
         named.update(DYN_FINDINGS)
+        named.update(FULL_DEFECTS)
         tally: dict[str, dict[str, int]] = {}
         # OVH-6: per fixed finding, the findings its render introduced
         # (``new_findings``: in the regrade, not in the defective input) ->
@@ -555,6 +557,122 @@ def full() -> None:
             with raw.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry) + "\n")
             print(f"{n}/{len(todo)} {key}".encode("ascii", "replace").decode(), flush=True)
+    finally:
+        if proc is not None:
+            proc.terminate()
+
+
+#: STU-18: the fix check of the findings built from the deep pass
+#: (``fullfix``), in the fixcheck row format.
+FULLFIX_RAW = ROOT / "bench-results" / "fullfix_raw.jsonl"
+
+
+def fullfix() -> None:
+    """The fix check through the whole pipeline: for every FULL_DEFECT_EVERY-th
+    lossless track and each defect in KHENSU_FULLFIX_DEFECTS (default
+    sub_wide), grade the defective excerpt with the app's AnalysisController
+    ([.measurefull] with KHENSU_MEASURE_CHAINS=1), render the chain the app's
+    Fix would render for the finding that names the defect with the service's
+    chain runner, and grade the render again. Resumable; KHENSU_FULL_LIMIT=n
+    stops after n tracks. Rows go to fullfix_raw.jsonl, which ``report``
+    folds in with the fixcheck rows."""
+    import soundfile as sf
+    sys.path.insert(0, str(ROOT / "local-services"))
+    from khensu_services.copilot.dsp import apply_pedalboard_chain
+
+    wanted = [d for d in (os.environ.get("KHENSU_FULLFIX_DEFECTS") or "sub_wide").split(",") if d]
+    unknown = set(wanted) - set(FULL_DEFECTS)
+    if unknown:
+        raise SystemExit(f"unknown defect(s): {sorted(unknown)}")
+    items: list[tuple[str, Path]] = []
+    n = 0
+    for g, tracks in json.loads((LOSSLESS / "manifest.json").read_text(encoding="utf-8")).items():
+        for t in tracks:
+            if t.get("file") and (LOSSLESS / g / t["file"]).is_file():
+                if n % FULL_DEFECT_EVERY == 0:
+                    items.append((g, LOSSLESS / g / t["file"]))
+                n += 1
+    done = set()
+    if FULLFIX_RAW.exists():
+        done = {json.loads(x)["key"] for x in FULLFIX_RAW.read_text(encoding="utf-8").splitlines()}
+    todo = [it for it in items if f"{it[0]}/{it[1].name}" not in done]
+    if os.environ.get("KHENSU_FULL_LIMIT"):
+        todo = todo[:int(os.environ["KHENSU_FULL_LIMIT"])]
+    print(f"{len(done)} done, {len(todo)} to go", flush=True)
+    known = {c for codes in FULL_DEFECTS.values() for c in codes}
+    FULLFIX_RAW.parent.mkdir(parents=True, exist_ok=True)
+    proc = _ensure_service()
+    try:
+        for i, (g, path) in enumerate(todo, 1):
+            # The app takes the port over when it starts (a --screenshot run
+            # did, mid-run): without the service every later deep pass
+            # failed and graded as "did not fire". Start it again.
+            if not _service_up():
+                restarted = _ensure_service()
+                proc = proc or restarted
+            key = f"{g}/{path.name}"
+            results: list[dict] = []
+            with tempfile.TemporaryDirectory(prefix="khensu_fullfix_") as tmpname:
+                tmp = Path(tmpname)
+                src = tmp / "clean.wav"
+                if _decode_to_wav(path, src, FULL_EXCERPT_SEC):
+                    x, sr = sf.read(str(src), dtype="float32", always_2d=True)
+                    variants = {}
+                    for name in wanted:
+                        v = tmp / f"{name}.wav"
+                        sf.write(str(v), _full_variant(x, sr, name), sr, subtype="FLOAT")
+                        variants[str(v)] = name
+                    del x
+                    os.environ["KHENSU_MEASURE_CHAINS"] = "1"
+                    try:
+                        graded = _run_measure_list(FULL_EXE, "[.measurefull]", {p_: g for p_ in variants}, tmp)
+                    finally:
+                        os.environ.pop("KHENSU_MEASURE_CHAINS", None)
+                    fixed: dict[str, str] = {}
+                    by_variant: dict[str, dict] = {}
+                    for p_, name in variants.items():
+                        row = graded.get(p_, {})
+                        before = sorted({_base_code(c, known) for c in row.get("findings", [])})
+                        res = {"defect": name, "fired": any(c in FULL_DEFECTS[name] for c in before),
+                               "before": before}
+                        if row.get("error") or "findings" not in row or row.get("inputs_failed"):
+                            # A failed deep-pass input leaves only the native
+                            # findings: not a miss.
+                            res["fired"] = False
+                            res["outcome"] = f"grade_failed: {row.get('error') or row.get('inputs_failed') or 'no_row'}"
+                        elif res["fired"]:
+                            chains = {_base_code(c, known): ch for c, ch in row.get("chains", {}).items()}
+                            source = next((c for c in FULL_DEFECTS[name] if chains.get(c)), None)
+                            res["chain_from"] = source or next(c for c in FULL_DEFECTS[name] if c in before)
+                            if source is None:
+                                res["outcome"] = "advice_only"
+                            else:
+                                res["chain"] = chains[source]
+                                out_p = str(tmp / f"{name}_fixed.wav")
+                                try:
+                                    apply_pedalboard_chain(p_, out_p, chains[source])
+                                    fixed[out_p] = p_
+                                except Exception as exc:  # noqa: BLE001 - a failed render is recorded
+                                    res["outcome"] = f"render_failed: {exc}"
+                        by_variant[p_] = res
+                    if fixed:
+                        regraded = _run_measure_list(FULL_EXE, "[.measurefull]", {fp: g for fp in fixed}, tmp)
+                        for fp, vp in fixed.items():
+                            res = by_variant[vp]
+                            row = regraded.get(fp, {})
+                            if row.get("error") or "findings" not in row or row.get("inputs_failed"):
+                                res["outcome"] = "regrade_failed"
+                                continue
+                            after = sorted({_base_code(c, known) for c in row["findings"]})
+                            res["after"] = after
+                            still = [c for c in after if c in FULL_DEFECTS[res["defect"]]]
+                            res["outcome"] = "cleared" if not still else "not_cleared"
+                            res["new_findings"] = sorted(set(after) - set(res["before"]))
+                    results = list(by_variant.values())
+            with FULLFIX_RAW.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"key": key, "genre": g, "defects": results}) + "\n")
+            outcomes = ",".join(r.get("outcome", "no_fire" if not r["fired"] else "?") for r in results)
+            print(f"{i}/{len(todo)} {key} {outcomes}".encode("ascii", "replace").decode(), flush=True)
     finally:
         if proc is not None:
             proc.terminate()
@@ -871,7 +989,13 @@ def fixcheck() -> None:
     manifest = json.loads((CORPUS / "manifest.json").read_text(encoding="utf-8"))
     done = set()
     if raw.exists():
-        done = {json.loads(x)["key"] for x in raw.read_text(encoding="utf-8").splitlines()}
+        # A limited run resumes per defect: a track checked for side_x0.2 is
+        # not done for side_x2 (both append to fixcheck_extra.jsonl).
+        have: dict[str, set[str]] = {}
+        for x in raw.read_text(encoding="utf-8").splitlines():
+            r = json.loads(x)
+            have.setdefault(r["key"], set()).update(d["defect"] for d in r["defects"])
+        done = {k for k, ds in have.items() if not only or only <= ds}
     per_genre = int(os.environ.get("KHENSU_FIX_TRACKS") or FIX_TRACKS_PER_GENRE)
     todo = [(g, t["file"]) for g, tracks in manifest.items() for t in tracks[:per_genre]
             if (CORPUS / g / t["file"]).is_file() and f"{g}/{t['file']}" not in done]
@@ -1314,8 +1438,23 @@ def stats() -> dict:
                             "p90": round(_pct(xs, 0.9), 4)}
         out["genres"][g] = entry
     allrows = [r for rs in by_genre.values() for r in rs]
-    out["all"] = {"n": len(allrows), **{m: {"median": round(statistics.median([float(r[m]) for r in allrows]), 4)}
-                                         for m in METRICS}}
+    # The whole corpus also carries the quartiles: the app's mix descriptors
+    # (Dark ... Very bright, Narrow ... Very wide) are cut at p10 / p25 / p75 /
+    # p90 of released music, not at numbers someone typed.
+    out["all"] = {"n": len(allrows)}
+    for m in METRICS:
+        xs = [float(r[m]) for r in allrows if m in r]
+        if xs:
+            out["all"][m] = {"median": round(statistics.median(xs), 4),
+                             **{f"p{int(q * 100)}": round(_pct(xs, q), 4) for q in (0.1, 0.25, 0.75, 0.9)}}
+    # dynamics / apply_dynamics / lufs add *_whole_track entries from other raw
+    # files; keep them so re-running stats does not drop them.
+    if STATS.exists():
+        prev = json.loads(STATS.read_text(encoding="utf-8")).get("genres", {})
+        for g, entry in prev.items():
+            for k, v in entry.items():
+                if k.endswith("_whole_track"):
+                    out["genres"].setdefault(g, {})[k] = v
     STATS.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {STATS.relative_to(ROOT)}: {len(by_genre)} genres, {len(allrows)} tracks")
     return out
@@ -1350,4 +1489,5 @@ def apply() -> None:
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "measure"
     {"measure": measure, "stats": stats, "apply": apply, "evidence": evidence, "report": report,
-     "dynamics": dynamics, "fixcheck": fixcheck, "apply_dynamics": apply_dynamics, "apply_crest": apply_crest, "apply_loudness": apply_loudness, "full": full}[cmd]()
+     "dynamics": dynamics, "fixcheck": fixcheck, "apply_dynamics": apply_dynamics, "apply_crest": apply_crest, "apply_loudness": apply_loudness, "full": full,
+     "fullfix": fullfix}[cmd]()

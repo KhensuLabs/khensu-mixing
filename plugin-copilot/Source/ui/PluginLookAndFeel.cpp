@@ -181,6 +181,139 @@ void PluginLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wi
     g.fillPath(pointer);
 }
 
+void PluginLookAndFeel::drawGlassPanel(juce::Graphics& g, juce::Rectangle<float> bounds, float radius)
+{
+    if (bounds.isEmpty()) return;
+    const auto b = bounds.reduced(0.5f);
+    radius = juce::jmin(radius, juce::jmin(b.getWidth(), b.getHeight()) * 0.5f);
+    // Body: a whisper of vertical depth around the panel token.
+    juce::ColourGradient body(bgPanel.brighter(0.07f), b.getCentreX(), b.getY(), bgPanel.darker(0.06f),
+                              b.getCentreX(), b.getBottom(), false);
+    g.setGradientFill(body);
+    g.fillRoundedRectangle(b, radius);
+    // Soft top sheen over the upper ~40%.
+    const auto sheen = textPrimary.withAlpha(0.045f);
+    juce::ColourGradient top(sheen, b.getCentreX(), b.getY(), sheen.withAlpha(0.0f), b.getCentreX(),
+                             b.getY() + juce::jmin(60.0f, b.getHeight() * 0.42f), false);
+    g.setGradientFill(top);
+    g.fillRoundedRectangle(b, radius);
+    // Dark outer hairline: the glass's thickness against the editor.
+    g.setColour(bgDark.darker(0.6f).withAlpha(0.7f));
+    g.drawRoundedRectangle(b.expanded(0.5f), radius + 0.5f, 1.0f);
+    // Specular rim: bright top-left, fading to a faint bottom-right bounce.
+    juce::ColourGradient rim(textPrimary.withAlpha(0.20f), b.getX(), b.getY(), textPrimary.withAlpha(0.03f),
+                             b.getRight(), b.getBottom(), false);
+    rim.addColour(0.45, controlOutline.withAlpha(0.55f));
+    g.setGradientFill(rim);
+    g.drawRoundedRectangle(b, radius, 1.0f);
+}
+
+void PluginLookAndFeel::paintLinearSlider(juce::Graphics& g, int x, int y, int width, int height, float sliderPos,
+                                          juce::Slider::SliderStyle style, juce::Slider& slider)
+{
+    const bool horizontal = style == juce::Slider::LinearHorizontal;
+    const auto bounds = juce::Rectangle<int>(x, y, width, height).toFloat();
+    const auto centre = bounds.getCentre();
+    const auto start = horizontal ? juce::Point<float>(bounds.getX(), centre.y)
+                                  : juce::Point<float>(centre.x, bounds.getBottom());
+    const auto end = horizontal ? juce::Point<float>(bounds.getRight(), centre.y)
+                                : juce::Point<float>(centre.x, bounds.getY());
+    const auto value = horizontal ? juce::Point<float>(sliderPos, centre.y) : juce::Point<float>(centre.x, sliderPos);
+    const float alpha = slider.isEnabled() ? 1.0f : 0.4f;
+    constexpr float groove = 4.0f;
+
+    // Recessed groove: a dark channel with a faint lower lip.
+    juce::Path track;
+    track.startNewSubPath(start);
+    track.lineTo(end);
+    g.setColour(bgDark.darker(0.4f).withAlpha(alpha));
+    g.strokePath(track, juce::PathStrokeType(groove + 1.5f, juce::PathStrokeType::curved,
+                                             juce::PathStrokeType::rounded));
+    g.setColour(controlOutline.withMultipliedAlpha(alpha));
+    g.strokePath(track, juce::PathStrokeType(groove, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    juce::Path fill;
+    fill.startNewSubPath(start);
+    fill.lineTo(value);
+    g.setColour(accentTeal.withAlpha(0.9f * alpha));
+    g.strokePath(fill, juce::PathStrokeType(groove, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    // Frosted pill thumb along the track.
+    const float cross = juce::jmin(12.0f, (horizontal ? bounds.getHeight() : bounds.getWidth()) - 2.0f);
+    const float along = juce::jmax(cross, juce::jmin(20.0f, cross * 1.7f));
+    const auto thumb = (horizontal ? juce::Rectangle<float>(along, cross) : juce::Rectangle<float>(cross, along))
+                           .withCentre(value);
+    const float r = cross * 0.5f;
+    g.setColour(bgDark.darker(0.6f).withAlpha(0.6f * alpha));
+    g.fillRoundedRectangle(thumb.translated(0.0f, 1.0f), r);
+    juce::ColourGradient body(bgPanel.brighter(0.45f).withAlpha(alpha), thumb.getCentreX(), thumb.getY(),
+                              bgPanel.brighter(0.15f).withAlpha(alpha), thumb.getCentreX(), thumb.getBottom(), false);
+    g.setGradientFill(body);
+    g.fillRoundedRectangle(thumb, r);
+    juce::ColourGradient rim(textPrimary.withAlpha(0.55f * alpha), thumb.getTopLeft(),
+                             textPrimary.withAlpha(0.10f * alpha), thumb.getBottomRight(), false);
+    g.setGradientFill(rim);
+    g.drawRoundedRectangle(thumb.reduced(0.5f), r - 0.5f, 1.0f);
+    g.setColour(accentTeal.withAlpha(0.9f * alpha));
+    if (horizontal)
+        g.fillRect(juce::Rectangle<float>(1.5f, cross * 0.46f).withCentre(value));
+    else
+        g.fillRect(juce::Rectangle<float>(cross * 0.46f, 1.5f).withCentre(value));
+
+    if (slider.hasKeyboardFocus(true)) {
+        g.setColour(accentTeal.withAlpha(0.7f));
+        g.drawRoundedRectangle(thumb.expanded(2.0f), r + 2.0f, 1.0f);
+    }
+}
+
+void PluginLookAndFeel::paintTooltip(juce::Graphics& g, const juce::String& text, int width, int height)
+{
+    // A tooltip window is opaque: fill every pixel, then the glass plate.
+    g.fillAll(bgDark);
+    drawGlassPanel(g, juce::Rectangle<int>(width, height).toFloat(), 4.0f);
+    juce::AttributedString str;
+    str.setWordWrap(juce::AttributedString::WordWrap::byWord);
+    str.setJustification(juce::Justification::centred);
+    str.append(text, ui::Palette::uiFont(type::body, juce::Font::bold), textPrimary);
+    juce::TextLayout layout;
+    layout.createLayoutWithBalancedLineLengths(str, 400.0f);
+    layout.draw(g, juce::Rectangle<float>(static_cast<float>(width), static_cast<float>(height)));
+}
+
+void PluginLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height, float sliderPos,
+                                         float minSliderPos, float maxSliderPos, juce::Slider::SliderStyle style,
+                                         juce::Slider& slider)
+{
+    if (style != juce::Slider::LinearHorizontal && style != juce::Slider::LinearVertical) {
+        juce::LookAndFeel_V4::drawLinearSlider(g, x, y, width, height, sliderPos, minSliderPos, maxSliderPos, style,
+                                               slider);
+        return;
+    }
+    paintLinearSlider(g, x, y, width, height, sliderPos, style, slider);
+}
+
+void PluginLookAndFeel::drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height)
+{
+    paintTooltip(g, text, width, height);
+}
+
+void PluginEditorLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
+                                               float sliderPos, float minSliderPos, float maxSliderPos,
+                                               juce::Slider::SliderStyle style, juce::Slider& slider)
+{
+    if (style != juce::Slider::LinearHorizontal && style != juce::Slider::LinearVertical) {
+        juce::LookAndFeel_V4::drawLinearSlider(g, x, y, width, height, sliderPos, minSliderPos, maxSliderPos, style,
+                                               slider);
+        return;
+    }
+    PluginLookAndFeel::paintLinearSlider(g, x, y, width, height, sliderPos, style, slider);
+}
+
+void PluginEditorLookAndFeel::drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height)
+{
+    PluginLookAndFeel::paintTooltip(g, text, width, height);
+}
+
 PluginEditorLookAndFeel::PluginEditorLookAndFeel() { applyPalette(); }
 
 void PluginEditorLookAndFeel::applyPalette()

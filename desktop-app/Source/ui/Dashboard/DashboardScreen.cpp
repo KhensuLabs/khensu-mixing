@@ -273,7 +273,7 @@ DashboardScreen::DashboardScreen(IAppController& ctrl) : controller(ctrl), sessi
         &sourceTriage_, &signalIntegrity_, &arrangement_, &depthLadder_, &reverbTail_, &panBalance_,
         &sectionReadiness_, &taxonomyEnergy_, &taxonomyMasking_, &aiArtifacts_, &subBassPhase_,
         &stemPhase_, &streamingNorm_, &sourceForensics_, &tuningRef_, &monoCompat_, &midSideSpec_,
-        &phaseHeatmap_, &stemEnergyTl_, &refSpecDelta_, &recreateSound_, &genreFit_};
+        &phaseHeatmap_, &stemEnergyTl_, &refSpecDelta_, &recreateSound_, &genreFit_, &refBands_};
     for (auto* p : zone3Panels_)
         grid.addAndMakeVisible(p);
 
@@ -292,7 +292,7 @@ DashboardScreen::DashboardScreen(IAppController& ctrl) : controller(ctrl), sessi
                       "stem_phase", "streaming_norm", "source_forensics",
                       "tuning_ref", "mono_compat", "mid_side_spec",
                       "phase_heatmap", "stem_energy_tl", "ref_spec_delta",
-                      "recreate_sound", "genre_fit"};
+                      "recreate_sound", "genre_fit", "ref_bands"};
     // These two lists are parallel BY HAND - a panel added to one without the
     // other reads past the shorter vector's end below (a garbage std::string
     // whose length field can be huge -> bad_alloc -> the whole app fast-fails
@@ -825,6 +825,7 @@ void DashboardScreen::runMixLevelAutoScans(bool countAsFollowUps)
     start(midSideSpec_);
     start(phaseHeatmap_);
     start(refSpecDelta_); // no-ops (not counted) until a reference is loaded
+    start(refBands_);     // likewise
     start(recreateSound_);
 }
 
@@ -1809,7 +1810,8 @@ juce::String DashboardScreen::panelLabel(const std::string& id) const
                                                                {"ref_spec_delta", "Reference Spectral Delta"},
                                                                {"recreate_sound", "Recreate Sound"},
                                                                {"genre_dist", "Genre Distribution"},
-                                                               {"genre_fit", "Genre Fit"}};
+                                                               {"genre_fit", "Genre Fit"},
+                                                               {"ref_bands", "Reference by Band"}};
     if (auto* g = groupById(id)) return g->title();
     auto it = kLabels.find(id);
     return it != kLabels.end() ? juce::String(it->second) : juce::String(id);

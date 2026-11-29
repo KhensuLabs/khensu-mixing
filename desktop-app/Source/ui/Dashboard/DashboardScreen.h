@@ -53,6 +53,7 @@
 #include "PhaseHeatmapPanel.h"
 #include "StemEnergyTimelinePanel.h"
 #include "ReferenceSpectralDeltaPanel.h"
+#include "ReferenceBandsPanel.h"
 #include "RecreateSoundPanel.h"
 #include "KhensuVerdictCard.h"
 #include "../shared/HeroSpectrumView.h"
@@ -335,6 +336,7 @@ class DashboardScreen final : public juce::Component, public juce::DragAndDropCo
     PhaseHeatmapPanel phaseHeatmap_{controller};
     StemEnergyTimelinePanel stemEnergyTl_{controller};
     ReferenceSpectralDeltaPanel refSpecDelta_{controller};
+    ReferenceBandsPanel refBands_{controller};
     RecreateSoundPanel recreateSound_{controller};
     // On-demand cards for the formerly orphan performance routes (§9.2).
     GrooveTimingPanel grooveTiming_{controller};

@@ -2,7 +2,9 @@
 // Moved out of RenderService::applyRecommendationChain (P0-2) so the Dashboard
 // card can tell a renderable finding from an advice-only one.
 #include "RecommendationChain.h"
+#include <JuceHeader.h>
 #include <khensu/recommendations/MaskingChain.h>
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <utility>
@@ -17,14 +19,27 @@ Recommendation scaledRecommendation(const Recommendation& rec, float amount)
         const bool isLevel = key.find("threshold") != std::string::npos;
         if (isDb && !isLevel)
             value *= amount;
-        else if (key == "comp_ratio" || key == "stereo_width")
+        else if (key == "comp_ratio" || key == "stereo_width" || key == "upexp_ratio")
             value = 1.0f + (value - 1.0f) * amount;
     }
     return out;
 }
 
-std::vector<ipc::HttpServiceBridge::EffectSpec> buildRecommendationChain(const Recommendation& rec)
+bool upwardExpansionFixEnabled()
 {
+    static const bool on = juce::SystemStats::getEnvironmentVariable("KHENSU_UPWARD_EXPANSION_FIX", {}).trim() == "1";
+    return on;
+}
+
+std::vector<ipc::HttpServiceBridge::EffectSpec> buildRecommendationChain(const Recommendation& rec,
+                                                                         mixerchain::FixTarget target)
+{
+    const bool master = target == mixerchain::FixTarget::Master;
+    // EQ-FIT master guard rails for a static EQ band.
+    const auto capGain = [master](float g) {
+        return master ? std::clamp(g, -mixerchain::kMasterEqMaxGainDb, mixerchain::kMasterEqMaxGainDb) : g;
+    };
+    const auto capQ = [master](float q) { return master ? std::min(q, mixerchain::kMasterEqMaxQ) : q; };
     const auto& p = rec.suggested_parameters;
     auto has = [&](const char* k) { return p.count(k) != 0; };
     auto get = [&](const char* k, float def = 0.0f) {
@@ -64,20 +79,30 @@ std::vector<ipc::HttpServiceBridge::EffectSpec> buildRecommendationChain(const R
         const int eqType = has("eq_type") ? static_cast<int>(std::lround(get("eq_type"))) : 0;
         eq.effect = eqType == 1 ? "HighShelfFilter" : eqType == 2 ? "LowShelfFilter" : "PeakFilter";
         eq.parameters["cutoff_frequency_hz"] = get("eq_freq_hz");
-        eq.parameters["gain_db"] = get("eq_gain_db");
-        eq.parameters["q"] = has("eq_q") ? get("eq_q") : 0.707f;
+        eq.parameters["gain_db"] = capGain(get("eq_gain_db"));
+        eq.parameters["q"] = capQ(has("eq_q") ? get("eq_q") : 0.707f);
         chain.push_back(std::move(eq));
     }
-    // A resonance notch (ResonanceRecommender): a cut at the peak.
-    if (has("eq_center_hz") && has("eq_cut_db") && !has("eq_gain_db")) {
+    // A resonance notch (ResonanceRecommender): a cut at the peak. Skipped on
+    // a master, where the guard rails would widen it into a broad dip.
+    if (has("eq_center_hz") && has("eq_cut_db") && !has("eq_gain_db") && !master) {
         ipc::HttpServiceBridge::EffectSpec notch;
         notch.effect = "PeakFilter";
         notch.parameters["cutoff_frequency_hz"] = get("eq_center_hz");
-        notch.parameters["gain_db"] = -std::abs(get("eq_cut_db"));
-        notch.parameters["q"] = has("eq_q") ? get("eq_q") : 6.0f;
+        notch.parameters["gain_db"] = capGain(-std::abs(get("eq_cut_db")));
+        notch.parameters["q"] = capQ(has("eq_q") ? get("eq_q") : 6.0f);
         chain.push_back(std::move(notch));
     }
-    if (has("comp_ratio") || has("comp_threshold_db")) {
+    // T3-A: over_compressed's upward expander replaces its compressor, but
+    // only behind the default-off gate - it has not passed the fix check.
+    if (has("upexp_ratio") && upwardExpansionFixEnabled()) {
+        add("UpwardExpander", {{"threshold_db", has("upexp_threshold_db") ? get("upexp_threshold_db") : -12.0f},
+                               {"ratio", get("upexp_ratio")},
+                               {"attack_ms", 1.0f},
+                               {"release_ms", 100.0f},
+                               {"detector_highpass_frequency_hz", 80.0f},
+                               {"auto_gain", 1.0f}});
+    } else if (has("comp_ratio") || has("comp_threshold_db")) {
         ipc::HttpServiceBridge::EffectSpec comp;
         comp.effect = "Compressor";
         comp.parameters["threshold_db"] = has("comp_threshold_db") ? get("comp_threshold_db") : -18.0f;
@@ -116,6 +141,15 @@ std::vector<ipc::HttpServiceBridge::EffectSpec> buildRecommendationChain(const R
         }
         if (has("increase_gain_db")) {
             gainDb += std::abs(get("increase_gain_db"));
+            hasGain = true;
+        }
+        // EQ-FIT: a tonal EQ's make-up, only with the static EQ it makes up
+        // for, shrunk in proportion when the master cap shrinks that EQ.
+        if (has("eq_makeup_gain_db") && !dynamicEq && has("eq_freq_hz") && has("eq_gain_db")) {
+            float makeup = get("eq_makeup_gain_db");
+            const float eqGain = std::abs(get("eq_gain_db"));
+            if (master && eqGain > mixerchain::kMasterEqMaxGainDb) makeup *= mixerchain::kMasterEqMaxGainDb / eqGain;
+            gainDb += makeup;
             hasGain = true;
         }
         if (hasGain) {

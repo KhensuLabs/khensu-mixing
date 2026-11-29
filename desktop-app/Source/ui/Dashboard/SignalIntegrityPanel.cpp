@@ -119,9 +119,9 @@ void SignalIntegrityPanel::paint(juce::Graphics& g)
         const auto& card = cards_[(size_t)i];
 
         g.setColour(card.colour.withAlpha(0.10f));
-        g.fillRoundedRectangle(cardArea.toFloat(), 6.0f);
+        g.fillRoundedRectangle(cardArea.toFloat(), KhensuTheme::radiusInset);
         g.setColour(card.colour.withAlpha(0.4f));
-        g.drawRoundedRectangle(cardArea.toFloat().reduced(0.5f), 6.0f, 1.0f);
+        g.drawRoundedRectangle(cardArea.toFloat().reduced(0.5f), KhensuTheme::radiusInset, 1.0f);
 
         auto inner = cardArea.reduced(10, 8);
         g.setFont(KhensuTheme::labelFont(type::caption).boldened());

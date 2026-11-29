@@ -1,6 +1,7 @@
 // desktop-app/Source/ui/shared/HeroSpectrumView.cpp
 #include "HeroSpectrumView.h"
 #include "KhensuEmptyState.h"
+#include "KhensuLookAndFeel.h" // LG-15 glass hover bubble
 #include "ValueAnimator.h" // motion::easeOutCubic (UI-7)
 #include "ChartStyle.h"       // VIZ-U3 readout
 #include <khensu/ui/ChartScales.h> // VIS-3: the one frequency axis
@@ -871,7 +872,7 @@ void HeroSpectrumView::paintTiles(juce::Graphics& g) const
         const auto& gauge = model_.gauges[gi];
         auto b = cells[gi];
         g.setColour(KhensuTheme::bgRaised.withAlpha(0.6f));
-        g.fillRoundedRectangle(b, 6.0f);
+        g.fillRoundedRectangle(b, KhensuTheme::radiusInset);
         auto inner = b.reduced(12.0f, 7.0f);
         auto top = inner.removeFromTop(14.0f);
         g.setColour(KhensuTheme::textTertiary);
@@ -962,7 +963,7 @@ void HeroSpectrumView::paintStrip(juce::Graphics& g) const
         auto b = cell.bounds;
         if (cell.hiddenCount > 0) {
             g.setColour(KhensuTheme::bgRaised.withAlpha(0.6f));
-            g.fillRoundedRectangle(b, 6.0f);
+            g.fillRoundedRectangle(b, KhensuTheme::radiusInset);
             g.setColour(KhensuTheme::textSecondary);
             g.setFont(KhensuTheme::bodyFont(type::secondary));
             g.drawText("+" + juce::String(cell.hiddenCount), b, juce::Justification::centred, false);
@@ -982,10 +983,10 @@ void HeroSpectrumView::paintStrip(juce::Graphics& g) const
         }
         const auto& f = model_.findings[static_cast<size_t>(cell.group.empty() ? cell.finding : cell.group[shown])];
         g.setColour(KhensuTheme::bgRaised.withAlpha(sel ? 0.95f : hov ? 0.8f : 0.6f));
-        g.fillRoundedRectangle(b, 6.0f);
+        g.fillRoundedRectangle(b, KhensuTheme::radiusInset);
         if (sel) {
             g.setColour(KhensuTheme::borderActive);
-            g.drawRoundedRectangle(b.reduced(0.5f), 6.0f, 1.0f);
+            g.drawRoundedRectangle(b.reduced(0.5f), KhensuTheme::radiusInset, 1.0f);
         }
         const float remain = juce::jlimit(0.0f, 1.0f, shownRemaining(f.key()));
         g.setColour(colourFor(f).withAlpha(0.3f + 0.7f * remain));
@@ -1055,21 +1056,20 @@ void HeroSpectrumView::paintHover(juce::Graphics& g) const
     const auto bounds = getLocalBounds().toFloat();
     if (bubble.getRight() > bounds.getRight()) bubble.setX(hoverPos_.x - 14.0f - w);
     if (bubble.getBottom() > bounds.getBottom()) bubble.setY(hoverPos_.y - 14.0f - h);
-    // LG-15: frosted liquid-glass hover tooltip bubble.
-    constexpr float kBubbleR = 10.0f;
-    g.setColour(KhensuTheme::shadowColour.withMultipliedAlpha(1.1f));
-    g.fillRoundedRectangle(bubble.translated(0.0f, 4.0f).expanded(1.0f), kBubbleR + 1.0f);
-    g.setColour(KhensuTheme::bgOverlay.withAlpha(0.90f));
-    g.fillRoundedRectangle(bubble, kBubbleR);
-    juce::ColourGradient bubbleSheen(KhensuTheme::highlight.withMultipliedAlpha(2.0f), bubble.getCentreX(),
-                                     bubble.getY(), KhensuTheme::highlight.withAlpha(0.0f), bubble.getCentreX(),
-                                     bubble.getY() + bubble.getHeight() * 0.45f, false);
-    g.setGradientFill(bubbleSheen);
-    g.fillRoundedRectangle(bubble, kBubbleR);
-    juce::ColourGradient bubbleRim(KhensuTheme::borderActive.brighter(0.35f), bubble.getTopLeft(),
-                                   KhensuTheme::borderSubtle, bubble.getBottomRight(), false);
-    g.setGradientFill(bubbleRim);
-    g.drawRoundedRectangle(bubble.reduced(0.5f), kBubbleR, 1.0f);
+    // LG-15: the hover bubble is real glass - a Raised glass panel over the
+    // blurred, refracted smoke behind it (the same material as the cards),
+    // not an opaque overlay fill.
+    {
+        const auto bubbleI = bubble.getSmallestIntegerContainer();
+        auto* root = getTopLevelComponent();
+        if (root != nullptr && root != this)
+            KhensuLookAndFeel::drawGlassPanel(
+                g, bubbleI, GlassPanelVariant::Raised,
+                KhensuLookAndFeel::glassBackdrop(root->getLocalBounds(), GlassPanelVariant::Raised),
+                root->getLocalArea(this, bubbleI));
+        else
+            KhensuLookAndFeel::drawGlassPanel(g, bubbleI, GlassPanelVariant::Raised);
+    }
     auto inner = bubble.reduced(12.0f, 8.0f);
     g.setColour(colourFor(*f));
     g.setFont(KhensuTheme::labelFont(type::caption));

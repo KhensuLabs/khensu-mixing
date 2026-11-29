@@ -9,6 +9,15 @@ that would move a stem's share to the target is 10 log10(target / measured),
 held to +/-6 dB; one stem moving shifts the others' shares too, so it is a
 first step, heard and adjusted, not an answer.
 
+The target can instead be a REFERENCE track's own balance: the reference is
+separated with the pinned Demucs model (the same separator as Isolate Stems)
+into a temporary folder, each stem's share of the reference's energy is
+measured with the same measure as the mix's stems, and the folder is
+removed. The balance is kept on the content-hash disk tier
+(``reference_stem_balance``), so a reference is separated once. Only Demucs
+counts: an HPSS split is not four instrument stems, so without Demucs the
+reference target is unavailable (503) rather than wrong.
+
 The render sums the stems at their gains and keeps the true peak at or under
 -1 dBTP by scaling the whole sum (reported). With every gain at 0 and the
 original mix given, the residual to the mix is reported too: Demucs stems sum
@@ -62,19 +71,96 @@ def measured_shares(stems: dict[str, str]) -> dict[str, float]:
     return {k: (v / total if total > 0 else 0.0) for k, v in energy.items()}
 
 
-def suggest(stems: dict[str, str], genre_id: str) -> dict[str, Any]:
-    target = _genre_balance(genre_id)
+#: Disk-tier parameters of a reference's stem balance ("reference_stem_balance").
+#: The model is part of the key: a different separator is a different measurement.
+_REFERENCE_BALANCE_PARAMS = {"separator": "demucs", "model": "htdemucs"}
+
+
+def _energy(path: str) -> float:
+    """Mean square over every sample and channel, read in blocks (a stem of a
+    long reference never sits in memory whole) - ``measured_shares``' measure."""
+    import soundfile as sf
+    total, count = 0.0, 0
+    for block in sf.blocks(path, blocksize=1 << 18, dtype="float64", always_2d=True):
+        total += float(np.sum(block * block))
+        count += block.size
+    return total / count if count else 0.0
+
+
+class ReferenceSeparationUnavailable(RuntimeError):
+    """Demucs cannot run, so a reference cannot be split into four stems."""
+
+
+def _separate_reference(reference_path: str, progress_cb: Any = None) -> dict[str, Any]:
+    """Blocking: separate ``reference_path`` with Demucs into a temporary
+    folder, measure each stem's share of the energy, remove the folder."""
+    import shutil
+    import tempfile
+
+    from khensu_services.analysis import separator
+
+    reason = separator.demucs_unavailable_reason()
+    if reason is not None:
+        raise ReferenceSeparationUnavailable(reason)
+    work = tempfile.mkdtemp(prefix="khensu_refstems_")
+    failure: list[str] = []
+    try:
+        res = separator.separate_stems_demucs(reference_path, work, progress_cb=progress_cb,
+                                              on_error=failure.append)
+        if res is None:
+            raise RuntimeError(failure[-1] if failure else "Demucs could not separate the reference.")
+        energy = {name: _energy(res[name]) for name in STEMS if res.get(name)}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    total = sum(energy.values())
+    if total <= 0.0:
+        raise ValueError("The reference is silent: it has no stem balance.")
+    return {"shares": {k: round(v / total, 6) for k, v in energy.items()},
+            "separator": "demucs", "model": str(res.get("model") or "htdemucs")}
+
+
+def reference_balance(reference_path: str, progress_cb: Any = None) -> dict[str, Any]:
+    """Blocking: the reference's stem balance (``{"shares": {stem: share},
+    "separator", "model"}``), separated once and then read from the disk
+    tier. Raises ``ReferenceSeparationUnavailable`` without Demucs."""
+    from khensu_services.common import analysis_cache as _acache
+    return _acache.persistent_call(reference_path, "reference_stem_balance", _REFERENCE_BALANCE_PARAMS,
+                                   _separate_reference, reference_path, progress_cb)
+
+
+def cached_reference_balance(reference_path: str) -> dict[str, Any] | None:
+    """Blocking (hashes the file): the stored balance, or None when the
+    reference has not been separated yet."""
+    from khensu_services.common import analysis_cache as _acache
+    key = _acache.key_for_analyzer(reference_path, "reference_stem_balance", _REFERENCE_BALANCE_PARAMS)
+    return _acache.lookup("reference_stem_balance", key)
+
+
+def suggest(stems: dict[str, str], genre_id: str,
+            reference: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Gains toward the genre's stem balance, or toward ``reference`` (a
+    ``reference_balance`` result) when one is given."""
     measured = measured_shares(stems)
+    extra: dict[str, Any] = {"target": "reference" if reference is not None else "genre"}
+    if reference is not None:
+        shares = {k: float(v) for k, v in (reference.get("shares") or {}).items() if k in STEMS}
+        total = sum(shares.values())
+        target = {k: v / total for k, v in shares.items()} if total > 0 else None
+        extra["reference_separation"] = f"{reference.get('separator', '')}:{reference.get('model', '')}"
+        missing = "The reference has no stem balance."
+    else:
+        target = _genre_balance(genre_id)
+        missing = f"No stem balance for genre '{genre_id}'."
     if target is None:
-        return {"available": False, "reason": f"No stem balance for genre '{genre_id}'.",
-                "gains_db": {k: 0.0 for k in stems}, "measured_share": measured, "target_share": {}}
+        return {"available": False, "reason": missing,
+                "gains_db": {k: 0.0 for k in stems}, "measured_share": measured, "target_share": {}, **extra}
     gains = {}
     for name in stems:
         m, t = measured.get(name, 0.0), target.get(name, 0.0)
         gains[name] = 0.0 if m <= 1e-9 or t <= 1e-9 else round(
             float(np.clip(10.0 * np.log10(t / m), -MAX_SUGGESTED_DB, MAX_SUGGESTED_DB)), 1)
     return {"available": True, "reason": "", "gains_db": gains, "measured_share": measured,
-            "target_share": {k: round(v, 4) for k, v in target.items() if k in stems}}
+            "target_share": {k: round(v, 4) for k, v in target.items() if k in stems}, **extra}
 
 
 def render(stems: dict[str, str], gains_db: dict[str, float], output_path: str,

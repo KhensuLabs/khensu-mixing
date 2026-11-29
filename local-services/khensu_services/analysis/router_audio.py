@@ -469,7 +469,10 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
         mid_side_imbalance=MidSideImbalanceResult(**ms_result),
         translation_risk=trans_risk["per_environment"],
         resonance_hotspots=[
-            ResonanceHotspot(hz=h["hz"], db=h["db"], prominence_db=h["prominence"])
+            ResonanceHotspot(hz=h["hz"], db=h["db"], prominence_db=h["prominence"],
+                             # RES-1: unset (absent on the wire) when unmeasured.
+                             **{k: h[k] for k in ("band_hz", "q", "z_score", "level_db")
+                                if h.get(k) is not None})
             for h in res_hotspots["hotspots"]
         ],
         emotional_arc=emotional_arc,
@@ -903,6 +906,10 @@ class ExportTarget(ResponseModel):
     true_peak_dbtp: float
     lra_max: float | None = None
     short_term_max_lufs: float | None = None
+    plr_min_db: float | None = None
+    plr_min_source: str | None = None
+    low_end_correlation_floor: float | None = None
+    low_end_correlation_source: str | None = None
     measurement: str
     standard: str
     notes: str
@@ -916,7 +923,8 @@ class ExportTargetsResponse(ResponseModel):
             response_model_exclude_unset=True)
 async def get_export_targets() -> dict:
     """Every delivery loudness target (streaming, broadcast, podcast, club,
-    physical) from the single table in ``analysis/delivery_targets.py``."""
+    physical) from the single table, ``resources/targets/delivery_targets.json``
+    (loaded by ``analysis/delivery_targets.py``)."""
     from khensu_services.analysis.delivery_targets import DELIVERY_TARGETS
     return {"targets": [dict(t) for t in DELIVERY_TARGETS]}
 

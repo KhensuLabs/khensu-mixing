@@ -98,9 +98,9 @@ void SourceSummaryView::paint(juce::Graphics& g)
         const int row = (int)i / 2;
         juce::Rectangle<int> r(b.getX() + col * (colW + KhensuTheme::cardGap), b.getY() + row * 170, colW, 160);
         g.setColour(KhensuTheme::bgRaised);
-        g.fillRoundedRectangle(r.toFloat(), 6.0f);
+        g.fillRoundedRectangle(r.toFloat(), KhensuTheme::radiusInset);
         g.setColour(KhensuTheme::borderSubtle);
-        g.drawRoundedRectangle(r.toFloat(), 6.0f, 1.0f);
+        g.drawRoundedRectangle(r.toFloat(), KhensuTheme::radiusInset, 1.0f);
         auto inner = r.reduced(12, 10);
         g.setColour(KhensuTheme::textPrimary);
         g.setFont(KhensuTheme::labelFont(type::body));

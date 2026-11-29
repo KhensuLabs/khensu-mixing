@@ -75,6 +75,12 @@ class PlaybackEngine {
     void crossfadeTo(bool alternate);
     bool alternateSelected() const noexcept { return mixer_.target() >= 0.5f; }
     void setAlternateGain(float linear); ///< 0..1 applied to the alternate deck
+    /// ALIGN-1: the alternate is late by `seconds` (GCC-PHAT, /analyze/align):
+    /// it is read that much ahead of the main deck so the two line up
+    /// (negative: behind). 0 = sample-locked, the default; a new alternate
+    /// starts at 0. Applied on the next resync, which this requests.
+    void setAlternateOffsetSeconds(double seconds) noexcept;
+    double alternateOffsetSeconds() const noexcept { return mixer_.offsetSeconds(); }
 
     /// UI-5: what the device plays, measured on the audio thread (lock-free).
     PlaybackMeterTap& meterTap() noexcept { return meterTap_; }
@@ -150,6 +156,10 @@ class PlaybackEngine {
             snap_.store(true, std::memory_order_release);
         }
         void requestResync() noexcept { resync_.store(true, std::memory_order_release); }
+        /// ALIGN-1: the alternate's read position is the main deck's plus
+        /// this (seconds, at the output rate) on every resync.
+        void setOffsetSeconds(double seconds) noexcept { offsetSec_.store(seconds, std::memory_order_release); }
+        double offsetSeconds() const noexcept { return offsetSec_.load(std::memory_order_acquire); }
         float target() const noexcept { return target_.load(std::memory_order_acquire); }
         float reached() const noexcept { return reached_.load(std::memory_order_acquire); }
 
@@ -162,6 +172,7 @@ class PlaybackEngine {
         std::atomic<float> reached_{0.0f};
         std::atomic<bool> snap_{false};
         std::atomic<bool> resync_{false};
+        std::atomic<double> offsetSec_{0.0};
         double sampleRate_ = 44100.0;
         float t_ = 0.0f; // audio thread only
     };

@@ -19,8 +19,8 @@ StreamingImpactPanel::StreamingImpactPanel(IAppController& c) : PanelCard(c, "St
     applyThemeColours();
     setExplainer(TRANS("Streaming preview"),
                  TRANS("Every platform normalizes loudness to its own target, quietly turning hot mixes "
-                 "down. Most never turn a quiet mix up; Spotify does, but only as far as its true-peak "
-                 "ceiling allows. Preview auditions your mix as that platform's listeners will hear it. "
+                 "down. YouTube and Tidal never turn a quiet mix up; Spotify, Apple Music, Amazon and Deezer "
+                 "do, but only as far as their true-peak ceiling allows. Preview auditions your mix as that platform's listeners will hear it. "
                  "The table of every platform lives on the Analysis screen (Loudness & delivery > "
                  "Streaming)."));
 

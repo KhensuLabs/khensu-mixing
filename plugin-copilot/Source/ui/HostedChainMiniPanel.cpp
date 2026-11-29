@@ -1,6 +1,7 @@
 #include "HostedChainMiniPanel.h"
 #include "../PluginProcessor.h"
 #include <khensu/ui/KhensuPalette.h>
+#include <khensu/ui/StudioStyle.h>
 #include <algorithm>
 #include <iterator>
 
@@ -201,9 +202,10 @@ HostedChainMiniPanel::~HostedChainMiniPanel()
 
 void HostedChainMiniPanel::paint(juce::Graphics& g)
 {
-    g.fillAll(PluginLookAndFeel::bgPanel);
+    // LG-16: static glass panel (no blur, no animation).
+    g.fillAll(PluginLookAndFeel::bgDark);
+    PluginLookAndFeel::drawGlassPanel(g, getLocalBounds().toFloat(), ui::studio::kRadius);
     g.setColour(PluginLookAndFeel::controlOutline);
-    g.drawRect(getLocalBounds(), 1);
 
     if (!rows_.empty()) g.drawRect(viewport_.getBounds(), 1); // frame the slot list
 }

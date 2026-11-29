@@ -360,6 +360,9 @@ class ReferenceChainResponse(ResponseModel):
     amount: float = 1.0
     predicted_curve: ReferenceChainCurve | None = None
     effects: list[dict[str, Any]]
+    # EQ-FIT: the match-EQ's predicted K-weighted loudness change (dB); the
+    # chain's make-up Gain is minus this.
+    eq_loudness_change_db: float | None = None
     rationale: list[str]
     pre_render: dict[str, Any] | None = None
     measured: ReferenceChainMeasured

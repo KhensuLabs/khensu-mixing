@@ -196,7 +196,7 @@ def write_evidence_report(req: EvidenceReportRequest) -> dict[str, Any]:
             "computed_at": req.computed_at, "genre": req.genre, "reference_name": req.reference_name}
     for r in doc["recommendations"]:
         r["basis_text"] = basis_text(r["confidence_basis"])
-    html = _env.get_template("evidence.html.j2").render(
+    html = _env().get_template("evidence.html.j2").render(
         **strip_control_chars({**meta, **doc, "theme": req.theme.model_dump()}))
     out = pathlib.Path(req.output_path)
     out.parent.mkdir(parents=True, exist_ok=True)

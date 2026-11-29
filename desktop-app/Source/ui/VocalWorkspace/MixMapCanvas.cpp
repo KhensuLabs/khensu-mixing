@@ -224,7 +224,7 @@ void MixMapCanvas::paint(juce::Graphics& g)
     }
 
     g.setColour(KhensuTheme::bgVoid.withAlpha(0.35f));
-    g.fillRoundedRectangle(area, 6.0f);
+    g.fillRoundedRectangle(area, KhensuTheme::radiusInset);
 
     // Frequency grid.
     g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontLabel));

@@ -31,6 +31,8 @@ class DeliveryMeasurements(ResponseModel):
     true_peak_dbtp: Optional[float] = None
     lra_lu: Optional[float] = None
     short_term_max_lufs: Optional[float] = None
+    plr_db: Optional[float] = None               # whole-track true peak - integrated (DT-1)
+    low_end_correlation: Optional[float] = None  # L/R correlation below the table's low-end cutoff
 
 
 class DeliveryCheck(ResponseModel):
@@ -41,6 +43,8 @@ class DeliveryCheck(ResponseModel):
     delta: Optional[float] = None     # measured - target
     note: str
     fix: str
+    advisory: Optional[bool] = None       # guidance, never a delivery failure (DT-1)
+    sustained_sec: Optional[float] = None  # longest stretch the short-term condition held
 
 
 class DeliveryTargetResult(ResponseModel):

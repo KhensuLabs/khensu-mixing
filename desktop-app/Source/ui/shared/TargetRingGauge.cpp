@@ -48,6 +48,21 @@ void TargetRingGauge::paint(juce::Graphics& g)
                                   KhensuTheme::bgVoid.withAlpha(0.45f), cx, disc.getBottom(), false);
     g.setGradientFill(discGrad);
     g.fillEllipse(disc);
+    // Top specular highlight: a soft crescent over the upper half of the disc
+    // (a radial glow centred above the disc, clipped to it).
+    if (discR > 5.0f) {
+        const bool light = KhensuTheme::currentTheme() == KhensuTheme::Theme::Light;
+        const auto spec = juce::Colours::white.withAlpha(light ? 0.55f : 0.16f); // theme-exempt(specular light is white on every theme)
+        g.saveState();
+        juce::Path discClip;
+        discClip.addEllipse(disc);
+        g.reduceClipRegion(discClip);
+        juce::ColourGradient sheen(spec, cx, disc.getY() + discR * 0.18f, spec.withAlpha(0.0f), cx,
+                                   disc.getY() + discR * 0.95f, false);
+        g.setGradientFill(sheen);
+        g.fillEllipse(disc.withHeight(discR * 1.05f).reduced(discR * 0.22f, 0.0f).translated(0.0f, 1.0f));
+        g.restoreState();
+    }
     g.setColour(KhensuTheme::borderSubtle);
     g.drawEllipse(disc.reduced(0.5f), 0.8f);
 

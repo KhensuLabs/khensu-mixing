@@ -235,6 +235,9 @@ def chain_from_suggested_parameters(p: dict[str, float]) -> list[dict]:
     if has("increase_gain_db"):
         gain_db += abs(get("increase_gain_db"))
         has_gain = True
+    if has("eq_makeup_gain_db") and has("eq_freq_hz") and has("eq_gain_db"):   # EQ-FIT
+        gain_db += get("eq_makeup_gain_db")
+        has_gain = True
     if has_gain:
         chain.append({"effect": "Gain", "parameters": {"gain_db": round(gain_db, 2)}})
     if has("true_peak_ceiling_dbtp"):
@@ -243,7 +246,7 @@ def chain_from_suggested_parameters(p: dict[str, float]) -> list[dict]:
 
 
 # Keys whose magnitude a half-strength retry scales toward neutral.
-_GAIN_KEYS = ("eq_gain_db", "low_shelf_gain_db", "high_shelf_gain_db", "transient_attack_db",
+_GAIN_KEYS = ("eq_gain_db", "eq_makeup_gain_db", "low_shelf_gain_db", "high_shelf_gain_db", "transient_attack_db",
               "saturation_drive_db", "increase_gain_db", "reduce_gain_db", "comp_makeup_gain_db",
               "limiter_gain_db")
 

@@ -145,7 +145,7 @@ inline std::vector<Point> bandPowerFromOctaves(const std::vector<float>& octaveD
 }
 
 /// The level change (dB) a render chain makes at `hz`: its filters as the
-/// RBJ biquads the render applies, plus its gain stages. Dynamics and
+/// biquads the render applies, plus its gain stages. Dynamics and
 /// restoration stages change level with the music, not by frequency, and add
 /// nothing here.
 inline float chainResponseDb(const std::vector<ipc::HttpServiceBridge::EffectSpec>& chain, float hz,
@@ -169,6 +169,7 @@ inline float chainResponseDb(const std::vector<ipc::HttpServiceBridge::EffectSpe
             band.hz = param("cutoff_frequency_hz", 1000.0f);
             band.gain_db = param("gain_db", 0.0f);
             band.q = param("q", 0.707f);
+            band.vintage = param("vintage", 0.0f) >= 0.5f; // MH-1
             total += EqCurveComponent::bandMagnitudeDb(band, hz, sampleRate);
         } else if (e.effect == "Gain") {
             total += param("gain_db", 0.0f);

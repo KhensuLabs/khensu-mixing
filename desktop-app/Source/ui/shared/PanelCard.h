@@ -96,9 +96,6 @@ class PanelCard : public juce::Component {
     void childrenChanged() override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
-    void mouseMove(const juce::MouseEvent& e) override;
-    void mouseEnter(const juce::MouseEvent& e) override;
-    void mouseExit(const juce::MouseEvent& e) override;
 
   protected:
     PanelCardController& controller_;
@@ -156,6 +153,23 @@ class PanelCard : public juce::Component {
     bool isLoading_ = false;
     bool cursorHovered_ = false;
     juce::Point<float> cursorPos_{};
+    /// LG-9: follows the pointer over the card AND its children (a nested
+    /// mouse listener), so the sheen does not stop at a child's edge. A
+    /// separate listener rather than the card itself: as a nested listener
+    /// the card would also receive its children's clicks and wheel events
+    /// (and pass the wheel to its parent a second time). Only move / enter /
+    /// exit are handled; everything else is MouseListener's no-op.
+    struct SheenTracker final : juce::MouseListener {
+        explicit SheenTracker(PanelCard& o) : owner(o) {}
+        PanelCard& owner;
+        void mouseMove(const juce::MouseEvent& e) override { owner.trackSheen(e, true); }
+        void mouseEnter(const juce::MouseEvent& e) override { owner.trackSheen(e, true); }
+        void mouseDrag(const juce::MouseEvent& e) override { owner.trackSheen(e, true); }
+        void mouseExit(const juce::MouseEvent& e) override { owner.trackSheen(e, false); }
+    };
+    SheenTracker sheenTracker_{*this};
+    void trackSheen(const juce::MouseEvent& e, bool inside);
+    juce::Rectangle<int> sheenArea(juce::Point<float> p) const;
 
     /// Re-applies the palette to widgets whose colours are cached rather than
     /// read live in paint(). Called at construction and on every theme change.

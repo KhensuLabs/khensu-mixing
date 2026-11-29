@@ -1,4 +1,6 @@
 #pragma once
+#include <khensu/targets/DeliveryTargetsTable.h>
+
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -10,19 +12,24 @@ struct PlatformLoudnessTarget {
     float lufs;
     float dbtp;
     /// Whether the platform's playback normalisation ever turns a QUIET track
-    /// up (UIX-12). YouTube, Apple Music, Tidal and Amazon only turn loud
-    /// tracks down; Spotify (normal mode) also raises quiet ones, but only as
-    /// far as its true-peak headroom allows - it does not limit to get louder.
+    /// up (UIX-12). YouTube and Tidal only turn loud tracks down; Spotify,
+    /// Apple Music (Sound Check), Amazon and Deezer also raise quiet ones, but
+    /// only as far as the true-peak headroom allows - none limits to get louder.
     bool turnsUp = false;
 };
 
+/// The streaming platforms that normalise on playback, in table order
+/// (Spotify first). Built from the generated table
+/// (khensu/targets/DeliveryTargetsTable.h, DT-1), whose single source is
+/// resources/targets/delivery_targets.json - the same rows the service reads.
 inline const std::vector<PlatformLoudnessTarget>& getPlatformLoudnessTargets()
 {
-    static const std::vector<PlatformLoudnessTarget> targets = {{"Spotify", -14.0f, -1.0f, true},
-                                                                {"Apple Music", -16.0f, -1.0f, false},
-                                                                {"YouTube", -14.0f, -1.0f, false},
-                                                                {"Tidal", -14.0f, -1.0f, false},
-                                                                {"Amazon Music", -14.0f, -1.0f, false}};
+    static const std::vector<PlatformLoudnessTarget> targets = [] {
+        std::vector<PlatformLoudnessTarget> out;
+        for (const auto& row : delivery::kDeliveryTargets)
+            if (row.hasPlayback) out.push_back({row.name, row.lufsIntegrated, row.truePeakDbtp, row.turnsUp});
+        return out;
+    }();
     return targets;
 }
 

@@ -55,9 +55,9 @@ void GenreFitChart::paint(juce::Graphics& g)
 {
     auto b = getLocalBounds();
     g.setColour(KhensuTheme::bgSurface);
-    g.fillRoundedRectangle(b.toFloat(), 6.0f);
+    g.fillRoundedRectangle(b.toFloat(), KhensuTheme::radiusInset);
     g.setColour(KhensuTheme::borderSubtle);
-    g.drawRoundedRectangle(b.toFloat().reduced(0.5f), 6.0f, 1.0f);
+    g.drawRoundedRectangle(b.toFloat().reduced(0.5f), KhensuTheme::radiusInset, 1.0f);
 
     auto inner = b.reduced(10, 0);
     auto header = inner.removeFromTop(kHeaderH);

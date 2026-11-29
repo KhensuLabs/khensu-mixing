@@ -75,7 +75,10 @@ ReportLab - are imported inside the function that uses them, not at the top
 of an analyzer or router module. Examples: `extended_analyzer` imports
 `scipy.signal` in `_bandpass` and `analyze_resonances`; the report router's
 `generate_pdf_report` imports the PDF writer on first use, and the
-ReportLab-free caveat text lives in `report/_report_common.py`. torch's
+ReportLab-free caveat text lives in `report/_report_common.py`; the HTML
+report builds its jinja2 environment on first use (`generator._env()`) and
+the MIDI transport imports mido on first use (`router_transport._mido()`),
+about 55 ms between them. torch's
 intra-op thread cap is applied where torch is first used
 (`common/torch_runtime.ensure_threads()`), not by importing torch in
 `server.py`. `tests/test_service_import_budget.py` fails if any listed module
@@ -202,6 +205,17 @@ implementations), so **never reimplement one locally**:
   `resources/genre_norms/genre_targets.json` declares its `tempo_convention`:
   ranges are the notated (DAW-project) tempo, and detected BPM is matched at
   ×½, ×1 and ×2.
+- `analysis/delivery_targets.py` — the delivery / platform target table
+  (DT-1). The rows live once, in `resources/targets/delivery_targets.json`
+  (copied beside the app by the desktop build, as `resources/genre_norms` is);
+  `scripts/gen_delivery_targets.py` writes the C++ copy
+  (`khensu/targets/DeliveryTargetsTable.h`, read by `PlatformTargets.h`) and
+  `check_doc_drift.py` fails when it is stale. Each row carries the integrated
+  target / tolerance, true-peak ceiling, advisory LRA and short-term maxima,
+  the playback turn-up policy, and two advisory values that are null unless a
+  `*_source` names where they come from: `plr_min_db` and
+  `low_end_correlation_floor`. `/analyze/delivery_compliance` grades them as
+  `advisory` checks (`plr`, `low_end_correlation`) with `sustained_sec`.
 - `analysis/_key.py` — Krumhansl–Schmuckler key estimation with a
   best-vs-runner-up margin confidence (silence reports "unknown", not
   "C major").
@@ -312,6 +326,20 @@ re-check against the original under the guardrail. It writes
 `<name>_smart.wav` and reports LUFS and true peak before / after and findings
 before / after / cleared.
 
+**Stem balance toward a reference (STEM-REF).** `/copilot/stem_rebalance/suggest`
+takes an optional `reference_path`: the gains then aim at that track's own
+stem shares instead of the genre's, and the reply says which (`target`:
+`genre` | `reference`, `reference_separation`). The reference is separated
+with the pinned Demucs model into a temporary folder (`stem_rebalance.
+reference_balance`), each stem's mean square over the four (the measure used
+for the mix's stems) is stored on the disk tier as `reference_stem_balance`
+(keyed on the reference bytes and the model) and the folder removed, so a
+reference separates once. The synchronous route answers 409 until that is
+stored; `/copilot/stem_rebalance/suggest/start`, `status/{id}` and
+`{id}/cancel` run it as a job - on the single separation worker when it must
+separate, else `long_job_executor`; 503 when Demucs cannot run (an HPSS split
+is not four instrument stems, so it never stands in).
+
 **Reference folder scan (REFS-1).** `analysis/reference_scan.py` +
 `router_reference_scan.py`, stored in `reference_scan_roots` /
 `reference_scan_items` (migration 017): `GET/POST /references/scan/roots`,
@@ -331,7 +359,11 @@ a genre example (GEN-1). A root with rescan-on-launch is rescanned 45 s after
 the service starts (a timer in `server.py`'s lifespan, cancelled on
 shutdown). `GET /embeddings/index` resolves its backend and reads the index
 on the I/O pool (a cold huggingface_hub import took 75 s on the event loop -
-the stuck "Reading your library...", UXR-4).
+the stuck "Reading your library...", UXR-4). `embed_file` refuses a region
+shorter than 0.5 s or digitally silent (peak under -120 dBFS) with a 422
+before any model loads: a one-sample or silent file used to wait for a cold
+CLAP load - minutes from a synced folder - for a meaningless vector, and a
+silent file is never added to the index.
 
 ## Headless CLI and MCP (ENH-3)
 

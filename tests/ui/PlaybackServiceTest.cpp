@@ -40,6 +40,7 @@ struct Fixture {
         sessions.attachStore(
             SessionService::openStore(dir.getChildFile("khensu.db").getFullPathName().toStdString(), 1).manager);
         playback = std::make_unique<PlaybackService>(work, sessions, stems, analysis);
+        playback->setAlignFetcher([](const juce::var&) -> std::optional<juce::var> { return std::nullopt; });
     }
     ~Fixture()
     {

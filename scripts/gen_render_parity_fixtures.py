@@ -82,6 +82,14 @@ CHAINS = [
     {"name": "highpass_150_24db", "chain": [
         {"effect": "HighpassFilter", "parameters": {"cutoff_frequency_hz": 150.0, "slope_db_per_oct": 24.0}}]},
     {"name": "lowpass_5k", "chain": [{"effect": "LowpassFilter", "parameters": {"cutoff_frequency_hz": 5000.0}}]},
+    # MH-1: the matched design near Nyquist, and the vintage cookbook on request.
+    {"name": "air_bell_15k_matched", "chain": [
+        {"effect": "PeakFilter", "parameters": {"cutoff_frequency_hz": 15000.0, "gain_db": 9.0, "q": 1.41}}]},
+    {"name": "air_shelf_12k_matched", "chain": [
+        {"effect": "HighShelfFilter", "parameters": {"cutoff_frequency_hz": 12000.0, "gain_db": 6.0, "q": 0.707}}]},
+    {"name": "air_bell_15k_vintage", "chain": [
+        {"effect": "PeakFilter", "parameters": {"cutoff_frequency_hz": 15000.0, "gain_db": 9.0, "q": 1.41,
+                                                "vintage": 1.0}}]},
     {"name": "low_shelf_cut", "chain": [
         {"effect": "LowShelfFilter", "parameters": {"cutoff_frequency_hz": 120.0, "gain_db": -6.0, "q": 0.707}}]},
     {"name": "high_shelf_boost", "chain": [
@@ -116,6 +124,17 @@ CHAINS = [
     {"name": "tape_saturation", "chain": [
         {"effect": "TapeSaturation", "parameters": {"drive_db": 9.0, "warmth": 0.7, "mix": 0.8,
                                                     "output_trim_db": -2.0}}]},
+    # The saturation curve library (curve / soft_clip / auto_gain).
+    {"name": "tape_curve_pure_2nd", "chain": [
+        {"effect": "TapeSaturation", "parameters": {"drive_db": 9.0, "curve": 1.0}}]},
+    {"name": "tape_curve_2nd_dominant_soft_clip", "chain": [
+        {"effect": "TapeSaturation", "parameters": {"drive_db": 12.0, "curve": 2.0, "soft_clip": 1.0,
+                                                    "output_trim_db": 3.0}}]},
+    {"name": "tape_curve_balanced_no_auto_gain", "chain": [
+        {"effect": "TapeSaturation", "parameters": {"drive_db": 6.0, "curve": 3.0, "auto_gain": 0.0,
+                                                    "output_trim_db": -6.0}}]},
+    {"name": "tape_curve_odd_only", "chain": [
+        {"effect": "TapeSaturation", "parameters": {"drive_db": 15.0, "curve": 4.0, "mix": 0.7}}]},
     {"name": "stereo_widener", "chain": [{"effect": "StereoWidener", "parameters": {"width": 1.5}}]},
     # A stage in front of the denoiser: its profile pass runs through it.
     {"name": "restoration_chain", "chain": [
@@ -151,6 +170,12 @@ CHAINS = [
     {"name": "exciter", "chain": [
         {"effect": "Exciter", "parameters": {"frequency_hz": 4000.0, "drive": 5.0, "even_harmonics": 0.4,
                                              "mix": 0.4}}]},
+    {"name": "exciter_curve_pure_2nd", "chain": [
+        {"effect": "Exciter", "parameters": {"frequency_hz": 3000.0, "drive": 6.0, "even_harmonics": 0.0,
+                                             "mix": 0.4, "curve": 1.0}}]},
+    {"name": "exciter_balanced_raw", "chain": [
+        {"effect": "Exciter", "parameters": {"frequency_hz": 5000.0, "drive": 3.0, "even_harmonics": 0.2,
+                                             "mix": 0.2, "curve": 3.0, "auto_gain": 0.0}}]},
     {"name": "bass_mono_maker", "chain": [{"effect": "BassMonoMaker", "parameters": {"crossover_hz": 150.0}}]},
     {"name": "noise_gate", "chain": [
         {"effect": "NoiseGate", "parameters": {"threshold_db": -12.0, "ratio": 4.0, "attack_ms": 1.0,

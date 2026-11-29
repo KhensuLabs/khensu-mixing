@@ -46,9 +46,12 @@ TEST_CASE("Live preview chain processes without allocating (STU-9)", "[stu9][stu
         {"DynamicEQ", {{"frequency_hz", 250.0f}, {"threshold_db", -40.0f}}},
         {"DynamicEQ", {{"frequency_hz", 6000.0f}, {"shape", 2.0f}, {"threshold_db", -40.0f}}},
         {"BassMonoMaker", {{"crossover_hz", 150.0f}}},
-        {"TapeSaturation", {{"drive_db", 9.0f}}},
-        {"Exciter", {{"frequency_hz", 4000.0f}}},
+        {"TapeSaturation", {{"drive_db", 9.0f}, {"curve", 2.0f}, {"soft_clip", 1.0f}}},
+        {"Exciter", {{"frequency_hz", 4000.0f}, {"curve", 1.0f}}},
+        // T3-A stand-in (the detector high-pass and envelope run per sample).
+        {"UpwardExpander", {{"threshold_db", -20.0f}, {"ratio", 1.4f}, {"detector_highpass_frequency_hz", 80.0f}}},
         {"MultibandCompressor", {}}, // skipped: must not run (it allocates)
+        {"PhaseRotation", {{"angle_deg", 45.0f}}}, // T3-B, skipped likewise
         {"Gain", {{"gain_db", 3.0f}}},
         {"Limiter", {{"threshold_db", -1.0f}}}};
     kd::RealtimeChain live; // loudness match on

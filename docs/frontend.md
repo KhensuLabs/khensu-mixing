@@ -175,7 +175,11 @@ footer (UX2-4).
   Delta, Blind and "B is -1.8 dB vs A (matched)" (`IPlayback::abLevelOffset`;
   "matched" only when A's loudness is known). `PlaybackEngine` keeps A and B
   loaded together and crossfades with the equal-power law over 50 ms
-  (`AbMixer`); other loads stay single-deck.
+  (`AbMixer`); other loads stay single-deck. ALIGN-1: after a pair loads,
+  `PlaybackService::alignAbPair` asks `/analyze/align` how far B lags A and,
+  when it is the same material and off by at least a sample
+  (`session/AbAlignment.h`), `setAlternateOffsetSeconds` reads B that much
+  ahead on every resync.
 - **Meters (UI-5).** `PlaybackMeterTap` measures what the device plays on the
   audio thread (K-weighted 100 ms buckets, inter-sample peak, correlation,
   a `StereoSampleRing` for the scope; lock-free, no allocation) and
@@ -474,13 +478,15 @@ transport in place (WF-2).
   render does (Gain, filters, shelves, Compressor, TransientShaper,
   StereoWidener, MidSideProcessor, NoiseGate) and runs causal stand-ins,
   each planned as "substituted" with a note (STU-18, the plugin's
-  `RealtimeStages.h`): Limiter -> sample-peak lookahead limiter;
+  `RealtimeStages.h`): Limiter -> lookahead limiter keyed on 4x true peak;
   BassMonoMaker -> LR4 `RealtimeBassMono` at the same crossover;
   TapeSaturation -> `RealtimeSaturation` without oversampling; DynamicEQ ->
   a self-keyed dynamic `RealtimeEqBand`; DeEsser -> a dynamic bell over
   f/1.6..1.6f (8 ms); Exciter -> the same shaping scaled to a 0.5 s running
-  RMS. Stand-ins read the offline stage's clamped values through
-  `resolveChainStageParams()`. Only the multiband compressor and denoise are
+  RMS; UpwardExpander -> the same per-sample law (`UpwardExpanderCore.h`)
+  without the whole-track level match. Stand-ins read the offline stage's
+  clamped values through `resolveChainStageParams()`. Only the multiband
+  compressor, denoise and PhaseRotation (0.1 s FIR look-ahead) are
   skipped (render only). Output is loudness-matched to its input (~0.8 s, +/-18 dB,
   carried between chains). `session/LivePreviewStage` publishes chains from
   the message thread through an atomic slot, crossfades 30 ms and retires old
@@ -534,6 +540,26 @@ transport in place (WF-2).
   box-blurred crop of the app background behind them (cached, recomputed only
   on resize/scroll), not a faked transparency-only frost. Practical since
   JUCE 8 defaults to the Direct2D GPU context.
+- **Liquid Glass atmosphere (LG-1..16)**: behind the glass is an animated
+  smoke field (`ui/shared/LiquidSmokeBackdrop.h`): a 160x90 domain-warped
+  buffer advanced from `AppController::onSmokeVBlank()` at ~25 FPS and drawn
+  bilinearly upscaled; `blurredAppBackdrop()` box-blurs that same buffer, so
+  every panel refracts the moving smoke (the repaint happens only when the
+  smoke's generation changed). During playback its drift and depth follow
+  momentary loudness (teal brightens fast, indigo deepens slowly). It
+  freezes on a fixed rest frame when no app window is active, Reduce motion
+  is on, or Settings > "Ambient background motion" is off. Glass panels
+  (`KhensuLookAndFeel::drawGlassPanel`, `drawFrostedRail`) draw the
+  backdrop magnified 1.04x with a rim band shifted toward the top-left light
+  (`drawRefracted`), a dark hairline, a curved specular rim and a bounce
+  highlight, and a tileable blue-noise grain (`microGrainTexture()`, 7/255
+  dark, 4/255 Light). Corner radii come from `KhensuTheme::radiusCard` (12),
+  `radiusButton` and `radiusInset` (8) - never a literal. `PanelCard`'s cursor
+  sheen follows the pointer over its children through a nested
+  `SheenTracker` listener (moves only; clicks and wheel stay with the
+  children). Tooltips are frosted (`drawTooltip`, `ui/shared/GlassTooltipWindow.h`).
+  The plugin mirrors the static part (`PluginLookAndFeel::drawGlassPanel`,
+  pill slider thumbs, glass tooltips) with no blur or animation, for DAW CPU.
 - **`accentPurple` is deprecated** — use `accentBlue` (category color) or
   `accentTeal` (accents/highlights). Purple tokens remain only for source
   compatibility.
@@ -557,7 +583,12 @@ Session state is factored into focused components rather than one God object:
   the service comes back, retry the provenance outbox).
 - **`RenderHistory`** — the branching render tree; any two versions can be
   diffed (What Changed: per-metric deltas + resolved/new mix notes) rather
-  than only comparing the original to the current render. Renders get unique
+  than only comparing the original to the current render. `RenderTreePanel`
+  paints its rows, so each row has an invisible focusable `RowProxy` child
+  (STU-14): it takes no mouse input, carries the row's spoken name and the
+  press / showMenu accessibility actions, and handles Enter, Up / Down and
+  Shift+F10; `syncRowProxies()` keeps one per row whenever the tree, the
+  saved versions, the A/B pins or the size change. Renders get unique
   timestamped filenames (`uniqueRenderFile()`, `ui/shared/RenderPaths.h`), so
   a node's file is never overwritten by a later render.
 - **`AnalysisResultModel`** — the deep-analysis payload backing every
@@ -662,9 +693,9 @@ goes through the shared helpers.
   plugin reports lookahead + hosted latency.
 - **Bypass and A/B.** Host bypass is implemented (`getBypassParameter()` /
   `processBlockBypassed()`) with a latency-aligned dry path, so bypassing
-  doesn't shift audio in time. In A/B, the Original side is RMS-matched to the
-  Processed side (running mean-square, ~3 s), so switching compares tone, not
-  level; Blind mode plays a hidden random side. The mono loudness meter no
+  doesn't shift audio in time. In A/B, the Original side is loudness-matched
+  to the Processed side (running K-weighted mean square, ~3 s), so switching
+  compares tone, not level; Blind mode plays a hidden random side. The mono loudness meter no
   longer reads +3.01 LU high.
 - **Studio meters and knob (UI-5)** live in `shared-core/include/khensu/ui/`
   for the plugin and the desktop: `StudioMeters.h` (`LoudnessMeter`,
@@ -721,6 +752,34 @@ goes through the shared helpers.
   mapped: denoise, reverb, polarity / delay, and findings with no parameters.
   The DSP section's "More stages" view holds bands 4-6, a band selector for
   the per-band kind / channels / dynamic controls, and the new stages.
+  State v6 appends the saturation's character (`DspParamIdsV6`: `sat_curve`,
+  `sat_soft_clip`, `sat_auto_gain` - in `kDspParamIds`, so the AI chain sets
+  them - and `sat_oversampling`, a quality choice) as a tenth row of More
+  stages (soft clip switch, curve and oversampling selectors, auto gain
+  switch). v5 -> v6 injects `sat_auto_gain` = 0. Oversampling runs the stage
+  through `juce::dsp::Oversampling` (built in `prepareToPlay`); its latency
+  (`CopilotCorrectiveDsp::latencyForOversampling`) is added to the reported
+  latency, the chain dry/wet and the output stage's A/B / bypass lines.
+  The Chain page's limiter row has Ceiling and **Link** (`lim_link`, the
+  output limiter's stereo link, 0-100 %, default 100 % = fully linked as
+  before; appended after the v6 parameters, not in `kDspParamIds`). Under
+  the row's reduction meter a muted hint reads "Suggested link: 70%
+  (correlation 0.82)" once ~3 s of signal has been heard (the output
+  correlation averaged over ~20 s, `dsp::suggestedStereoLink`); the
+  suggestion is also in the Link knob's tooltip and never moves the
+  parameter. The Out Gain knob shows a **recommended range** (T3-C,
+  `KhensuKnob::setRecommendedRange`, a translucent `Palette::statusGood`
+  band on the dial's track): the gain that lands the session's loudness
+  window (its playback intent's target, else the genre's window,
+  `CopilotAnalysisController::loudnessTarget`) from the short-term loudness
+  less the out gain averaged over ~10 s of signal
+  (`outputGainRangeForTarget`, `RecommendedGainRange.h`), named in the
+  knob's tooltip and never applied. The Sub-Bass Phase card shows **Rotate
+  bass phase** when `sub_bass_phase` finds a rotation worth it; it renders
+  the bass stem rotated (`renderPreview`, a file beside the stem). The output limiter runs its auto release (dsp-and-math.md).
+  Recipes pick the curve from the plugin kind (tube / exciter ->
+  2nd-dominant, transformer / console -> balanced, distortion -> odd only,
+  else classic) unless the settings name one.
   Loading a recipe (STU-17, `mixerchain::mapRecipeToDsp`, behind
   `approximateDspParams`) pools every EQ move, ranks them by size (a dynamic
   move by its range, a filter or notch as 6 dB) into bands 1-6, uses the
@@ -812,6 +871,15 @@ machines), `ServiceErrorHintTest.cpp`, render-tree parent-link cases in
 `RenderHistoryTest.cpp`, and on the plugin side `CopilotOutputStageTest.cpp`
 (level-matched A/B, latency-aligned bypass, mono meter) and
 `HostedChainPanelTest.cpp`.
+
+`KhensuPluginTests` carries a per-test-case watchdog
+(`tests/plugin/TestCaseWatchdog.cpp`, STU-15): it turns off Windows' crash and
+abort dialogs for the run (a test thread that crashed would otherwise sit on
+a Windows Error Reporting window, which looks like a hang at ~0 CPU), and a
+visible test case still running after `KHENSU_TEST_CASE_TIMEOUT_S` (default
+600 s; the slowest takes ~5 s) prints its name, writes a full minidump to
+`%TEMP%\KhensuPluginTests-hang-<pid>.dmp` and ends the run with exit code 3.
+Hidden measurement cases are not watched.
 
 ## Known gaps
 

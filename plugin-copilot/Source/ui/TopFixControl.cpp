@@ -153,8 +153,7 @@ void TopFixControl::updateTexts()
 
 void TopFixControl::paint(juce::Graphics& g)
 {
-    g.setColour(PluginLookAndFeel::bgPanel);
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), ui::studio::kRadius);
+    PluginLookAndFeel::drawGlassPanel(g, getLocalBounds().toFloat(), ui::studio::kRadius); // LG-16
 }
 
 void TopFixControl::resized()

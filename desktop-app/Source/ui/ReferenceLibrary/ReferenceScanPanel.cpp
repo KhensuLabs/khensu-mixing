@@ -880,9 +880,9 @@ void ReferenceScanPanel::listBoxItemDoubleClicked(int row, const juce::MouseEven
 void ReferenceScanPanel::paint(juce::Graphics& g)
 {
     g.setColour(KhensuTheme::bgSurface);
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 6.0f);
+    g.fillRoundedRectangle(getLocalBounds().toFloat(), KhensuTheme::radiusInset);
     g.setColour(KhensuTheme::borderSubtle);
-    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 6.0f, 1.0f);
+    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), KhensuTheme::radiusInset, 1.0f);
 }
 
 void ReferenceScanPanel::resized()

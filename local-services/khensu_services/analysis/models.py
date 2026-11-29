@@ -117,6 +117,15 @@ class ResonanceHotspot(ResponseModel):
     hz: float
     db: float = 0.0          # absolute magnitude in dB at this frequency
     prominence_db: float     # prominence above surrounding spectrum
+    # RES-1 (extended_analyzer.analyze_resonances): hz is the refined peak
+    # frequency; band_hz the 1/12-octave band it was found in; q the peak's
+    # Q from its width at half its dB height; z_score its prominence against
+    # the local distribution; level_db the band's typical (median) RMS level
+    # in dBFS, which sets the dynamic notch's threshold.
+    band_hz: float | None = None
+    q: float | None = None
+    z_score: float | None = None
+    level_db: float | None = None
 
 
 class VocalClarityResult(ResponseModel):
@@ -450,6 +459,10 @@ class SubBassPhaseResponse(ResponseModel):
     correlation: float          # -1..1 whole-track low-band correlation
     phase_degrees: float        # dominant kick vs bass phase; 0 = in phase
     verdict: str
+    # T3-B: the constant rotation of the bass (PhaseRotation angle_deg) that
+    # makes the 40-150 Hz kick + bass sum loudest, and that sum's gain with it.
+    best_rotation_degrees: float = 0.0
+    rotation_gain_db: float = 0.0
     correlation_over_time: list[PhaseCorrelationPoint] = []
     goniometer: list[list[float]] = []  # decimated [kick, bass] points, -1..1
 
@@ -546,6 +559,50 @@ class ReferenceSpectralDeltaResponse(ResponseModel):
     band_edges_hz: list[float]
     n_frames: int
     grid: list[list[float]]          # [frame][band] dB delta, +hot / -shy vs reference
+
+
+class ReferenceCompareRequest(RequestModel):
+    target_path: str
+    reference_path: str
+
+
+class ReferenceCompareBand(ResponseModel):
+    lo_hz: float
+    hi_hz: float
+    tone_delta_db: float       # mix - reference tonal balance, dB (+hot / -shy)
+    width_delta_db: float      # mix - reference side/mid ratio, dB (+wider)
+    mix_correlation: float     # L/R correlation of the band, -1..1
+    ref_correlation: float
+    punch_delta_db: float      # mix - reference peak-to-average, dB (-more compressed)
+
+
+class ReferenceCompareResponse(ResponseModel):
+    tolerance_db: float
+    match_percent: float
+    mean_abs_tone_delta_db: float
+    bands: list[ReferenceCompareBand]
+
+
+class AlignRequest(RequestModel):
+    """How far ``target_path`` lags ``reference_path`` (GCC-PHAT, analysis/align)."""
+    reference_path: str
+    target_path: str
+    # Search window either side of zero, ms (1..10000).
+    max_lag_ms: float = 3000.0
+
+
+class AlignResponse(ResponseModel):
+    lag_samples: float          # target late by this many reference-rate samples (+ = skip them)
+    lag_ms: float
+    confidence: float           # 0..1
+    same_material: bool         # confidence >= 0.5: apply the offset only then
+    peak_to_noise: float
+    coherence: float            # normalised correlation peak, 0..1
+    polarity_inverted: bool
+    search_ms: float
+    analysed_sec: float
+    sample_rate_reference: int
+    sample_rate_target: int
 
 
 class StemEnergyTimelineRequest(RequestModel):

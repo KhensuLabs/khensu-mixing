@@ -5,11 +5,14 @@
 #include <khensu/dsp/IirDesign.h>
 #include <khensu/dsp/LookaheadBrickwallLimiter.h>
 #include <khensu/dsp/RealtimeStages.h>
+#include <khensu/dsp/TruePeakOversampler.h>
+#include <khensu/dsp/UpwardExpanderCore.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
+#include <vector>
 
 namespace khensu::dsp {
 
@@ -48,23 +51,70 @@ float qForOctaves(double octaves)
 
 // ---- the stand-ins -----------------------------------------------------------
 
-/// Limiter: the plugin's sample-peak lookahead limiter at the same ceiling.
+/// Limiter: the plugin's lookahead brickwall limiter at the same ceiling,
+/// keyed on TRUE peak. The detector is the meters' 4x interpolator
+/// (TruePeakOversampler.h): it answers kOversampleHalf samples late, so the
+/// audio is delayed by the same amount before the limiter (its alignment
+/// contract) and that delay is reported as latency. A sample-peak detector let
+/// inter-sample peaks through: up to +2.7 dBTP over the ceiling on driven
+/// material (LimiterMarginMeasureTest, native_preview).
 class LimiterLive final : public RealtimeChain::LiveStage {
   public:
     LimiterLive(const ChainStageSpec& spec, double sampleRate, int numChannels)
+        : numChannels_(std::max(1, numChannels))
     {
         const int lookahead = std::max(1, static_cast<int>(std::lround(kLimiterLookaheadSeconds * sampleRate)));
-        limiter_.prepare(sampleRate, numChannels, lookahead);
+        limiter_.prepare(sampleRate, numChannels_, lookahead);
         ceiling_ = dbToGain(limiterTargetDbtp(spec));
+        envelope_.prepare(numChannels_, 4);
+        frame_.assign(static_cast<size_t>(numChannels_), 0.0);
+        align_.assign(static_cast<size_t>(numChannels_ * kOversampleHalf), 0.0f);
+        detector_.assign(static_cast<size_t>(kChunk), 0.0f);
     }
     void process(float* const* channels, int numChannels, int numSamples) noexcept override
     {
-        limiter_.process(channels, numChannels, numSamples, ceiling_, true);
+        const int chs = std::min(numChannels, numChannels_);
+        std::array<float*, 8> ptrs{};
+        for (int start = 0; start < numSamples; start += kChunk) {
+            const int n = std::min(kChunk, numSamples - start);
+            for (int i = 0; i < n; ++i) {
+                float samplePeak = 0.0f;
+                for (int c = 0; c < chs; ++c) {
+                    float& x = channels[c][start + i];
+                    frame_[static_cast<size_t>(c)] = static_cast<double>(x);
+                    // Delay the audio by kOversampleHalf to meet the detector.
+                    float& slot = align_[static_cast<size_t>(c * kOversampleHalf + alignPos_)];
+                    const float delayed = slot;
+                    slot = x;
+                    x = delayed;
+                    samplePeak = std::max(samplePeak, std::abs(delayed));
+                }
+                double env = 0.0;
+                if (!envelope_.push(frame_.data(), env)) env = 0.0;
+                // env covers [n, n+1); with the previous value, both
+                // neighbours of every interpolated point are keyed.
+                const auto envF = static_cast<float>(env);
+                detector_[static_cast<size_t>(i)] = std::max({samplePeak, envF, previousEnv_});
+                previousEnv_ = envF;
+                alignPos_ = (alignPos_ + 1) % kOversampleHalf;
+            }
+            for (int c = 0; c < numChannels && c < static_cast<int>(ptrs.size()); ++c) ptrs[static_cast<size_t>(c)] = channels[c] + start;
+            limiter_.process(ptrs.data(), std::min(numChannels, static_cast<int>(ptrs.size())), n, ceiling_, true,
+                             detector_.data());
+        }
     }
-    int latencySamples() const noexcept override { return limiter_.latencySamples(); }
+    int latencySamples() const noexcept override { return kOversampleHalf + limiter_.latencySamples(); }
 
   private:
+    static constexpr int kChunk = 256;
+    int numChannels_ = 1;
     LookaheadBrickwallLimiter limiter_;
+    OversampledEnvelope envelope_;
+    std::vector<double> frame_;
+    std::vector<float> align_;
+    std::vector<float> detector_;
+    int alignPos_ = 0;
+    float previousEnv_ = 0.0f;
     float ceiling_ = 1.0f;
 };
 
@@ -95,6 +145,9 @@ class SaturationLive final : public RealtimeChain::LiveStage {
         settings_.warmth = static_cast<float>(at(p, "warmth", 0.5));
         settings_.mix = static_cast<float>(at(p, "mix", 1.0));
         settings_.trimDb = static_cast<float>(at(p, "output_trim_db", 0.0));
+        settings_.curve = saturation::curveIndex(at(p, "curve", 0.0));
+        settings_.softClip = at(p, "soft_clip", 0.0) >= 0.5;
+        settings_.autoGain = at(p, "auto_gain", 1.0) >= 0.5;
     }
     void process(float* const* channels, int numChannels, int numSamples) noexcept override
     {
@@ -114,6 +167,8 @@ class DynamicBandLive final : public RealtimeChain::LiveStage {
                     const RealtimeEqBand::Dynamics& dynamics)
     {
         band_.prepare(sampleRate, numChannels);
+        // MH-1: the matched bell (RealtimeEqBand's default), so the dip keeps
+        // its width near Nyquist like the render's zero-phase band.
         band_.setBand(type, RealtimeEqBand::Channels::Stereo, freqHz, q, 0.0f, true);
         band_.setDynamics(dynamics);
     }
@@ -138,6 +193,8 @@ class ExciterLive final : public RealtimeChain::LiveStage {
         mix_ = at(p, "mix", 0.3);
         drive_ = std::max(0.5, at(p, "drive", 4.0));
         even_ = at(p, "even_harmonics", 0.35);
+        curve_ = saturation::curveIndex(at(p, "curve", 0.0));
+        rmsMatch_ = at(p, "auto_gain", 1.0) >= 0.5;
         const double f = std::min(at(p, "frequency_hz", 3000.0), sampleRate * 0.45);
         auto sos = butterworth(ButterworthType::Highpass, 4, sampleRate, f);
         auto twice = sos;
@@ -163,7 +220,7 @@ class ExciterLive final : public RealtimeChain::LiveStage {
             bandHp_.process(c, band_.data(), n);
             for (int i = 0; i < n; ++i) {
                 const double b = band_[static_cast<size_t>(i)];
-                sat_[static_cast<size_t>(i)] = std::tanh(drive_ * (b + even_ * b * b));
+                sat_[static_cast<size_t>(i)] = saturation::shape(curve_, 0.0, drive_ * (b + even_ * b * b));
             }
             satHp_.process(c, sat_.data(), n);
             double bp = bandPow_[ch], sp = satPow_[ch];
@@ -171,7 +228,8 @@ class ExciterLive final : public RealtimeChain::LiveStage {
                 const double b = band_[static_cast<size_t>(i)], s = sat_[static_cast<size_t>(i)];
                 bp = avg_ * bp + (1.0 - avg_) * b * b;
                 sp = avg_ * sp + (1.0 - avg_) * s * s;
-                const double scale = sp > 1.0e-20 ? std::min(kMaxScale, std::sqrt(bp / sp)) : 1.0;
+                const double scale =
+                    !rmsMatch_ ? 1.0 : sp > 1.0e-20 ? std::min(kMaxScale, std::sqrt(bp / sp)) : 1.0;
                 x[i] = static_cast<float>(static_cast<double>(x[i]) + mix_ * scale * s);
             }
             // A non-finite input (contained by the caller) must not stick.
@@ -185,7 +243,35 @@ class ExciterLive final : public RealtimeChain::LiveStage {
     BiquadCascade bandHp_, satHp_;
     std::vector<double> band_, sat_, bandPow_, satPow_;
     double mix_ = 0.3, drive_ = 4.0, even_ = 0.35, avg_ = 0.0;
-    int numChannels_ = 1;
+    int numChannels_ = 1, curve_ = 0;
+    bool rmsMatch_ = true;
+};
+
+/// T3-A UpwardExpander: the render's own per-sample law (UpwardExpanderCore)
+/// in double, without its whole-track level match - the preview's loudness
+/// match evens the level instead. No allocation in process().
+class UpwardExpanderLive final : public RealtimeChain::LiveStage {
+  public:
+    UpwardExpanderLive(const Params& p, double sampleRate, int numChannels)
+        : numChannels_(std::max(1, numChannels))
+    {
+        core_.prepare(p, sampleRate, numChannels_);
+        frame_.assign(static_cast<size_t>(numChannels_), 0.0);
+    }
+    void process(float* const* channels, int numChannels, int numSamples) noexcept override
+    {
+        const int chs = std::min(numChannels, numChannels_);
+        for (int i = 0; i < numSamples; ++i) {
+            for (int c = 0; c < chs; ++c) frame_[static_cast<size_t>(c)] = static_cast<double>(channels[c][i]);
+            const double g = core_.gainFor(frame_.data(), chs);
+            for (int c = 0; c < chs; ++c) channels[c][i] = static_cast<float>(frame_[static_cast<size_t>(c)] * g);
+        }
+    }
+
+  private:
+    int numChannels_;
+    UpwardExpanderCore core_;
+    std::vector<double> frame_;
 };
 
 /// A stand-in for `spec`, or nullptr (with `note` empty) when the offline
@@ -209,6 +295,8 @@ std::unique_ptr<RealtimeChain::LiveStage> makeLiveStage(const ChainStageSpec& sp
         return std::make_unique<SaturationLive>(p, sampleRate);
     }
     if (e == "DynamicEQ") {
+        // Ratio 1 / no reduction: the render bypasses the stage exactly.
+        if (at(p, "ratio", 4.0) <= 1.0 || at(p, "max_reduction_db", 24.0) <= 0.0) return nullptr;
         const int shape = static_cast<int>(std::lround(at(p, "shape", 0.0)));
         const double f = at(p, "frequency_hz", 3000.0);
         RealtimeEqBand::Dynamics dyn;
@@ -241,7 +329,7 @@ std::unique_ptr<RealtimeChain::LiveStage> makeLiveStage(const ChainStageSpec& sp
         const double f = at(p, "frequency_hz", 6500.0);
         const double lo = std::max(2000.0, f / 1.6);
         const double hi = std::min(nyq * 0.95, f * 1.6);
-        if (lo >= hi) return nullptr; // the render passes the input unchanged
+        if (lo >= hi || at(p, "ratio", 4.0) <= 1.0) return nullptr; // the render passes the input unchanged
         RealtimeEqBand::Dynamics dyn;
         dyn.on = true;
         dyn.thresholdDb = static_cast<float>(at(p, "threshold_db", -30.0));
@@ -260,13 +348,22 @@ std::unique_ptr<RealtimeChain::LiveStage> makeLiveStage(const ChainStageSpec& sp
                "the whole track";
         return std::make_unique<ExciterLive>(p, sampleRate, numChannels, maxBlock);
     }
+    if (e == "UpwardExpander") {
+        // Ratio 1 / no gain range: the render bypasses the stage exactly.
+        if (at(p, "ratio", 1.3) <= 1.0 || at(p, "max_gain_db", 6.0) <= 0.0) return nullptr;
+        note = at(p, "auto_gain", 1.0) >= 0.5
+                   ? "previewed with the same expansion; the render matches the whole track's level, the preview "
+                     "its running loudness"
+                   : "previewed with the same expansion";
+        return std::make_unique<UpwardExpanderLive>(p, sampleRate, numChannels);
+    }
     return nullptr;
 }
 
 bool hasLiveStandIn(const std::string& effect)
 {
     return effect == "Limiter" || effect == "BassMonoMaker" || effect == "TapeSaturation" || effect == "DynamicEQ" ||
-           effect == "DeEsser" || effect == "Exciter";
+           effect == "DeEsser" || effect == "Exciter" || effect == "UpwardExpander";
 }
 
 } // namespace
@@ -285,6 +382,14 @@ bool RealtimeChain::prepare(const std::vector<ChainStageSpec>& chain, double sam
     sampleRate_ = sampleRate;
     numChannels_ = numChannels;
     maxBlock_ = maxBlockSize;
+    {
+        // Sized before any stage is built, so no early return leaves the
+        // loudness match without a filter per channel.
+        analysis::KWeightingFilter kw;
+        kw.setCoefficients(analysis::kWeightingCoefficients(sampleRate));
+        inK_.assign(static_cast<size_t>(numChannels), kw);
+        outK_.assign(static_cast<size_t>(numChannels), kw);
+    }
 
     for (const auto& spec : chain) {
         StagePlan entry;
@@ -356,6 +461,8 @@ void RealtimeChain::resetMatch() noexcept
 {
     inPower_ = outPower_ = 0.0;
     matchPrimed_ = false;
+    for (auto& f : inK_) f.reset();
+    for (auto& f : outK_) f.reset();
     gain_ = match_ ? dbToGain(-predictedGainDb_) : 1.0f;
 }
 
@@ -372,6 +479,11 @@ void RealtimeChain::adoptMatchState(const RealtimeChain& previous) noexcept
         outPower_ = inPower_ / std::max(1.0e-12, static_cast<double>(gain_) * gain_);
         matchPrimed_ = true;
     }
+    // The input is the same signal: keep its K-weighting state too (element
+    // copies, no allocation on the audio thread).
+    if (previous.inK_.size() == inK_.size())
+        for (size_t c = 0; c < inK_.size(); ++c)
+            inK_[c] = previous.inK_[c];
 }
 
 float RealtimeChain::matchGainDb() const noexcept { return 20.0f * std::log10(std::max(gain_, 1.0e-6f)); }
@@ -396,9 +508,14 @@ void RealtimeChain::processChunk(float* const* channels, int numChannels, int of
         for (size_t i = 0; i < un; ++i)
             dst[i] = static_cast<double>(src[i]);
     }
-    for (int c = 0; c < used; ++c)
-        for (double v : scratch_.ch[static_cast<size_t>(c)])
-            inSum += v * v;
+    if (match_)
+        for (int c = 0; c < used; ++c) {
+            auto& k = inK_[static_cast<size_t>(c)];
+            for (double v : scratch_.ch[static_cast<size_t>(c)]) {
+                const double w = k.process(v);
+                inSum += w * w;
+            }
+        }
 
     for (auto& slot : slots_) {
         if (slot.stage) {
@@ -423,9 +540,13 @@ void RealtimeChain::processChunk(float* const* channels, int numChannels, int of
     float target = gain_;
     if (match_) {
         double outSum = 0.0;
-        for (int c = 0; c < used; ++c)
-            for (double v : scratch_.ch[static_cast<size_t>(c)])
-                outSum += v * v;
+        for (int c = 0; c < used; ++c) {
+            auto& k = outK_[static_cast<size_t>(c)];
+            for (double v : scratch_.ch[static_cast<size_t>(c)]) {
+                const double w = k.process(v);
+                outSum += w * w;
+            }
+        }
         const double denom = static_cast<double>(n) * used;
         const double inPow = inSum / denom, outPow = outSum / denom;
         if (inPow > kSilencePower) {

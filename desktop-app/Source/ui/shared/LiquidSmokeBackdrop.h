@@ -13,7 +13,9 @@
 #include "ReducedMotion.h"
 #include <atomic>
 #include <cmath>
+#include <algorithm>
 #include <cstdint>
+#include <vector>
 
 namespace khensu {
 
@@ -39,19 +41,26 @@ class LiquidSmokeBackdrop final {
     /// True when the smoke should animate (motion toggle on + reduced motion off).
     static bool shouldAnimate() noexcept { return isAmbientMotionEnabled() && !ui::motion::reduced(); }
 
-    /// Advances the smoke simulation by `dtSeconds` with optional live audio
-    /// energy in [0, 1] (LG-3). Re-renders the tiny 160x90 smoke buffer and
-    /// increments the frame generation so glass backdrops refresh.
-    void advance(float dtSeconds, float audioEnergy01 = 0.0f)
+    /// Advances the smoke simulation by `dtSeconds` (LG-3). `level01` is the
+    /// programme level in [0, 1] - an RMS-like loudness (the caller maps
+    /// momentary LUFS), 0 when nothing plays. Two followers read it: a fast
+    /// one (~0.35 s) lifts the teal plume on louder passages, a slow one
+    /// (~2 s) deepens and thickens the indigo body and speeds the drift a
+    /// little. Idle, the smoke keeps a calm ambient drift. Re-renders the
+    /// tiny 160x90 buffer and bumps the generation so glass refreshes.
+    void advance(float dtSeconds, float level01 = 0.0f)
     {
+        frozen_ = false;
         dtSeconds = juce::jlimit(0.0f, 0.1f, dtSeconds);
-        const float targetEnergy = juce::jlimit(0.0f, 1.0f, audioEnergy01);
-        // Smooth low-pass filter so audio reactivity feels liquid, never jittery.
-        const float alpha = 1.0f - std::exp(-dtSeconds * 4.5f);
-        smoothedEnergy_ += (targetEnergy - smoothedEnergy_) * alpha;
+        const float target = juce::jlimit(0.0f, 1.0f, level01);
+        // One-pole followers: liquid, never jittery. Faster attack than
+        // release on the fast one so a drop is felt but fades gently.
+        const float fastTau = target > fastEnergy_ ? 0.25f : 0.6f;
+        fastEnergy_ += (target - fastEnergy_) * (1.0f - std::exp(-dtSeconds / fastTau));
+        slowEnergy_ += (target - slowEnergy_) * (1.0f - std::exp(-dtSeconds / 2.0f));
 
-        // Subtle speed boost while audio is playing (1.0x idle -> 1.65x loud).
-        const float speed = 1.0f + 0.65f * smoothedEnergy_;
+        // Calm idle drift (0.85x) rising to 1.4x with the sustained level.
+        const float speed = 0.85f + 0.55f * slowEnergy_;
         phase_ += dtSeconds * speed;
         if (phase_ > 10000.0f) phase_ -= 10000.0f;
 
@@ -90,44 +99,94 @@ class LiquidSmokeBackdrop final {
         return generation_;
     }
 
-    /// Deterministic tileable 128x128 monochrome micro-grain texture (LG-7)
-    /// for frosted crystal surfaces (eliminates dark-mode gradient banding).
-    static const juce::Image& microGrainTexture()
+    /// LG-7: deterministic, tileable 128x128 monochrome micro-grain for the
+    /// frosted surfaces (breaks up dark-mode gradient banding). Blue-ish
+    /// noise, generated once: white noise minus its own (wrapped) blur keeps
+    /// only the high frequencies, so the grain never clumps into blotches;
+    /// rank-normalising then spreads it evenly over the full 0..1 range.
+    /// Drawn at ~2.7% alpha on the dark themes and ~1.6% on Light, where
+    /// grain on a pale surface reads much stronger.
+    static const juce::Image& microGrainTexture(bool lightTheme = false)
     {
-        static juce::Image grain = []() {
-            constexpr int kSize = 128;
-            juce::Image img(juce::Image::ARGB, kSize, kSize, true, juce::SoftwareImageType());
-            juce::Image::BitmapData bd(img, juce::Image::BitmapData::writeOnly);
+        static const juce::Image dark = makeGrain(7);
+        static const juce::Image light = makeGrain(4);
+        return lightTheme ? light : dark;
+    }
 
-            // Fast high-frequency interleaved gradient noise (blue-noise-like
-            // spatial distribution without clumping).
-            for (int y = 0; y < kSize; ++y) {
-                juce::uint8* row = bd.getLinePointer(y);
-                for (int x = 0; x < kSize; ++x) {
-                    const float fx = static_cast<float>(x);
-                    const float fy = static_cast<float>(y);
-                    const float n1 =
-                        std::fmod(52.9829189f * std::fmod(0.06711056f * fx + 0.00583715f * fy, 1.0f), 1.0f);
-                    const float n2 =
-                        std::fmod(43.7585453f * std::fmod(0.03191f * fx + 0.09137f * fy + 0.37f, 1.0f), 1.0f);
-                    const float v = juce::jlimit(0.0f, 1.0f, 0.5f * (n1 + n2));
-                    const auto lum = static_cast<juce::uint8>(v * 255.0f);
-                    // Premultiplied ARGB with subtle alpha (~9 / 255 ≈ 3.5%).
-                    constexpr juce::uint8 a = 9;
-                    const auto p = static_cast<juce::uint8>((static_cast<int>(lum) * a) / 255);
-                    juce::uint8* px = row + x * 4;
-                    px[0] = p;
-                    px[1] = p;
-                    px[2] = p;
-                    px[3] = a;
-                }
-            }
-            return juce::NativeImageType().convert(img);
-        }();
-        return grain;
+    /// Phase of the deliberately chosen "rest" frame (LG-4): plumes spread
+    /// across the window, teal upper-left and indigo lower-right, no plume
+    /// pinched against an edge. Shown whenever the smoke is frozen.
+    static constexpr float kRestPhase = 7.3f;
+
+    /// LG-4: shows the rest frame (fixed phase, no audio energy) instead of
+    /// whatever frame happened to be last. Returns true when the frame
+    /// changed (the caller repaints once).
+    bool freezeToRestFrame()
+    {
+        if (frozen_ && smokeSoft_.isValid() && paletteKey_ == currentPaletteKey()) return false;
+        frozen_ = true;
+        phase_ = kRestPhase;
+        fastEnergy_ = slowEnergy_ = 0.0f;
+        renderFrame();
+        return true;
     }
 
   private:
+    static juce::Image makeGrain(int alpha255)
+    {
+        constexpr int kSize = 128;
+        constexpr int kN = kSize * kSize;
+        std::vector<float> white(static_cast<size_t>(kN));
+        juce::uint32 state = 0x9E3779B9u; // fixed seed: the same grain every run
+        for (auto& v : white) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            v = static_cast<float>(state & 0xFFFFu) / 65535.0f;
+        }
+        // High-pass: subtract a wrapped 5x5 box blur (separable), which keeps
+        // the noise tileable.
+        constexpr int kR = 2;
+        const auto at = [](int x, int y) { return ((y + kSize) % kSize) * kSize + ((x + kSize) % kSize); };
+        std::vector<float> tmp(static_cast<size_t>(kN)), blur(static_cast<size_t>(kN));
+        for (int y = 0; y < kSize; ++y)
+            for (int x = 0; x < kSize; ++x) {
+                float acc = 0.0f;
+                for (int d = -kR; d <= kR; ++d) acc += white[static_cast<size_t>(at(x + d, y))];
+                tmp[static_cast<size_t>(at(x, y))] = acc;
+            }
+        for (int y = 0; y < kSize; ++y)
+            for (int x = 0; x < kSize; ++x) {
+                float acc = 0.0f;
+                for (int d = -kR; d <= kR; ++d) acc += tmp[static_cast<size_t>(at(x, y + d))];
+                blur[static_cast<size_t>(at(x, y))] = acc / static_cast<float>((2 * kR + 1) * (2 * kR + 1));
+            }
+        std::vector<int> order(static_cast<size_t>(kN));
+        for (int i = 0; i < kN; ++i) order[static_cast<size_t>(i)] = i;
+        std::sort(order.begin(), order.end(), [&](int l, int r) {
+            const auto li = static_cast<size_t>(l), ri = static_cast<size_t>(r);
+            return white[li] - blur[li] < white[ri] - blur[ri];
+        });
+
+        juce::Image img(juce::Image::ARGB, kSize, kSize, true, juce::SoftwareImageType());
+        {
+            juce::Image::BitmapData bd(img, juce::Image::BitmapData::writeOnly);
+            const auto a = static_cast<juce::uint8>(juce::jlimit(0, 255, alpha255));
+            for (int rank = 0; rank < kN; ++rank) {
+                const int i = order[static_cast<size_t>(rank)];
+                const int lum = (rank * 255) / (kN - 1);
+                // Premultiplied grey.
+                const auto p = static_cast<juce::uint8>((lum * static_cast<int>(a)) / 255);
+                juce::uint8* px = bd.getPixelPointer(i % kSize, i / kSize);
+                px[0] = p;
+                px[1] = p;
+                px[2] = p;
+                px[3] = a;
+            }
+        }
+        return juce::NativeImageType().convert(img);
+    }
+
     LiquidSmokeBackdrop() = default;
 
     static juce::uint64 currentPaletteKey()
@@ -151,15 +210,18 @@ class LiquidSmokeBackdrop final {
         const auto cVoid = KhensuTheme::bgVoid;
         const auto cBase = KhensuTheme::bgBase;
         const auto cTeal = KhensuTheme::accentTeal;
+        // LG-3: the sustained level sinks the indigo toward the void (depth)
+        // on the dark themes; on Light it only thickens (below).
         const auto cIndigo = isLight ? KhensuTheme::accentBlue.interpolatedWith(cBase, 0.70f)
-                                     : KhensuTheme::accentBlue.interpolatedWith(cVoid, 0.75f);
+                                     : KhensuTheme::accentBlue.interpolatedWith(cVoid, 0.75f + 0.08f * slowEnergy_);
         const auto cMagenta = KhensuTheme::accentMagenta;
 
         // Pro-audio guardrails (LG-4): dark, calm, studio-grade contrast.
-        const float energyLift = 1.0f + 0.25f * smoothedEnergy_;
-        const float tealStrength = (isHC ? 0.045f : isLight ? 0.085f : 0.135f) * energyLift;
-        const float indigoStrength = (isHC ? 0.030f : isLight ? 0.095f : 0.160f) * energyLift;
-        const float magentaStrength = (isHC ? 0.008f : isLight ? 0.025f : 0.042f) * energyLift;
+        // LG-3: teal follows the fast level, indigo the slow one - subtle
+        // (at most +30% / +25%), so the backdrop never competes with meters.
+        const float tealStrength = (isHC ? 0.045f : isLight ? 0.085f : 0.135f) * (1.0f + 0.30f * fastEnergy_);
+        const float indigoStrength = (isHC ? 0.030f : isLight ? 0.095f : 0.160f) * (1.0f + 0.25f * slowEnergy_);
+        const float magentaStrength = isHC ? 0.008f : isLight ? 0.025f : 0.042f;
 
         const float t = phase_;
         const float t1 = t * 0.22f;
@@ -246,8 +308,10 @@ class LiquidSmokeBackdrop final {
     juce::Image smokeNative_;
     juce::uint64 paletteKey_ = 0;
     juce::uint64 generation_ = 0;
-    float phase_ = 1.4f; // non-zero initial phase for a rich static frame on frame 0
-    float smoothedEnergy_ = 0.0f;
+    float phase_ = kRestPhase; // the first frame (and every frozen one) is the rest frame
+    float fastEnergy_ = 0.0f;  ///< LG-3 fast level follower (teal)
+    float slowEnergy_ = 0.0f;  ///< LG-3 slow level follower (indigo depth, drift speed)
+    bool frozen_ = false;
     static inline std::atomic<bool> ambientEnabled_{true};
 };
 

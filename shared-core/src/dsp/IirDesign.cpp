@@ -212,4 +212,114 @@ BiquadCoefficients highShelf(double sampleRate, double frequencyHz, double q, do
                       2.0 * (aminus1 - aplus1 * coso), aplus1 - aminus1TimesCoso - beta);
 }
 
+namespace {
+
+/// |H(j x)|^2 of the cookbook's analogue prototype, x = f / f0, A = 10^(dB/40).
+double analogMag2(EqShape shape, double A, double q, double x) noexcept
+{
+    const Complex s(0.0, x);
+    Complex n, d;
+    const double sa = std::sqrt(A);
+    switch (shape) {
+    case EqShape::Peak:
+        n = s * s + s * (A / q) + 1.0;
+        d = s * s + s / (A * q) + 1.0;
+        break;
+    case EqShape::LowShelf:
+        n = A * (s * s + (sa / q) * s + A);
+        d = A * s * s + (sa / q) * s + 1.0;
+        break;
+    case EqShape::HighShelf:
+        n = A * (A * s * s + (sa / q) * s + 1.0);
+        d = s * s + (sa / q) * s + A;
+        break;
+    }
+    return std::norm(n / d);
+}
+
+} // namespace
+
+BiquadCoefficients matchedEq(EqShape shape, double sampleRate, double frequencyHz, double q, double gainDb) noexcept
+{
+    if (gainDb == 0.0 || !(sampleRate > 0.0)) return {};
+    const double f0 = std::clamp(frequencyHz, 2.0, sampleRate * 0.45);
+    q = std::max(q, 1.0e-3);
+    double A = std::pow(10.0, gainDb / 40.0);
+    // Design the variant whose poles sit at or below the corner, then invert.
+    bool invert = false;
+    if ((shape == EqShape::HighShelf && A > 1.0) || (shape != EqShape::HighShelf && A < 1.0)) {
+        A = 1.0 / A;
+        invert = true;
+    }
+    // Monic analogue denominator s^2 + c1 s + c0, s in units of w0.
+    double c1 = 0.0, c0 = 1.0;
+    switch (shape) {
+    case EqShape::Peak:
+        c1 = 1.0 / (A * q);
+        c0 = 1.0;
+        break;
+    case EqShape::LowShelf:
+        c1 = std::sqrt(A) / q / A;
+        c0 = 1.0 / A;
+        break;
+    case EqShape::HighShelf:
+        c1 = std::sqrt(A) / q;
+        c0 = A;
+        break;
+    }
+    // Poles by impulse invariance.
+    const double w0T = 2.0 * kPi * f0 / sampleRate;
+    const double wn = std::sqrt(c0) * w0T;
+    const double zeta = c1 / (2.0 * std::sqrt(c0));
+    double a1 = 0.0, a2 = 0.0;
+    if (zeta < 1.0) {
+        const double r = std::exp(-zeta * wn);
+        a1 = -2.0 * r * std::cos(std::min(wn * std::sqrt(1.0 - zeta * zeta), kPi));
+        a2 = r * r;
+    } else {
+        const double sq = std::sqrt(zeta * zeta - 1.0);
+        const double p1 = std::exp(-wn * (zeta - sq)), p2 = std::exp(-wn * (zeta + sq));
+        a1 = -(p1 + p2);
+        a2 = p1 * p2;
+    }
+    // |B|^2 = B0 phi0 + B1 phi1 + B2 phi2, phi1 = sin^2(w/2), phi0 = 1 - phi1,
+    // phi2 = 4 phi0 phi1; the same basis for |A|^2. Match at DC, f0, Nyquist.
+    const double A0 = (1.0 + a1 + a2) * (1.0 + a1 + a2);
+    const double A1 = (1.0 - a1 + a2) * (1.0 - a1 + a2);
+    const double A2 = -4.0 * a2;
+    const double ph1 = std::pow(std::sin(kPi * f0 / sampleRate), 2.0);
+    const double ph0 = 1.0 - ph1, ph2 = 4.0 * ph0 * ph1;
+    const double B0 = analogMag2(shape, A, q, 0.0) * A0;
+    const double B1 = analogMag2(shape, A, q, sampleRate * 0.5 / f0) * A1;
+    const double Bm = analogMag2(shape, A, q, 1.0) * (A0 * ph0 + A1 * ph1 + A2 * ph2);
+    const double B2 = (Bm - B0 * ph0 - B1 * ph1) / ph2;
+    const double sB0 = std::sqrt(B0), sB1 = std::sqrt(B1);
+    const double W = 0.5 * (sB0 + sB1);
+    const double b0 = 0.5 * (W + std::sqrt(std::max(W * W + B2, 0.0)));
+    const double b1 = 0.5 * (sB0 - sB1);
+    const double b2 = -B2 / (4.0 * b0);
+    if (!invert) return {b0, b1, b2, a1, a2};
+    return {1.0 / b0, a1 / b0, a2 / b0, b1 / b0, b2 / b0};
+}
+
+BiquadCoefficients eqBand(EqShape shape, EqDesign design, double sampleRate, double frequencyHz, double q,
+                          double gainDb) noexcept
+{
+    if (gainDb == 0.0) return {};
+    if (design == EqDesign::Matched) return matchedEq(shape, sampleRate, frequencyHz, q, gainDb);
+    switch (shape) {
+    case EqShape::LowShelf: return lowShelf(sampleRate, frequencyHz, q, gainDb);
+    case EqShape::HighShelf: return highShelf(sampleRate, frequencyHz, q, gainDb);
+    case EqShape::Peak: break;
+    }
+    return peakFilter(sampleRate, frequencyHz, q, gainDb);
+}
+
+double magnitudeAt(const BiquadCoefficients& c, double frequencyHz, double sampleRate) noexcept
+{
+    const double w = 2.0 * kPi * frequencyHz / sampleRate;
+    const Complex z1 = std::polar(1.0, -w), z2 = std::polar(1.0, -2.0 * w);
+    return std::abs((c.b0 + c.b1 * z1 + c.b2 * z2) / (1.0 + c.a1 * z1 + c.a2 * z2));
+}
+
 } // namespace khensu::dsp

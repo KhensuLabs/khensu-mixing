@@ -233,8 +233,12 @@ double rbjMagnitude(const char* type, double f0, double q, double gainDb, double
 
 TEST_CASE("OVH-9: native chain renders match the service's chain runner", "[dsp][render][parity]")
 {
-    const auto file = juce::File(KHENSU_REPO_ROOT_DIR)
-                          .getChildFile("tests/shared-core/fixtures/render_parity.json");
+    // KHENSU_RENDER_PARITY_FIXTURE: check against a scratch regeneration
+    // without touching the committed fixture.
+    const auto overridePath = juce::SystemStats::getEnvironmentVariable("KHENSU_RENDER_PARITY_FIXTURE", {});
+    const auto file = overridePath.isNotEmpty()
+                          ? juce::File(overridePath)
+                          : juce::File(KHENSU_REPO_ROOT_DIR).getChildFile("tests/shared-core/fixtures/render_parity.json");
     REQUIRE(file.existsAsFile());
     const auto fixtures = juce::JSON::parse(file);
     const double lufsTol = fixtures["loudness_tolerance"];
@@ -308,7 +312,7 @@ TEST_CASE("OVH-9: native chain renders match the service's chain runner", "[dsp]
               << " dB true peak, " << worstBand << " dB octave band\n";
 }
 
-TEST_CASE("OVH-9: shelf, peak and notch biquads have the RBJ magnitude", "[dsp][render]")
+TEST_CASE("OVH-9 / MH-1: vintage shelf, peak and notch biquads have the RBJ magnitude", "[dsp][render]")
 {
     const double sr = 44100.0;
     struct Case {
@@ -320,7 +324,8 @@ TEST_CASE("OVH-9: shelf, peak and notch biquads have the RBJ magnitude", "[dsp][
                           Case{"HighShelfFilter", "high", 4000.0f, -4.0f, 0.707f},
                           Case{"PeakFilter", "peak", 1000.0f, 6.0f, 1.0f},
                           Case{"PeakFilter", "peak", 3150.0f, -9.0f, 6.0f}}) {
-        const auto h = impulseResponse(stage(c.effect, {{"cutoff_frequency_hz", c.f}, {"gain_db", c.gain}, {"q", c.q}}), sr);
+        const auto h = impulseResponse(
+            stage(c.effect, {{"cutoff_frequency_hz", c.f}, {"gain_db", c.gain}, {"q", c.q}, {"vintage", 1.0f}}), sr);
         for (const double f : {30.0, 100.0, 120.0, 500.0, 1000.0, 3150.0, 4000.0, 10000.0}) {
             INFO(c.effect << " at " << f << " Hz");
             CHECK_THAT(dB(measuredMagnitude(h, f, sr)), WithinAbs(dB(rbjMagnitude(c.rbj, c.f, c.q, c.gain, f, sr)), 1e-3));

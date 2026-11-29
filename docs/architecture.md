@@ -49,7 +49,7 @@ graph TD
 | **Shared Core** | `shared-core/` | C++17 (JUCE) | Static lib: fast in-process DSP analyzers + rule-based recommendation engine. Shared by the app and the plugin. Zero ML dependencies by design. |
 | **Desktop App** | `desktop-app/` | C++17 (JUCE GUI) | The main product — 11 screens, 90+ analysis panels. Owns sessions, playback, render orchestration, and the Python service lifecycle. |
 | **VST3 Copilot Plugin** | `plugin-copilot/` | C++17 (JUCE plugin) | Runs inside a DAW; surfaces live meters + current recommendations, a level-matched A/B, its own correction chain (six EQ bands with mid/side and dynamic modes, dynamics, transient, saturation, bass mono, width; state v5) and a hosted third-party VST3 chain. Links `KhensuSharedCore`. |
-| **Python Analysis Service** | `local-services/` | Python 3.11+ (FastAPI) | Heavy feature extraction + audio rendering. ~80 analyzer modules, 39 routers. |
+| **Python Analysis Service** | `local-services/` | Python 3.11+ (FastAPI) | Heavy feature extraction + audio rendering. ~82 analyzer modules, 39 routers. |
 
 ## Why a split C++/Python architecture
 

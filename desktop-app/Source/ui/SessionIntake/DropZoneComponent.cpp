@@ -125,14 +125,14 @@ void DropZoneComponent::paint(juce::Graphics& g)
     g.setColour(dragOver ? KhensuTheme::accentTeal : KhensuTheme::borderSubtle);
     float dashes[] = {6.0f, 4.0f};
     juce::Path borderShape;
-    borderShape.addRoundedRectangle(bounds, 6.0f);
+    borderShape.addRoundedRectangle(bounds, KhensuTheme::radiusInset);
     juce::Path dashedBorder;
     juce::PathStrokeType(1.0f).createDashedStroke(dashedBorder, borderShape, dashes, 2);
     g.fillPath(dashedBorder); // createDashedStroke() yields a filled outline
 
     if (dragOver) {
         g.setColour(KhensuTheme::accentTeal.withAlpha(0.10f));
-        g.fillRoundedRectangle(bounds.reduced(1.0f), 6.0f);
+        g.fillRoundedRectangle(bounds.reduced(1.0f), KhensuTheme::radiusInset);
     }
 
     // Centre labels

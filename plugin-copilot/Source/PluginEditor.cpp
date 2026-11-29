@@ -190,6 +190,19 @@ KhensuCopilotEditor::KhensuCopilotEditor(KhensuCopilotProcessor& p)
     addAndMakeVisible(soloButton_);
     updateMonitorButtons();
 
+    // Continuous A/B blend: what the B position plays, A .. B, level matched.
+    abBlendSlider_.setComponentID("abBlendSlider");
+    abBlendSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
+    abBlendSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    abBlendSlider_.setTitle(TRANS("A/B blend"));
+    abBlendSlider_.setTooltip(TRANS("Blend what B plays from A (the original, loudness matched) at the left to B "
+                                    "(processed) at the right. Automatable; for monitoring only - offline bounces "
+                                    "always render B. Double-click returns to B."));
+    if (auto* parameter = processor_.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::abBlend))
+        abBlendAttachment_ = std::make_unique<juce::SliderParameterAttachment>(*parameter, abBlendSlider_);
+    abBlendSlider_.setDoubleClickReturnValue(true, 1.0);
+    addAndMakeVisible(abBlendSlider_);
+
     // A finding's state lives in the desktop's issue queue (CON-1): the same
     // feedback row, written with the same notes, so Done here reads done on
     // the Issues screen and reopening here reopens it there. Dismissing stays
@@ -441,6 +454,7 @@ void KhensuCopilotEditor::configureKeyboardAccess()
     comparisonStrip_.setExplicitFocusOrder(8);
     refButton_.setExplicitFocusOrder(9);
     soloButton_.setExplicitFocusOrder(10);
+    abBlendSlider_.setExplicitFocusOrder(11);
 
     // Read-only status text stays in the accessibility tree (screen readers
     // announce it) but out of the Tab order.
@@ -845,6 +859,8 @@ void KhensuCopilotEditor::layoutFooter(juce::Rectangle<int> footer)
     footer.removeFromLeft(4);
     soloButton_.setBounds(footer.removeFromLeft(compact_ ? 104 : 136).reduced(1, 1));
     footer.removeFromLeft(6);
+    abBlendSlider_.setBounds(footer.removeFromLeft(compact_ ? 72 : 110).reduced(1, 4));
+    footer.removeFromLeft(4);
     comparisonStrip_.setBounds(footer);
 }
 

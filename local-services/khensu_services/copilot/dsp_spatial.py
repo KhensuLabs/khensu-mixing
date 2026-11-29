@@ -28,13 +28,83 @@ def _apply_phase_rotator(audio: np.ndarray, sr: int, intensity: float = 1.0) -> 
     return out[0] if was_1d else out
 
 
+# ---------------------------------------------------------------------------
+# PhaseRotation (T3-B) - a CONSTANT phase rotation by angle_deg at every
+# frequency (not the PhaseRotator above, an all-pass waveform symmetriser):
+#   y = x cos(theta) - H{x} sin(theta)
+# so cos(w t) becomes cos(w t + theta). H is a linear-phase FIR Hilbert
+# transformer, h[k] = 2 / (pi k) for odd k (0 for even), k = -M..M with
+# M = floor(sr / 10 + 0.5), Blackman-windowed (0.42 + 0.5 cos(pi k / M) +
+# 0.08 cos(2 pi k / M)): accurate from ~20 Hz up, which a kick/bass rotation
+# (40-150 Hz) needs. The signal is odd-extended by M samples at either end
+# (2 x[edge] - x[mirror], 0 beyond the mirror) - the native StreamWindow's
+# edges - and the FIR runs as a "valid" convolution, so no delay is left.
+# band_frequency_hz > 20 rotates only the band under it (a zero-phase
+# 4th-order Butterworth low-pass, sosfiltfilt; the rest passes unchanged).
+# Angle 0 is an exact bypass. The native PhaseRotationStage
+# (shared-core ExtendedChainStages.cpp) is the same filter, FFT-convolved.
+# ---------------------------------------------------------------------------
+def hilbert_fir_taps(sr: int) -> np.ndarray:
+    """The PhaseRotation stage's Hilbert FIR, 2M + 1 taps (index i = k + M)."""
+    m = int(np.floor(sr / 10.0 + 0.5))
+    k = np.arange(-m, m + 1, dtype=np.float64)
+    h = np.zeros_like(k)
+    odd = (np.arange(-m, m + 1) % 2) != 0
+    h[odd] = 2.0 / (np.pi * k[odd])
+    window = 0.42 + 0.5 * np.cos(np.pi * k / m) + 0.08 * np.cos(2.0 * np.pi * k / m)
+    return h * window
+
+
+def _odd_extend(x: np.ndarray, pad: int) -> np.ndarray:
+    """x with `pad` samples either side: 2 x[0] - x[j] before (0 once j runs
+    past the end), 2 x[-1] - x[mirror] after (0 once the mirror runs past the
+    start) - ExtendedChainStages.cpp's StreamWindow::at."""
+    n = x.shape[0]
+    j = np.arange(pad, 0, -1)
+    head = np.where(j < n, 2.0 * x[0] - x[np.minimum(j, n - 1)], 0.0)
+    mirror = 2 * (n - 1) - (n + np.arange(pad))
+    tail = np.where(mirror >= 0, 2.0 * x[-1] - x[np.maximum(mirror, 0)], 0.0)
+    return np.concatenate([head, x, tail])
+
+
+def _apply_phase_rotation(audio: np.ndarray, sr: int, angle_deg: float = 0.0,
+                          band_frequency_hz: float = 0.0) -> np.ndarray:
+    if angle_deg == 0.0:
+        return audio
+    from scipy.signal import fftconvolve
+    was_1d = audio.ndim == 1
+    x = np.asarray(audio[np.newaxis, :] if was_1d else audio, dtype=np.float64)
+    if x.shape[-1] == 0:
+        return audio
+    theta = np.radians(angle_deg)
+    c, s = float(np.cos(theta)), float(np.sin(theta))
+    limited = band_frequency_hz > 20.0
+    if limited:
+        from scipy.signal import butter, sosfiltfilt
+        cutoff = min(float(band_frequency_hz), sr * 0.45)
+        sos = butter(4, cutoff / (sr * 0.5), btype="low", output="sos")
+        band = sosfiltfilt(sos, x, axis=-1)
+    else:
+        band = x
+    h = hilbert_fir_taps(sr)
+    m = (h.shape[0] - 1) // 2
+    out = np.empty_like(x)
+    for ch in range(x.shape[0]):
+        hb = fftconvolve(_odd_extend(band[ch], m), h, mode="valid")
+        if limited:
+            out[ch] = (x[ch] - band[ch]) + band[ch] * c - hb * s
+        else:
+            out[ch] = x[ch] * c - hb * s
+    return out[0] if was_1d else out
+
+
 def _apply_stereo_widener(audio: np.ndarray, sr: int, width: float = 1.0) -> np.ndarray:
     """Scales the side (L-R) signal by `width` in mid/side space.
 
     width=0 collapses to mono, width=1 is unity (no change), width>1 widens.
     """
-    if audio.ndim < 2 or audio.shape[0] < 2:
-        return audio
+    if audio.ndim < 2 or audio.shape[0] < 2 or width == 1.0:
+        return audio  # width 1: an exact bypass (mid + side does not round back to left)
     left, right = audio[0], audio[1]
     mid = (left + right) * 0.5
     side = (left - right) * 0.5 * width
@@ -124,6 +194,8 @@ def _apply_mid_side_processor(audio: np.ndarray, sr: int,
                               side_gain_db: float = 0.0) -> np.ndarray:
     if audio.ndim < 2 or audio.shape[0] < 2:
         return audio   # mono source has no side channel to act on
+    if mid_gain_db == 0.0 and side_gain_db == 0.0:
+        return audio   # unity: an exact bypass (mid + side does not round back to left)
     left, right = audio[0], audio[1]
     mid = (left + right) * 0.5
     side = (left - right) * 0.5

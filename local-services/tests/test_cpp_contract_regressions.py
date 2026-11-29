@@ -90,7 +90,7 @@ def test_every_feedback_decoder_parameter_is_rendered_by_the_desktop():
     if not src.is_file():
         pytest.skip("C++ sources not present next to the service")
     text = src.read_text(encoding="utf-8")
-    start = text.index("buildRecommendationChain(const Recommendation& rec)")
+    start = text.index("buildRecommendationChain(const Recommendation& rec")  # (rec, FixTarget) since EQ-FIT
     body = text[start:text.index("\n}\n", start)]
     handled = set(re.findall(r'\bhas\("([a-z_0-9]+)"\)', body))
     assert {"eq_freq_hz", "comp_ratio", "highpass_hz"} <= handled  # guards the scan

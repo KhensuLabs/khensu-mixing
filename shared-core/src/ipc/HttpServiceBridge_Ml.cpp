@@ -40,6 +40,22 @@ khensu::Result<juce::var, BridgeError> MlApi::stemRebalanceSuggest(
                     objectResponse(heavyTimeoutMs(heavy_timeout::kRenderMs, timeout_ms_)));
 }
 
+khensu::Result<juce::var, BridgeError> MlApi::stemRebalanceSuggestStart(
+    const std::map<std::string, std::string>& stems, const juce::String& genreId, const juce::String& referencePath)
+{
+    juce::DynamicObject::Ptr o = new juce::DynamicObject();
+    o->setProperty(apif::StemRebalanceSuggestRequest::stems, stemObject(stems));
+    o->setProperty(apif::StemRebalanceSuggestRequest::genre_id, genreId);
+    if (referencePath.isNotEmpty()) o->setProperty(apif::StemRebalanceSuggestRequest::reference_path, referencePath);
+    return postJson("/copilot/stem_rebalance/suggest/start", juce::var(o.get()), objectResponse());
+}
+
+khensu::Result<juce::var, BridgeError> MlApi::stemRebalanceSuggestStatus(const juce::String& jobId)
+{
+    return getJson("/copilot/stem_rebalance/suggest/status/" + juce::URL::addEscapeChars(jobId, false),
+                   objectResponse());
+}
+
 khensu::Result<juce::var, BridgeError> MlApi::stemRebalance(const std::map<std::string, std::string>& stems,
                                                                         const std::map<std::string, double>& gainsDb,
                                                                         const juce::String& outputPath,

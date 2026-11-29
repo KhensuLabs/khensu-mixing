@@ -257,13 +257,15 @@ TEMPLATES: dict[str, dict[str, Callable[[dict], str | list[str]]]] = {
             "drawing unwanted attention and fatiguing the ear over extended listening."
         ),
         "suggested_action": lambda f: (
-            "Use a narrow bell EQ cut (Q 4–8) at the flagged frequency. "
-            "Start with a 2–3 dB cut and confirm improvement with a spectrum analyser. "
+            "Use a dynamic EQ cut at the flagged frequency, as narrow as the peak (its measured Q), "
+            "that only works while the band rises above its usual level. "
+            "Confirm the improvement at matched loudness. "
             "Trace the resonance back to its source element if possible and address it there."
         ),
         "engineer_note": lambda f: (
-            "Resonance prominence is measured above the surrounding spectral floor using "
-            "peak detection with an 8 dB minimum prominence threshold. Verify by listening — "
+            "Resonance prominence is measured above the surrounding spectrum; a peak counts when "
+            "it also stands out of the prominence of the bands around it (z-score of 2 or more). "
+            "Its Q comes from its width at half its height. Verify by listening — "
             "some prominences are intentional (kick fundamental, bass note body). "
             "Solo a narrow EQ boost at the reported frequency and listen before cutting."
         ),

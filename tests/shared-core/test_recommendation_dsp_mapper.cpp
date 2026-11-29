@@ -163,7 +163,8 @@ TEST_CASE("Keys the built-in chain cannot do are reported", "[ovh8][mapper]")
     CHECK(dspParamRange("eq5_dyn_release_ms", lo, hi));
     CHECK(hi == Approx(2000.0f));
     CHECK(dspParamRange("width_amount", lo, hi));
-    CHECK(hi == Approx(2.0f));
+    CHECK(hi == Approx(kMaxStereoWidth)); // STU-16: x5 undoes a side cut to a fifth
+    CHECK(kMaxStereoWidth == Approx(5.0f));
     CHECK_FALSE(dspParamRange("not_a_param", lo, hi));
 }
 
@@ -211,6 +212,12 @@ TEST_CASE("A stereo-width finding without parameters is solved from its evidence
     narrow.evidence[0].value = 0.20f;
     narrow.evidence[0].threshold = 0.35f;
     CHECK(mapRecommendationToDsp(narrow, 1.0f, baseFrom({})).values.at("width_amount") > 1.0f);
+    // STU-16: a side cut to about a fifth needs more than the old x2 limit;
+    // the solve is kept (clamped only at kMaxStereoWidth).
+    narrow.evidence[0].value = 0.03f;
+    const float deep = mapRecommendationToDsp(narrow, 1.0f, baseFrom({})).values.at("width_amount");
+    CHECK(deep > 2.0f);
+    CHECK(deep <= kMaxStereoWidth);
 
     // Without the evidence there is nothing to solve from.
     Recommendation bare = recWith({});

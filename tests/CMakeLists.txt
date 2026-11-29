@@ -17,6 +17,8 @@ add_executable(KhensuCoreTests
     shared-core/test_dynamics_analyzer.cpp
     shared-core/test_artifact_detector.cpp
     shared-core/test_tonal_fix_model.cpp  # MEAS-4
+    shared-core/test_eq_loudness.cpp  # EQ-FIT loudness prediction, make-up, master guard rails
+    shared-core/test_matched_eq.cpp  # MH-1
     shared-core/test_analysis_result_json.cpp  # WF-8
     shared-core/test_channel_layout.cpp
     shared-core/test_audio_analyzer_layout.cpp
@@ -36,6 +38,7 @@ add_executable(KhensuCoreTests
     shared-core/test_viz_foundation.cpp  # VIZ-F1 / VIZ-1 / VIZ-P3
     shared-core/test_analysis_result.cpp
     shared-core/test_extended_recommenders.cpp
+    shared-core/test_resonance_recommender.cpp  # RES-1 measured Q, dynamic notch fix
     shared-core/test_feedback_manager.cpp
     shared-core/test_user_preference_model.cpp
     shared-core/test_learned_preferences.cpp
@@ -56,6 +59,8 @@ add_executable(KhensuCoreTests
     shared-core/test_lookahead_limiter.cpp
     shared-core/test_offline_chain_renderer.cpp  # OVH-9 native chain renderer + parity
     shared-core/test_extended_chain_stages.cpp  # ENH-6 DynamicEQ / multiband / M/S / exciter / bass mono / gate
+    shared-core/test_chain_neutral_bypass.cpp  # neutral settings leave audio bit-exact (offline, live, output stage)
+    shared-core/test_restoration_stages.cpp  # T3-A upward expander / T3-B phase rotation + service parity
     shared-core/test_batch_result_aggregator.cpp
     shared-core/test_music_theory.cpp
     shared-core/test_music_theory_degree.cpp
@@ -68,6 +73,8 @@ add_executable(KhensuCoreTests
     shared-core/test_recommendation_dsp_mapper.cpp  # OVH-8 findings -> plugin DSP
     shared-core/test_chain_preset.cpp  # FN2-5 shared chain preset format
     shared-core/test_realtime_preview.cpp  # STU-5 monitoring DSP, STU-9 realtime chain
+    shared-core/test_delivery_targets_table.cpp  # DT-1 generated delivery/platform table
+    shared-core/test_saturation_curves.cpp  # saturation curve library, auto gain, live ADAA
     shared-core/test_peak_to_loudness.cpp  # STU-3 PSR
     shared-core/test_daw_markers.cpp  # STU-4 DAW markers
     shared-core/test_ump_sysex.cpp  # STU-13 MIDI-CI transport
@@ -149,6 +156,7 @@ add_executable(KhensuTests
     ui/RenderHistoryTest.cpp
     ui/PaletteSearchTest.cpp  # STU-7
     ui/AbPinsTest.cpp  # STU-8
+    ui/RenderTreeAccessibilityTest.cpp  # STU-14
     ui/PushToTalkTest.cpp  # CE-AG-4
     ui/AppControllerSplitTest.cpp
     ui/BackgroundRunnerTest.cpp
@@ -176,6 +184,8 @@ add_executable(KhensuTests
     ui/WorkflowEnhancementsTest.cpp  # ENH-1/ENH-2/AUTO-3/UXR-9/UXR-10
     ui/HeroSpectrumModelTest.cpp  # UI-1 / OVH-6
     ui/FixRefineTest.cpp  # NEW-4
+    ui/MixDescriptorsTest.cpp
+    ui/ReferenceBandsTest.cpp
     ui/IntakeGenreConfirmationTest.cpp
     ui/ServiceErrorHintTest.cpp
     ui/ModelDownloadsDisabledTest.cpp
@@ -193,6 +203,7 @@ add_executable(KhensuTests
     ui/ServiceReadyWaitTest.cpp
     ui/AnalysisPendingOverlayTest.cpp
     ui/AbPreferenceNudgeTest.cpp
+    ui/AbAlignmentTest.cpp  # ALIGN-1
     ui/SettingsIntakeAutoTest.cpp  # AUTO-1 / AUTO-4 / AUTO-5 / BUG-6
     ui/GuardrailTextTest.cpp
     ui/AiVerdictTextTest.cpp
@@ -284,6 +295,8 @@ add_executable(KhensuTests
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/SongTimelineView.cpp  # VIZ-2
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/HiResSpectrogramView.cpp  # VIZ-S1
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/FixDifferenceView.cpp  # VIZ-3a
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/MixMasterEngine/RenderTreePanel.cpp  # STU-14
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/RevisionReportView.cpp  # STU-14 (the render tree's compare)
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/LiveSpectrogramView.cpp  # VIZ-4a
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/StemViz.cpp  # VIZ-5
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Dashboard/SongTimelineCard.cpp  # VIZ-2
@@ -351,6 +364,7 @@ add_executable(KhensuTests
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Settings/CalibrationPanel.cpp  # CUT-10
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Settings/ComponentsPanel.cpp  # FEAT-10
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Dashboard/GenreFitPanel.cpp  # NEW-3
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Dashboard/ReferenceBandsPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Dashboard/MixCraftPanel.cpp  # UX2-1
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Settings/MacroMappingPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/ModelDetailsDialog.cpp
@@ -429,6 +443,7 @@ add_executable(KhensuPluginTests
     plugin/SuggestionIssueStateTest.cpp
     # UI-5 / UI-8 / UI-9 / OVH-8
     plugin/PluginDeEsserShelfTest.cpp
+    plugin/PluginNeutralBypassTest.cpp  # neutral settings leave the corrective path bit-exact
     plugin/PluginPresetStateTest.cpp
     plugin/PluginLiveFixEditorTest.cpp
     # UX2-6a / UX2-6b: knob readout + typed values, undo history
@@ -442,6 +457,14 @@ add_executable(KhensuPluginTests
     plugin/PluginRecipeMapTest.cpp
     # STU-5 / STU-9: the desktop transport's real-time DSP, allocation-free
     plugin/RealtimePreviewAllocationTest.cpp
+    # Continuous A/B blend (ab_blend) at the B position
+    plugin/CopilotAbBlendTest.cpp
+    # Output limiter: stereo link (lim_link) and auto release
+    plugin/CopilotLimiterLinkTest.cpp
+    # Hidden [.measure]: native limiter margins for scripts/measure_limiter_margin.py
+    plugin/LimiterMarginMeasureTest.cpp
+    # STU-15: a stuck test case fails fast with its name and a minidump
+    plugin/TestCaseWatchdog.cpp
 )
 
 target_include_directories(KhensuPluginTests PRIVATE

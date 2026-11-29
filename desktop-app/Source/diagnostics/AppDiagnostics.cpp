@@ -432,6 +432,10 @@ bool writePng(juce::Component& c, const juce::File& file)
     {
         juce::Graphics g(img);
         g.addTransform(juce::AffineTransform::scale(s));
+        // A card captured on its own (21b / 31): its glass is translucent over
+        // the backdrop the window paints, so alone it came out nearly clear
+        // (alpha 7-17, white in a viewer). Lay it on the window's base colour.
+        if (!c.isOnDesktop()) g.fillAll(KhensuTheme::bgBase);
         c.paintEntireComponent(g, true);
     }
     file.deleteFile();

@@ -84,21 +84,11 @@ def _pumping(dyn_gain: npt.NDArray) -> tuple[float, float]:
 
 
 def _latency_samples(y_o: npt.NDArray, y_p: npt.NDArray, sr: int) -> int:
-    """Samples by which ``y_p`` lags ``y_o`` (cross-correlation peak within
-    +/- 250 ms over the first 30 s); 0 when the correlation is weak."""
-    n = min(len(y_o), len(y_p), int(_ALIGN_SEC * sr))
-    max_lag = int(_MAX_LATENCY_SEC * sr)
-    if n < 4 * max_lag:
-        return 0
-    a = np.asarray(y_o[:n], dtype=np.float64)
-    b = np.asarray(y_p[:n], dtype=np.float64)
-    nfft = 1 << int(np.ceil(np.log2(2 * n)))
-    xc = np.fft.irfft(np.fft.rfft(b, nfft) * np.conj(np.fft.rfft(a, nfft)), nfft)
-    lags = np.concatenate([np.arange(0, max_lag + 1), np.arange(-max_lag, 0)])
-    vals = np.concatenate([xc[: max_lag + 1], xc[nfft - max_lag:]])
-    i = int(np.argmax(np.abs(vals)))
-    norm = float(np.sqrt(np.dot(a, a) * np.dot(b, b))) + 1e-20
-    return int(lags[i]) if abs(vals[i]) / norm > 0.3 else 0
+    """Samples by which ``y_p`` lags ``y_o`` (GCC-PHAT, ``analysis/align``,
+    within +/- 250 ms over the first 30 s); 0 when they are not the same
+    material."""
+    from khensu_services.analysis.align import gcc_phat
+    return gcc_phat(y_o, y_p, sr, max_lag_sec=_MAX_LATENCY_SEC, region_sec=_ALIGN_SEC).lag_int
 
 
 def _window_rms_db(mono: npt.NDArray, sr: int) -> npt.NDArray:

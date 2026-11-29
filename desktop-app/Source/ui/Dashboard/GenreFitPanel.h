@@ -4,17 +4,20 @@
 // each graded metric the middle 80% of the genre's tracks (10th-90th
 // percentile) as a band, the median as a tick, the mix as a marker, and how
 // many tracks the distribution rests on. A genre with no measured tracks says
-// so instead of drawing a typed target as if it were measured.
+// so instead of drawing a typed target as if it were measured. Above the rows,
+// four words say how the mix sounds against ALL measured tracks (Bright, Wide,
+// Dense, Loud ...; shared/MixDescriptors.h), with the reasons in the tooltip.
 // THREAD_CONTEXT(UIThread)
 #pragma once
 #include <JuceHeader.h>
 #include "../shared/PanelCard.h"
+#include "../shared/MixDescriptors.h"
 #include <optional>
 #include <vector>
 
 namespace khensu {
 
-class GenreFitPanel final : public PanelCard {
+class GenreFitPanel final : public PanelCard, public juce::SettableTooltipClient {
   public:
     explicit GenreFitPanel(IAppController& c);
     void setData(const AnalysisResult& r);
@@ -35,6 +38,9 @@ class GenreFitPanel final : public PanelCard {
   private:
     juce::var stats_;
     juce::String genreId_;
+    /// How the mix sounds against all released tracks the corpus measured
+    /// (shared/MixDescriptors.h); shown above the genre rows.
+    std::vector<mix_descriptors::Descriptor> descriptors_;
     std::vector<Row> rows_;
     int tracks_ = 0;
 

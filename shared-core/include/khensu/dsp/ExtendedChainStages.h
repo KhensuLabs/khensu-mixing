@@ -31,15 +31,29 @@
 //                        gain_db, q) and a 12 dB/oct side high-pass
 //                        (side_highpass_frequency_hz; 0 = off).
 //   Exciter              dsp_color._apply_exciter: zero-phase high-pass band,
-//                        tanh(drive (b + even b^2)), high-passed again, scaled
-//                        to the band's whole-signal RMS (a profile pass) and
-//                        mixed in.
+//                        curve(drive (b + even b^2)) (SaturationCurves.h;
+//                        classic = tanh), high-passed again, scaled to the
+//                        band's whole-signal RMS (a profile pass; not with
+//                        auto_gain 0) and mixed in.
 //   BassMonoMaker        dsp_spatial._apply_bass_mono_maker: zero-phase
 //                        low band of the mid, plus each side's zero-phase
 //                        high band.
 //   NoiseGate            pedalboard.NoiseGate (juce::dsp::NoiseGate): 50 ms
 //                        RMS ballistics, then attack/release ballistics, gain
 //                        (env/threshold)^(ratio - 1) below the threshold.
+//   UpwardExpander       dsp_dynamics._apply_upward_expander (T3-A): the law
+//                        in UpwardExpanderCore.h (linked peak detector,
+//                        optional detector high-pass, attack/release
+//                        envelope, soft-knee upward curve, max gain), then
+//                        - auto_gain 1, a profile pass - scaled to the
+//                        input's whole-signal power. Causal and in place;
+//                        ratio 1 / max_gain_db 0 is an exact bypass.
+//   PhaseRotation        dsp_spatial._apply_phase_rotation (T3-B): y = x
+//                        cos(theta) - H{x} sin(theta), H the linear-phase
+//                        FIR Hilbert of hilbertFirTaps() (FFT-convolved over
+//                        each chunk, the stream odd-extended at its ends);
+//                        band_frequency_hz > 20 rotates only the zero-phase
+//                        4th-order low band. Angle 0 is an exact bypass.
 //
 // The zero-phase stages run their filters over chunks with enough real
 // context either side for the filters to ring out (from the slowest pole),
@@ -54,6 +68,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace khensu::dsp {
 
@@ -71,6 +86,15 @@ std::unique_ptr<ChainStage> makeBassMonoMakerStage(const std::map<std::string, d
                                                    int numChannels);
 std::unique_ptr<ChainStage> makeNoiseGateStage(const std::map<std::string, double>& p, double sampleRate,
                                                int numChannels);
+std::unique_ptr<ChainStage> makeUpwardExpanderStage(const std::map<std::string, double>& p, double sampleRate,
+                                                    int numChannels);
+std::unique_ptr<ChainStage> makePhaseRotationStage(const std::map<std::string, double>& p, double sampleRate,
+                                                   int numChannels);
+
+/// T3-B: the PhaseRotation stage's Hilbert transformer, 2M + 1 taps (index
+/// k + M), M = floor(sr / 10 + 0.5): h[k] = 2 / (pi k) for odd k, 0 for even,
+/// times a Blackman window - dsp_spatial.hilbert_fir_taps.
+std::vector<double> hilbertFirTaps(double sampleRate);
 
 /// Samples a biquad cascade needs to ring down by 140 dB from its slowest
 /// pole (x 1.5 for a resonant section's gain) - the context a chunked

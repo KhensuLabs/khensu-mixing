@@ -27,9 +27,10 @@ def test_builds_effects_toward_reference(tmp_path):
     out = rc.build_reference_chain(target, reference)
     effects = out["effects"]
     names = [e["effect"] for e in effects]
-    # Louder reference -> a positive Gain trim toward it.
+    # Louder reference -> a positive Gain trim toward it (the last Gain: the
+    # first one after the match-EQ is its make-up, EQ-FIT).
     gains = [e for e in effects if e["effect"] == "Gain"]
-    assert gains and gains[0]["parameters"]["gain_db"] > 0.0
+    assert gains and gains[-1]["parameters"]["gain_db"] > 0.0
     # Some corrective EQ should be present for the tonal difference.
     assert "PeakFilter" in names
     assert out["pre_render"]["ok"] in (True, False)

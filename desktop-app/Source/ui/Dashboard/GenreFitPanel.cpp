@@ -75,6 +75,18 @@ void GenreFitPanel::setData(const AnalysisResult& r)
                    ? juce::String(session->target.primary_genre)
                    : juce::String(r.python_data.genre_detected);
     rows_ = rowsFor(stats_, genreId_, r, tracks_);
+    descriptors_.clear();
+    if (r.loudness.lufs_integrated > -90.0f) {
+        mix_descriptors::Inputs in;
+        in.tiltDbPerOctave = r.spectral.tilt_db_per_octave;
+        in.width = r.stereo.width;
+        in.crestDb = r.dynamics.crest_factor_db;
+        in.lufs = r.loudness.lufs_integrated;
+        descriptors_ = mix_descriptors::describe(stats_, in);
+    }
+    juce::StringArray reasons;
+    for (const auto& d : descriptors_) reasons.add(d.word + " - " + d.reason);
+    setTooltip(reasons.joinIntoString("\n"));
     repaint();
 }
 
@@ -88,6 +100,23 @@ void GenreFitPanel::paint(juce::Graphics& g)
         return;
     }
     auto b = bodyArea();
+    if (!descriptors_.empty()) {
+        // Neutral chips: a descriptor is a description, not a severity.
+        auto line = b.removeFromTop(22);
+        const auto chipFont = KhensuTheme::labelFont(type::secondary);
+        g.setFont(chipFont);
+        for (const auto& d : descriptors_) {
+            const int w = juce::GlyphArrangement::getStringWidthInt(chipFont, d.word) + 16;
+            if (w > line.getWidth()) break;
+            auto chip = line.removeFromLeft(w).reduced(0, 2).toFloat();
+            line.removeFromLeft(6);
+            g.setColour(KhensuTheme::bgRaised);
+            g.fillRoundedRectangle(chip, 4.0f);
+            g.setColour(KhensuTheme::textPrimary);
+            g.drawText(d.word, chip, juce::Justification::centred, false);
+        }
+        b.removeFromTop(4);
+    }
     g.setFont(KhensuTheme::labelFont(type::caption));
     g.setColour(KhensuTheme::textTertiary);
     g.drawText(genreId_ + " - " + juce::String(tracks_) + " " + TRANS("measured tracks"), b.removeFromTop(16),

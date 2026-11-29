@@ -150,6 +150,26 @@ void KhensuKnobLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, in
     g.setColour(studio::track());
     g.strokePath(track, juce::PathStrokeType(arcThickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
+    // T3-C: the recommended range, a translucent band wider than the track
+    // (under the value arc, so the current setting stays readable over it).
+    if (knob != nullptr && knob->hasRecommendedRange()) {
+        const auto rec = knob->getRecommendedRange();
+        const auto proportion = [&slider](double v) {
+            return static_cast<float>(juce::jlimit(0.0, 1.0, slider.valueToProportionOfLength(
+                                                                 juce::jlimit(slider.getMinimum(), slider.getMaximum(), v))));
+        };
+        const float a0 = startAngle + proportion(rec.getStart()) * (endAngle - startAngle);
+        const float a1 = startAngle + proportion(rec.getEnd()) * (endAngle - startAngle);
+        juce::Path band;
+        if (a1 - a0 > 0.001f)
+            band.addCentredArc(centre.x, centre.y, arcRadius, arcRadius, 0.0f, a0, a1, true);
+        else // a range narrower than a hairline still shows, as a tick
+            band.addCentredArc(centre.x, centre.y, arcRadius, arcRadius, 0.0f, a0 - 0.02f, a0 + 0.02f, true);
+        g.setColour(Palette::statusGood.withAlpha(enabled ? 0.45f : 0.2f));
+        g.strokePath(band, juce::PathStrokeType(arcThickness + 4.0f, juce::PathStrokeType::curved,
+                                                juce::PathStrokeType::butt));
+    }
+
     // Value arc from the start, or from the centre for a bipolar knob.
     const bool bipolar = knob != nullptr && knob->isBipolar();
     const float from = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
@@ -309,6 +329,26 @@ void KhensuKnob::setUnit(Unit unit)
 void KhensuKnob::setBipolar(bool bipolar)
 {
     bipolar_ = bipolar;
+    repaint();
+}
+
+void KhensuKnob::setRecommendedRange(double lo, double hi)
+{
+    if (!std::isfinite(lo) || !std::isfinite(hi)) {
+        clearRecommendedRange();
+        return;
+    }
+    const auto range = juce::Range<double>(juce::jmin(lo, hi), juce::jmax(lo, hi));
+    if (hasRecommended_ && range == recommended_) return;
+    recommended_ = range;
+    hasRecommended_ = true;
+    repaint();
+}
+
+void KhensuKnob::clearRecommendedRange()
+{
+    if (!hasRecommended_) return;
+    hasRecommended_ = false;
     repaint();
 }
 

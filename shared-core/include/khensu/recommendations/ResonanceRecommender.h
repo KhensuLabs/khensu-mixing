@@ -20,6 +20,10 @@ class ResonanceRecommender {
     /// fires on 12-17% of released tracks and finds ~80% of injected +12 dB,
     /// Q 8 bells, which read about 6.5 dB on this scale. (The old 10 dB edge
     /// was on a 1.3 Hz-bin scale and fired on 87% of released tracks.)
+    /// RES-1: the service now sends only peaks that also stand out of their
+    /// neighbourhood (z-score >= 2, from a 3 dB floor); this edge stays at
+    /// 5 dB until the corpus run measures what lowering it toward the
+    /// service's floor costs in false alarms (MEAS-4).
     static constexpr float kMinProminenceDb = 5.0f;
     /// Severity: minor at the edge, moderate from 7 dB, 100 at 13 dB.
     /// TUNE-6: moderate from 6.25 dB alarmed on 9% of released tracks; from
@@ -37,6 +41,57 @@ class ResonanceRecommender {
     /// The lead vocal's presence range, named in the finding's text.
     static constexpr float kVocalPresenceLowHz = 1000.0f;
     static constexpr float kVocalPresenceHighHz = 3000.0f;
+
+    /// RES-1: the cut's Q is the peak's measured Q (its width at half its dB
+    /// height), held to what an EQ can realise on a mix: at least kMinQ, and
+    /// at most kMaxQLow at kMaxQLowHz rising (log-linear in frequency) to
+    /// kMaxQHigh at kMaxQHighHz - a Q 40 cut at 300 Hz is 7.5 Hz wide and
+    /// rings for a quarter of a second. kFallbackQ when the service sent none.
+    static constexpr float kMinQ = 2.0f;
+    static constexpr float kMaxQLow = 6.0f;
+    static constexpr float kMaxQLowHz = 300.0f;
+    static constexpr float kMaxQHigh = 40.0f;
+    static constexpr float kMaxQHighHz = 10000.0f;
+    static constexpr float kFallbackQ = 6.0f;
+    /// RES-1: the dynamic notch. The offline DynamicEQ's detector (5 ms
+    /// attack / 120 ms release on the rectified band) reads about 4 dB over
+    /// the band's RMS on noise-like material (2.3 dB on a sine); its
+    /// threshold sits one prominence under the band's typical level on that
+    /// scale - about where the band would sit without the peak - so the cut
+    /// works whenever the peak is excited and relaxes when the band goes
+    /// quiet. Ratio 4 (MaskingChain's) clears an injected +12 dB bell in the
+    /// service's render (tests/test_resonance_detector.py); a threshold AT
+    /// the typical level did not. Fix-check on the corpus before shipping
+    /// (MEAS-4).
+    static constexpr float kDetectorOverRmsDb = 4.0f;
+    static constexpr float kThresholdMinDb = -60.0f; ///< DynamicEQ threshold range
+    static constexpr float kThresholdMaxDb = 0.0f;
+    static constexpr float kMinDynamicOctaveQ = 0.3f; ///< DynamicEQ "q" range (1/octaves)
+    static constexpr float kMaxDynamicOctaveQ = 18.0f;
+
+    /// Highest realisable Q at `hz` (see kMaxQLow / kMaxQHigh).
+    static float maxQFor(float hz)
+    {
+        if (!(hz > kMaxQLowHz)) return kMaxQLow;
+        if (hz >= kMaxQHighHz) return kMaxQHigh;
+        const float t = std::log2(hz / kMaxQLowHz) / std::log2(kMaxQHighHz / kMaxQLowHz);
+        return kMaxQLow * std::pow(kMaxQHigh / kMaxQLow, t);
+    }
+
+    /// The cut's Q for a peak: its measured Q held to the realisable range.
+    static float cutQ(const AnalysisResult::ResonancePeak& p)
+    {
+        const float measured = p.q.has_value() && std::isfinite(*p.q) && *p.q > 0.0f ? *p.q : kFallbackQ;
+        return std::clamp(measured, kMinQ, maxQFor(p.hz));
+    }
+
+    /// A bell Q as the DynamicEQ stage's width parameter (its band is 1/q
+    /// octaves wide): bandwidth N = 2/ln2 * asinh(1/(2Q)) octaves, q = 1/N.
+    static float dynamicOctaveQ(float bellQ)
+    {
+        const double octaves = 2.0 / std::log(2.0) * std::asinh(1.0 / (2.0 * static_cast<double>(bellQ)));
+        return std::clamp(static_cast<float>(1.0 / octaves), kMinDynamicOctaveQ, kMaxDynamicOctaveQ);
+    }
 
     /// Nearest note name with octave, e.g. 219 Hz -> "A3".
     static std::string noteName(float hz)
@@ -135,10 +190,9 @@ class ResonanceRecommender {
                          " dB prominence).";
                 r.why_helps = "Narrow spectral peaks cause pitch-specific loudness that can feel "
                               "unpleasant or mask other frequency content.";
-                r.suggested_action = "Apply a narrow notch EQ (Q=4-8) at " + hz +
-                                     " Hz. Start with 2-3 dB cut and listen for improvement.";
-                r.engineer_note = "Detected via spectral magnitude peak prominence analysis. "
-                                  "Verify by listening - some prominences are intentional (kick fundamental, etc.).";
+                r.engineer_note = "Detected where the peak's prominence stands out of the bands around it; the "
+                                  "cut's Q comes from the peak's measured width. Verify by listening - some "
+                                  "prominences are intentional (kick fundamental, etc.).";
                 r.confidence_reason = "Prominence computed from spectral magnitude; 72% confidence accounts for "
                                       "the possibility the peak is an intentional tonal element.";
                 r.trade_off = "Over-notching a fundamental frequency can make the element sound thin. "
@@ -146,17 +200,38 @@ class ResonanceRecommender {
                 r.how_to_verify = "Solo the resonant frequency with a narrow band EQ boost - if it sounds "
                                   "like a 'singing' tone, it's an unwanted resonance. Cut until it blends.";
             }
+            const float q = cutQ(root);
+            const std::string qText = std::to_string(static_cast<int>(std::lround(q)));
             r.suggested_parameters["eq_center_hz"] = root.hz;
-            r.suggested_parameters["eq_q"] = 6.0f;
-            // A rendered notch only for a plain resonance: a pitched one is a
-            // note, and its advice is a dynamic EQ on the part, not a static
-            // cut on the master. The quarter-octave average reads a bell at
-            // about half its height: cut 1.5x the prominence (a +12 dB bell
+            r.suggested_parameters["eq_q"] = q;
+            // A rendered fix only for a plain resonance: a pitched one is a
+            // note, and its advice is a dynamic EQ on the part, not a cut on
+            // the master. The quarter-octave average reads a bell at about
+            // half its height: cut up to 1.5x the prominence (a +12 dB bell
             // reads ~6.5).
-            if (!pitched)
-                r.suggested_parameters["eq_cut_db"] = std::clamp(root.prominence * 1.5f, 3.0f, 12.0f);
+            const float maxCut = std::clamp(root.prominence * 1.5f, 3.0f, 12.0f);
+            const bool dynamic = !pitched && root.level_db.has_value() && std::isfinite(*root.level_db);
+            if (dynamic) {
+                // RES-1: a self-keyed dynamic notch (MaskingChain's DynamicEQ
+                // plan with no key stem), cutting only while the band is above
+                // the level it would have without the peak.
+                r.suggested_parameters["dyneq_freq_hz"] = root.hz;
+                r.suggested_parameters["dyneq_q"] = dynamicOctaveQ(q);
+                r.suggested_parameters["dyneq_threshold_db"] =
+                    std::clamp(*root.level_db + kDetectorOverRmsDb - root.prominence, kThresholdMinDb, kThresholdMaxDb);
+                r.suggested_parameters["dyneq_max_cut_db"] = maxCut;
+                r.suggested_action = "Apply a dynamic EQ cut at " + hz + " Hz (Q " + qText +
+                                     ") that only works while the band rises above its usual level, up to " +
+                                     std::to_string(static_cast<int>(std::lround(maxCut))) + " dB.";
+            } else if (!pitched) {
+                // No band level (an older service): the static notch.
+                r.suggested_parameters["eq_cut_db"] = maxCut;
+                r.suggested_action = "Apply a narrow notch EQ (Q " + qText + ") at " + hz +
+                                     " Hz. Start with 2-3 dB cut and listen for improvement.";
+            }
             r.alternative_strategies = {
-                "Use a dynamic EQ (e.g., Fabfilter Pro-MB) to cut the resonance only when it exceeds a threshold.",
+                dynamic ? "Use a static notch at the same frequency and Q if the resonance never changes level."
+                        : "Use a dynamic EQ to cut the resonance only when it exceeds a threshold.",
                 "Trace the resonance back to its source instrument and address it on the channel, not the master.",
             };
             // TUNE-7: what the old midrange_vocal_masking finding said, on the

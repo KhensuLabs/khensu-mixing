@@ -332,3 +332,44 @@ TEST_CASE("runDeepAnalysisJob starts the job in the hooks' mode (FEAT-1 fix chec
     runDeepAnalysisJob(fixBridge, "in.wav", hooks);
     CHECK(fixBridge.startedMode == Mode::FixCheck);
 }
+
+TEST_CASE("runDeepAnalysisJob gives a job that keeps progressing more than the stall deadline", "[deepjob][cold-start]")
+{
+    // A cold first run: each stage is well inside the stall deadline, the
+    // whole job is not (the CLAP model's first load beside stems and scans).
+    auto stageAt = [](int i) {
+        AnalysisJobStatus st;
+        st.status = "running";
+        st.stage_index = i;
+        return Result<AnalysisJobStatus, BridgeError>::ok(st);
+    };
+    unsigned int fakeNow = 0;
+    DeepAnalysisJobHooks hooks = silentHooks();
+    hooks.now = [&fakeNow] {
+        const unsigned int t = fakeNow;
+        fakeNow += 30'000; // +30 s per read
+        return t;
+    };
+    DeepAnalysisPollConfig cfg;
+    cfg.deadlineMs = 120'000;
+    cfg.maxTotalMs = 600'000;
+
+    SECTION("progress resets the stall deadline")
+    {
+        FakeBridge bridge;
+        for (int i = 1; i <= 6; ++i) bridge.polls.push_back(stageAt(i)); // ~360 s in all
+        bridge.polls.push_back(statusOk("completed", /*hasResult=*/true));
+        const auto r = runDeepAnalysisJob(bridge, "in.wav", hooks, cfg);
+        CHECK(r.outcome == DeepAnalysisOutcome::Completed);
+        CHECK(bridge.cancelCount == 0);
+    }
+    SECTION("the hard ceiling still ends a job that never finishes")
+    {
+        FakeBridge bridge;
+        for (int i = 1; i <= 100; ++i) bridge.polls.push_back(stageAt(i));
+        const auto r = runDeepAnalysisJob(bridge, "in.wav", hooks, cfg);
+        CHECK(r.outcome == DeepAnalysisOutcome::TimedOutOrError);
+        CHECK(r.engineDidNotAnswer);
+        CHECK(bridge.cancelCount == 1);
+    }
+}

@@ -134,6 +134,23 @@ TEST_CASE("Dynamic EQ and M/S entries map to the dynamic and mid / side modes (S
     CHECK(m.skipped.empty());
 }
 
+TEST_CASE("A saturation recipe picks the curve, soft clip and auto gain (state v6)", "[plugin][recipe][sat6]")
+{
+    const auto curveOf = [](const mc::RecipeDspMapping& m) { return at(m, P::satCurve); };
+    const auto tape = mc::mapRecipeToDsp({plug("Tape", "Tape Saturation", "Drive: 4 dB")});
+    CHECK(curveOf(tape) == 0.0f);
+    CHECK(at(tape, P::satAutoGain) == 1.0f);
+    CHECK(at(tape, P::satSoftClip) == 0.0f);
+    CHECK(curveOf(mc::mapRecipeToDsp({plug("Tube Warmer", "Tube Saturation", "Drive: 20%")})) == 2.0f);
+    CHECK(curveOf(mc::mapRecipeToDsp({plug("Console", "Transformer Saturation", "Drive: 20%")})) == 3.0f);
+    CHECK(curveOf(mc::mapRecipeToDsp({plug("Crusher", "Distortion", "Drive: 20%")})) == 4.0f);
+    const auto named =
+        mc::mapRecipeToDsp({plug("Sat", "Saturation", "Drive: 3 dB, Curve: pure 2nd, Soft clip on, Auto gain: off")});
+    CHECK(curveOf(named) == 1.0f);
+    CHECK(at(named, P::satSoftClip) == 1.0f);
+    CHECK(at(named, P::satAutoGain) == 0.0f);
+}
+
 TEST_CASE("Width, saturation, transient and bass mono recipes set their v5 stages (STU-17)",
           "[plugin][stu17][recipe]")
 {

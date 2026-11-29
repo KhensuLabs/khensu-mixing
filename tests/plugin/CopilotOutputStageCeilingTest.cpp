@@ -9,6 +9,7 @@
 #include "../../plugin-copilot/Source/CopilotOutputStage.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -177,12 +178,21 @@ TEST_CASE("FIX-12: a Blind trial stays level matched when the Original has to be
     // A blind comparison with one side quieter is no comparison: the hidden
     // processed side takes the same trim as the hidden original.
     const float ceiling = ceilingGain();
-    const auto rms = [](const std::vector<float>& x) {
-        double sum = 0.0;
-        for (const float v : x) sum += static_cast<double>(v) * v;
-        return std::sqrt(sum / static_cast<double>(x.size()));
-    };
     for (const int channels : {1, 2}) {
+        // K-weighted RMS, the measure the level match holds (the processed
+        // 440 Hz and the original 1 kHz differ by ~0.7 dB in raw RMS at equal
+        // loudness). The capture holds each block channel by channel.
+        const auto rms = [channels](const std::vector<float>& x) {
+            std::array<khensu::analysis::KWeightingFilter, 2> f{};
+            for (auto& k : f) k.setCoefficients(khensu::analysis::kWeightingCoefficients(kRate));
+            double sum = 0.0;
+            for (size_t i = 0; i < x.size(); ++i) {
+                const auto c = static_cast<size_t>((static_cast<int>(i) / kBlock) % channels);
+                const double y = f[c].process(static_cast<double>(x[i]));
+                sum += y * y;
+            }
+            return std::sqrt(sum / static_cast<double>(x.size()));
+        };
         Driver d(channels, 0.8f);
         d.run(300, kProcessed);
         d.run(3, kBlind);

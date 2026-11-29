@@ -28,7 +28,8 @@ int stageRank(const juce::String& effect)
         effect == "LowpassFilter")
         return 1;
     if (effect == "SpectralDenoise") return 2;
-    if (effect == "Compressor" || effect == "DeEsser" || effect == "TransientShaper") return 3;
+    if (effect == "Compressor" || effect == "DeEsser" || effect == "TransientShaper" || effect == "UpwardExpander")
+        return 3;
     if (effect == "TapeSaturation") return 4;
     if (effect == "StereoWidener") return 5;
     if (effect == "Gain") return 6;
@@ -51,8 +52,13 @@ juce::String whyNotSafe(const IIssues::Issue& issue, const Evidence& evidence)
     if (e.fixClearsRate < kMinClearsRate)
         return TRANS("its fix cleared it on only %r% of tracks")
             .replace("%r", juce::String(juce::roundToInt(e.fixClearsRate * 100.0)));
-    if (needsListening(buildRecommendationChain(issue.rec)))
-        return TRANS("a denoise needs listening - fix it on its own");
+    const auto chain = buildRecommendationChain(issue.rec);
+    if (needsListening(chain)) return TRANS("a denoise needs listening - fix it on its own");
+    // T3-A: the gated upward expander was never in the measured fix (the
+    // evidence above is the compressor's) - never in a one-press batch.
+    if (std::any_of(chain.begin(), chain.end(),
+                    [](const ipc::HttpServiceBridge::EffectSpec& e) { return e.effect == "UpwardExpander"; }))
+        return TRANS("its upward expansion has not passed the fix check");
     return {};
 }
 

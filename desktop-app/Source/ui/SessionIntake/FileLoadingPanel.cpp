@@ -59,7 +59,7 @@ void FileLoadingPanel::clear()
 void FileLoadingPanel::paint(juce::Graphics& g)
 {
     g.setColour(KhensuTheme::bgSurface.withAlpha(hasFile ? 0.5f : 0.2f));
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 6.0f);
+    g.fillRoundedRectangle(getLocalBounds().toFloat(), KhensuTheme::radiusInset);
 }
 
 void FileLoadingPanel::resized()

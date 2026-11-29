@@ -14,30 +14,38 @@
 //                     note - close to the render, not exact:
 //                     Limiter: the offline stage holds samples back in
 //                     growing queues; the preview runs the plugin's
-//                     LookaheadBrickwallLimiter (sample-peak, 1.5 ms
-//                     lookahead) at the same ceiling, which adds 1.5 ms of
+//                     LookaheadBrickwallLimiter (1.5 ms lookahead) at the
+//                     same ceiling, keyed on 4x true peak (the meters'
+//                     interpolator), which adds 1.5 ms + 32 samples of
 //                     latency.
 //                     STU-18 (RealtimeStages.h, zero latency):
 //                     BassMonoMaker -> RealtimeBassMono at the same
 //                       crossover (an LR4 split instead of zero-phase bands);
 //                     TapeSaturation -> RealtimeSaturation, the same curve,
-//                       drive, warmth, mix and trim without 4x oversampling;
+//                       drive, warmth, mix, trim, soft clip and auto gain
+//                       without 4x oversampling;
 //                     DynamicEQ -> a dynamic RealtimeEqBand (bell 1/q octaves
 //                       wide, or the shelf), same threshold / ratio / max
 //                       reduction / attack / release, always self-keyed;
 //                     DeEsser -> a dynamic RealtimeEqBand bell over the
 //                       de-esser's band (f/1.6 .. 1.6 f), 8 ms ballistics;
-//                     Exciter -> the same high band, tanh(drive (b + even
+//                     Exciter -> the same high band, curve(drive (b + even
 //                       b^2)) high-passed again and scaled to the band's
-//                       running RMS (the render scales to the whole track's).
+//                       running RMS (the render scales to the whole track's;
+//                       auto_gain 0 leaves both unscaled);
+//                     UpwardExpander (T3-A) -> the render's per-sample law
+//                       (UpwardExpanderCore.h) without its whole-track
+//                       level match (the loudness match below evens it).
 //   Skipped           stages that need the whole signal: MultibandCompressor,
-//                     SpectralDenoise - and any effect only the analysis
+//                     SpectralDenoise, PhaseRotation (an FIR Hilbert with
+//                     0.1 s of lookahead) - and any effect only the analysis
 //                     engine renders. They are heard in the render only; the
 //                     caller shows plan()'s notes.
 //
 // Loudness match (on by default): the preview is not allowed to win by
 // being louder. The output is scaled by sqrt(input power / output power),
-// both averaged over ~0.8 s (frozen in silence, clamped to +-18 dB), and a
+// both K-weighted (BS.1770, so it follows loudness, not raw power) and
+// averaged over ~0.8 s (frozen in silence, clamped to +-18 dB), and a
 // new chain starts from the gain its predecessor reached, adjusted by the
 // difference in the chains' Gain stages (adoptMatchState) - so a knob move
 // does not jump in level while the averages settle.
@@ -45,6 +53,7 @@
 // THREAD_CONTEXT: prepare() / plan() off the audio thread (it allocates);
 // process() / reset() on the audio thread - no allocation, no locks, as long
 // as numChannels <= the prepared count (extra channels pass unchanged).
+#include <khensu/analysis/KWeighting.h>
 #include <khensu/dsp/ChainProcessor.h>
 
 #include <memory>
@@ -120,7 +129,8 @@ class RealtimeChain {
     double predictedGainDb_ = 0.0;
 
     bool match_ = true;
-    double inPower_ = 0.0, outPower_ = 0.0; ///< averaged mean squares
+    double inPower_ = 0.0, outPower_ = 0.0; ///< averaged K-weighted mean squares
+    std::vector<analysis::KWeightingFilter> inK_, outK_; ///< one per prepared channel
     bool matchPrimed_ = false;
     float gain_ = 1.0f; ///< the match gain reached
 };

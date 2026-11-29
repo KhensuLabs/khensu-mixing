@@ -124,9 +124,9 @@ void NativeMeterTiles::paint(juce::Graphics& g)
         auto r = area.removeFromLeft(tileW).toFloat();
         area.removeFromLeft(gap);
         g.setColour(KhensuTheme::bgRaised);
-        g.fillRoundedRectangle(r, 6.0f);
+        g.fillRoundedRectangle(r, KhensuTheme::radiusInset);
         g.setColour(KhensuTheme::borderSubtle);
-        g.drawRoundedRectangle(r.reduced(0.5f), 6.0f, 1.0f);
+        g.drawRoundedRectangle(r.reduced(0.5f), KhensuTheme::radiusInset, 1.0f);
 
         auto inner = r.reduced(8.0f, 4.0f);
         g.setColour(KhensuTheme::textTertiary);

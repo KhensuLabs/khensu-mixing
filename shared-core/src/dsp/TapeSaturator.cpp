@@ -3,6 +3,7 @@
 // firwin); change them together (tests/shared-core/test_offline_chain_renderer.cpp
 // pins them through fixtures written by scripts/gen_render_parity_fixtures.py).
 #include <khensu/dsp/TapeSaturator.h>
+#include <khensu/dsp/SaturationCurves.h>
 
 #include <algorithm>
 #include <cmath>
@@ -38,11 +39,12 @@ class TapeSaturationStage final : public ChainStage {
     static constexpr int kOver = 4;
     static constexpr int kHalf = 10 * kOver; ///< resample_poly: half_len = 10 x max_rate
 
-    TapeSaturationStage(double driveDb, double warmth, double mix, double trimDb, double sampleRate, int numChannels)
-        : drive_(std::pow(10.0, driveDb / 20.0)), warmth_(std::clamp(warmth, 0.0, 1.0)), mix_(std::clamp(mix, 0.0, 1.0)),
-          trim_(std::pow(10.0, trimDb / 20.0)), dcR_(std::exp(-2.0 * kPi * 5.0 / (kOver * sampleRate))),
-          biasTanh_(std::tanh(kBias)), h_(firwinKaiser(2 * kHalf + 1, 1.0 / kOver, 5.0)),
-          chans_(static_cast<size_t>(numChannels))
+    TapeSaturationStage(const TapeSaturationSettings& s, double sampleRate, int numChannels)
+        : drive_(std::pow(10.0, s.driveDb / 20.0)), warmth_(std::clamp(s.warmth, 0.0, 1.0)),
+          mix_(std::clamp(s.mix, 0.0, 1.0)), trim_(std::pow(10.0, s.outputTrimDb / 20.0)),
+          dcR_(std::exp(-2.0 * kPi * 5.0 / (kOver * sampleRate))), curve_(std::clamp(s.curve, 0, saturation::kNumCurves - 1)),
+          softClip_(s.softClip), makeup_(saturation::makeupGain(curve_, warmth_, drive_, s.autoGain)),
+          h_(firwinKaiser(2 * kHalf + 1, 1.0 / kOver, 5.0)), chans_(static_cast<size_t>(numChannels))
     {
     }
 
@@ -66,8 +68,6 @@ class TapeSaturationStage final : public ChainStage {
     }
 
   private:
-    static constexpr double kBias = 0.25;
-
     struct Channel {
         std::vector<double> x; ///< input from xStart
         std::int64_t xStart = 0;
@@ -99,10 +99,9 @@ class TapeSaturationStage final : public ChainStage {
                 double up = 0.0;
                 for (std::int64_t j = jlo; j <= jhi; ++j)
                     up += xAt(c, j) * (kOver * h_[static_cast<size_t>(mNext_ - kOver * j + kHalf)]);
-                const double driven = up * drive_;
-                const double sym = std::tanh(driven);
-                const double asym = std::tanh(driven + kBias) - biasTanh_;
-                const double shaped = (1.0 - warmth_) * sym + warmth_ * asym;
+                double shaped = saturation::shape(curve_, warmth_, up * drive_);
+                if (makeup_ != 1.0) shaped *= makeup_;
+                if (softClip_) shaped = saturation::softClip(shaped);
                 const double y = shaped - c.dcIn + dcR_ * c.dcOut;
                 c.dcIn = shaped;
                 c.dcOut = y;
@@ -136,7 +135,10 @@ class TapeSaturationStage final : public ChainStage {
         }
     }
 
-    double drive_, warmth_, mix_, trim_, dcR_, biasTanh_;
+    double drive_, warmth_, mix_, trim_, dcR_;
+    int curve_;
+    bool softClip_;
+    double makeup_;
     std::vector<double> h_;
     std::vector<Channel> chans_;
     std::int64_t received_ = 0, mNext_ = 0, kNext_ = 0;
@@ -164,10 +166,10 @@ std::vector<double> firwinKaiser(int numTaps, double cutoff, double beta)
     return h;
 }
 
-std::unique_ptr<ChainStage> makeTapeSaturationStage(double driveDb, double warmth, double mix, double outputTrimDb,
-                                                    double sampleRate, int numChannels)
+std::unique_ptr<ChainStage> makeTapeSaturationStage(const TapeSaturationSettings& settings, double sampleRate,
+                                                    int numChannels)
 {
-    return std::make_unique<TapeSaturationStage>(driveDb, warmth, mix, outputTrimDb, sampleRate, numChannels);
+    return std::make_unique<TapeSaturationStage>(settings, sampleRate, numChannels);
 }
 
 } // namespace khensu::dsp

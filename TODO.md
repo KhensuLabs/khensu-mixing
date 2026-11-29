@@ -494,12 +494,21 @@ Medium:
       plugin (closes the VIS-9 gap).
 - [x] STU-7 Ctrl+K searches cards, genres and findings and jumps to them.
 - [x] STU-8 "Pin as A" / "Pin as B" for any two versions in the render tree.
-- [ ] STU-14 Render tree rows (and their A / B pins) are painted, not
+- [x] STU-14 Render tree rows (and their A / B pins) are painted, not
       components, so a screen reader or keyboard can't reach a version;
-      make the rows focusable with their actions.
-- [ ] STU-15 One full KhensuPluginTests run (2026-11-25, beside other test
+      make the rows focusable with their actions. (2026-11-27: one
+      invisible focusable RowProxy per row - Tab / Up / Down, Enter
+      restores, Shift+F10 opens the menu with Pin as A / B; spoken name says
+      current / A / B. RenderTreeAccessibilityTest.)
+- [x] STU-15 One full KhensuPluginTests run (2026-11-25, beside other test
       runs) hung for 45 min at ~0 CPU; the rerun passed in seconds. Find the
       intermittent wait (catch it with --durations / a debugger attach).
+      (2026-11-27: 15 looped runs in random order beside two corpus jobs
+      under a cdb watchdog - no hang, slowest case 4.7 s. A crashed test
+      thread waiting on a Windows Error Reporting dialog matches the
+      symptom, so the run now disables those dialogs, and a per-case
+      watchdog (TestCaseWatchdog.cpp, 600 s) names a stuck case, writes a
+      full minidump and exits 3 - a recurrence fails fast with its stacks.)
 Big:
 - [x] STU-9 Live preview processing during playback: the chain is heard as
       it is edited; Keep still renders offline and runs the fix check.
@@ -523,15 +532,12 @@ Polish:
 - [x] STU-13 MIDI-CI property exchange for the control surface mappings.
       (Read-only, off by default; not yet tried with real MIDI 2.0 hardware.)
 Follow-ups:
-- [~] STU-16 Calibrate the plugin's width fix (the side gain solved from the
+- [x] STU-16 Calibrate the plugin's width fix (the side gain solved from the
       finding's width evidence, 0.03 inside the genre edge) on the corpus.
-      (Fixed: a width reading clamped at 1 got no fix - the too-wide
-      finding now carries "Mid/side balance" and the solve uses 1 - b.
-      First 8 of 134 tracks: too wide cleared 4/4, landing exactly at edge
-      - 0.03; too narrow 0/5 - undoing side x0.2 needs x2.6-5 and the
-      width stage stops at x2. Open: finish the run (fixcheck with
-      KHENSU_FIX_DEFECTS=side_x2,side_x0.2, ~2 h, it resumes) and decide on
-      a wider width range (plugin parameter layout) for too narrow.)
+      (2026-11-27: width range x5. 134 tracks: too wide 79/79 cleared at
+      edge - 0.03; too narrow 71/98 - the 27 left were all too narrow before
+      the defect (near-mono, x5 restores them); 50/50 on the rest. Side
+      effects come from the -1 dBTP output ceiling, not the side gain.)
 - [x] STU-17 "Apply chain" from a generated recipe
       (`DspChainMapper::approximateDspParams` -> `mapRecipeToDsp`) fills all
       six EQ bands by importance and maps dynamic / M-S bands, saturation,
@@ -545,56 +551,64 @@ Follow-ups:
 
 ## 16. Liquid Glass & Visual Atmosphere (2026-11-26)
 
+Done 2026-11-27 (started in 1cdd8c1b, finished here). Notes: LG-3 follows
+momentary loudness (no cheap sub-bass level exists in the playback meters);
+LG-4 freezes on a fixed rest frame when no app window is active, motion is
+off or Reduce motion is on; the smoke is now upscaled bilinearly (it was
+nearest-neighbour on Direct2D, visible as blocks). Not yet looked at by a
+person with a session loaded and a live mouse (waveform envelope, hover
+bubble, glass tooltips, cursor sheen).
+
 Moving Visual Smoke Screen Background:
-- [ ] LG-1 Direct2D-native animated smoke / volumetric plume backdrop
+- [x] LG-1 Direct2D-native animated smoke / volumetric plume backdrop
       (`KhensuLookAndFeel.cpp:601-632`, `AppController::paint`): render a slow,
       organic domain-warped smoke field into a tiny offscreen software buffer
       (~160x90, matching `renderBlurredBackdropSoftware`'s 0.12x scale), driven
       at ~20-30 FPS via `juce::VBlankAttachment` (like `HeroSpectrumView.cpp:49`)
       and bilinearly upscaled.
-- [ ] LG-2 Free live glass refraction: feed the same animated low-res smoke
+- [x] LG-2 Free live glass refraction: feed the same animated low-res smoke
       buffer (with 1 extra blur pass + glass tint) into `blurredAppBackdrop()`
       so every `PanelCard` automatically refracts the moving smoke behind it.
-- [ ] LG-3 Subtle audio reactivity (optional): gently nudge smoke drift speed
+- [x] LG-3 Subtle audio reactivity (optional): gently nudge smoke drift speed
       and teal/indigo depth from `PlaybackEngine` live RMS / sub-bass energy
       during playback, settling into calm ambient drift when idle.
-- [ ] LG-4 Pro-audio guardrails: keep contrast dark and studio-calm (deep
+- [x] LG-4 Pro-audio guardrails: keep contrast dark and studio-calm (deep
       obsidian, slate-teal, whisper of cool indigo/magenta) so it never competes
       with meters or severity badges; freeze to a rich static frame when
       `ui::motion::reduced()` (`ReducedMotion.h`) is enabled or the window is
       unfocused (plus a Settings toggle).
 
 Upgrading Frosted Cards -> True "Liquid Glass" (`KhensuLookAndFeel.cpp:414-503`):
-- [ ] LG-5 Curved Specular Rim (Fresnel edge): layer a crisp 1px outer dark
+- [x] LG-5 Curved Specular Rim (Fresnel edge): layer a crisp 1px outer dark
       hairline, a brighter top-left curved specular rim (`rgba(255,255,255,0.22)`
       tinted slightly teal), and a faint bottom-right bounce highlight (~6%
       alpha).
-- [ ] LG-6 Optical Edge Refraction: when compositing the smoke backdrop inside
+- [x] LG-6 Optical Edge Refraction: when compositing the smoke backdrop inside
       `drawGlassPanel`, sample a slightly zoomed (~1.03-1.05x) or rim-shifted
       crop so the background subtly bends at panel edges.
-- [ ] LG-7 Micro-Grain / Frosted Texture: overlay a pre-generated tileable
+- [x] LG-7 Micro-Grain / Frosted Texture: overlay a pre-generated tileable
       128x128 monochrome blue-noise texture at 2-3% alpha on glass surfaces to
       eliminate dark-mode banding and add an etched-crystal finish.
-- [ ] LG-8 Softer Geometry: increase card corner radius from 6px -> 12-14px,
+- [x] LG-8 Softer Geometry: increase card corner radius from 6px -> 12-14px,
       buttons from 4px -> 8px, and use full pill capsules for status badges and
       segmented controls.
-- [ ] LG-9 Interactive Cursor Sheen: on hover over `PanelCard`,
+- [x] LG-9 Interactive Cursor Sheen: on hover over `PanelCard`,
       `NavItemComponent`, and primary buttons, softly track the cursor with a
       faint radial highlight along the glass rim/surface.
 
 App Shell, Overlays & Controls:
-- [ ] LG-10 Translucent Floating Chrome: convert `SidebarComponent.cpp:226-233`
+- [x] LG-10 Translucent Floating Chrome: convert `SidebarComponent.cpp:226-233`
       (currently opaque `bgBase`) and `PlaybackTransportBar.cpp` into frosted
       glass rails so the moving smoke unifies the whole window.
-- [ ] LG-11 Liquid Active Nav Pill (`NavItemComponent.cpp:76-81`): upgrade the
+- [x] LG-11 Liquid Active Nav Pill (`NavItemComponent.cpp:76-81`): upgrade the
       active row from a flat `bgOverlay` rectangle to a glass capsule with a
       soft teal edge bloom and a spring-animated slide (`ValueAnimator`)
       between screens.
-- [ ] LG-12 Glass Modals & Command Palette (`ModalCardHost.cpp:31-48`): route
+- [x] LG-12 Glass Modals & Command Palette (`ModalCardHost.cpp:31-48`): route
       modal cards (currently flat solid `cardColour_`) through
       `drawGlassPanel(..., GlassPanelVariant::Raised)` with a deeper ambient +
       contact shadow for Command Palette, Explainers, and Onboarding.
-- [ ] LG-13 Luminous Controls (`KhensuLookAndFeel`):
+- [x] LG-13 Luminous Controls (`KhensuLookAndFeel`):
       - Primary buttons: subtle vertical teal luminance gradient + crisp top
         inner specular line + soft teal ambient glow underneath.
       - Rotary knobs (`drawRotarySlider`): two-pass glowing value arc (wide
@@ -604,12 +618,53 @@ App Shell, Overlays & Controls:
         pill.
 
 Audio Visualizations & Plugin Parity:
-- [ ] LG-14 Ring Gauges (`TargetRingGauge.cpp`): rounded stroke caps, soft halo
+- [x] LG-14 Ring Gauges (`TargetRingGauge.cpp`): rounded stroke caps, soft halo
       glow behind the active arc, and subtle tinted inner glass disc.
-- [ ] LG-15 Spectrum & Waveforms (`HeroSpectrumView.cpp`, `TransportWaveform`):
+- [x] LG-15 Spectrum & Waveforms (`HeroSpectrumView.cpp`, `TransportWaveform`):
       soft vertical under-curve gradient fills beneath a crisp double-pass
       glowing trace, plus frosted glass hover tooltips.
-- [ ] LG-16 Copilot VST3 Plugin (`plugin-copilot/Source/ui/PluginLookAndFeel.cpp`):
+- [x] LG-16 Copilot VST3 Plugin (`plugin-copilot/Source/ui/PluginLookAndFeel.cpp`):
       bring over specular glass rims, glowing rotary arcs, and subtle ambient
       gradient (static/ultra-lightweight for DAW CPU) to match the desktop app.
 
+
+## 17. Mastering-teardown takeaways (2026-11-28/29)
+
+Built from 13 teardown reports of commercial mixing and mastering plugins.
+Committed 4927e86e and 203ed2ff, SERVICE 0.2.108. Evidence from the corpus
+re-run of 2026-11-29 (`bench-results/corpus_2026-11-29/`).
+
+- [x] TD-1 K-weighted level match everywhere (plugin output stage,
+      RealtimeChain; `KWeightingFilter`).
+- [x] TD-2 Reference by Band (`/analyze/reference_compare`): per-octave tone,
+      width, correlation and punch against a reference, ±3 dB tolerance,
+      match score. Experimental (Advanced tab).
+- [x] TD-3 Mix descriptor words from the corpus quartiles (Genre Fit chips).
+- [x] TD-4 Limiter: two-stage auto release, stereo link (`lim_link`) with a
+      suggestion from the correlation.
+- [x] TD-5 Resonance: z >= 2 with a 3 dB floor, parabolic refine, Q from the
+      width, dynamic notch. Fires on 9.1% of released tracks (was 13.9%),
+      alarm 4.3%, detects res_2500 78.5%, fix clears 91.1% of 56.
+      `kMinProminenceDb` stays 5 dB (no evidence for lowering it).
+- [x] TD-6 Least-squares match EQ (`copilot/eq_fit.py`).
+- [x] TD-7 Predicted K-weighted make-up gain for EQ fixes: lufs_too_quiet
+      side effects down (high shelf 26% -> 22%, low shelf 35.6% -> 30%).
+- [x] TD-8 Master guard rails (±4 dB, Q <= 1.5); no static resonance notch on
+      a master.
+- [x] TD-9 Delivery targets in one JSON (`delivery_targets.json` +
+      `gen_delivery_targets.py`), advisory PLR / low-end correlation, 30 s
+      hysteresis. Club PLR 5 dB stays advisory.
+- [x] TD-10 GCC-PHAT A/B alignment (`/analyze/align`).
+- [x] TD-11 Stem targets from a reference. Experimental.
+- [x] TD-12 Kick/bass phase rotation; recommended ranges on knobs.
+- [~] TD-13 Upward expander for over_compressed: cleared 8 of 74 (10.8%,
+      bar 70%). Stays behind `KHENSU_UPWARD_EXPANSION_FIX` and out of Fix all
+      safe; rows kept in `fixcheck_extra.with-upexp.jsonl`, not in the evidence.
+- [ ] TD-14 sub_wide fix leaves stereo_too_narrow on 11.4% of tracks.
+- [ ] TD-15 Deep analysis of `scratch_audio/sample.wav` did not finish in a
+      `--screenshot-audio` run on 2026-11-29 ("the engine did not answer"
+      while the job was still being polled). Reproduce with the service up.
+- [ ] TD-16 Archived agent WIP branches (`archive/agent-*-wip-2026-10`)
+      conflict with main in 18-94 files; review by hand or delete.
+- [ ] TD-17 Dependabot `nvidia-cuda-cupti` 13.5: taking it re-resolves the
+      Linux torch onto CUDA 12 (torch 2.10); not merged.

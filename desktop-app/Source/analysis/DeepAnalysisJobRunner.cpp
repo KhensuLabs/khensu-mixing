@@ -27,6 +27,9 @@ DeepAnalysisJobResult runDeepAnalysisJob(ipc::ILocalServiceBridge& bridge, const
 
     ipc::AnalysisJobStatus jobStatus;
     const unsigned int startMs = hooks.now();
+    unsigned int lastProgressMs = startMs;
+    std::string lastStatus, lastStage;
+    int lastStageIndex = -1;
     int consecutiveErrors = 0;
     bool timedOutOrErrored = false;
     bool cancelledLocally = false;
@@ -38,10 +41,13 @@ DeepAnalysisJobResult runDeepAnalysisJob(ipc::ILocalServiceBridge& bridge, const
             cancelledLocally = true;
             break;
         }
-        // Wall-clock deadline, not an iteration count: a stalled HTTP read can
+        // Wall-clock deadlines, not an iteration count: a stalled HTTP read can
         // burn seconds per poll, so counting iterations alone let a handful of
-        // slow polls blow past the intended ceiling (CQ-04).
-        if (hooks.now() - startMs > static_cast<unsigned int>(cfg.deadlineMs)) {
+        // slow polls blow past the intended ceiling (CQ-04). The job is given
+        // up when it stops moving, or at the hard ceiling.
+        const unsigned int nowMs = hooks.now();
+        if (nowMs - lastProgressMs > static_cast<unsigned int>(cfg.deadlineMs) ||
+            nowMs - startMs > static_cast<unsigned int>(cfg.maxTotalMs)) {
             timedOutOrErrored = true;
             break;
         }
@@ -60,6 +66,13 @@ DeepAnalysisJobResult runDeepAnalysisJob(ipc::ILocalServiceBridge& bridge, const
         }
         consecutiveErrors = 0;
         jobStatus = poll.value();
+        if (jobStatus.status != lastStatus || jobStatus.stage != lastStage ||
+            jobStatus.stage_index != lastStageIndex) {
+            lastStatus = jobStatus.status;
+            lastStage = jobStatus.stage;
+            lastStageIndex = jobStatus.stage_index;
+            lastProgressMs = hooks.now();
+        }
         if (khensu::api::isActiveStatus(jobStatus.status))
             hooks.onProgress(jobStatus.stage_index, jobStatus.total_stages);
         // "interrupted" = the service shut down under the job (common/jobs.py).

@@ -67,28 +67,16 @@ def _measure(y: np.ndarray, sr: int) -> dict[str, Optional[float]]:
 def align_to(reference: np.ndarray, signal: np.ndarray, sr: int) -> tuple[np.ndarray, int]:
     """``signal`` shifted to line up with ``reference`` (both ``(frames, ch)``)
     and cut / zero-padded to its length. Returns ``(aligned, lag)`` where a
-    positive lag means ``signal`` was late by ``lag`` samples."""
-    from scipy.signal import correlate
+    positive lag means ``signal`` was late by ``lag`` samples (GCC-PHAT over
+    the first 12 s, ``analysis/align``; 0 when it is not the same material)."""
+    from khensu_services.analysis.align import apply_lag, gcc_phat
 
-    n = reference.shape[0]
-    w = min(n, signal.shape[0], int(_ALIGN_WINDOW_SEC * sr))
-    max_lag = int(_ALIGN_SEARCH_SEC * sr)
     lag = 0
+    w = min(reference.shape[0], signal.shape[0], int(_ALIGN_WINDOW_SEC * sr))
     if w > 32:
-        a = reference[:w].mean(axis=1)
-        b = signal[:min(signal.shape[0], w + max_lag)].mean(axis=1)
-        if np.any(a) and np.any(b):
-            xc = correlate(b, a, mode="full", method="fft")
-            zero = a.shape[0] - 1
-            lo, hi = max(0, zero - max_lag), min(xc.shape[0], zero + max_lag + 1)
-            lag = int(np.argmax(xc[lo:hi]) + lo - zero)
-    if lag >= 0:
-        out = signal[lag:lag + n]
-    else:
-        out = np.concatenate([np.zeros((-lag, signal.shape[1])), signal[:n + lag]], axis=0)
-    if out.shape[0] < n:
-        out = np.concatenate([out, np.zeros((n - out.shape[0], signal.shape[1]))], axis=0)
-    return np.asarray(out, dtype=np.float64), lag
+        lag = gcc_phat(reference[:w].mean(axis=1), signal[:w].mean(axis=1), sr,
+                       max_lag_sec=_ALIGN_SEARCH_SEC).lag_int
+    return apply_lag(reference, signal, lag), lag
 
 
 def codec_distortion_db(reference: np.ndarray, decoded: np.ndarray) -> Optional[float]:

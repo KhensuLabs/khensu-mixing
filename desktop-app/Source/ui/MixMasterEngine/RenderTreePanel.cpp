@@ -4,7 +4,6 @@
 #include "../shared/FixDifferenceView.h"
 #include "../shared/PanelRunState.h"
 #include "../shared/TimelineCache.h"
-#include "../shared/PanelRunState.h"
 #include "../../IAppController.h"
 #include "../shared/KhensuTheme.h"
 #include "../shared/RevisionReportView.h"
@@ -20,6 +19,62 @@ namespace khensu {
 namespace {
 constexpr int kInfoLineH = 28; // a small button's height: Reset A/B sits on it (STU-8)
 } // namespace
+
+// ---------------------------------------------------------------------------
+// STU-14: an invisible, focusable stand-in for one painted row. It takes no
+// mouse input (the panel's mouseDown still handles clicks and the pins); it
+// gives the keyboard and a screen reader something to land on.
+// ---------------------------------------------------------------------------
+
+class RenderTreePanel::RowProxy final : public juce::Component, public juce::SettableTooltipClient {
+  public:
+    explicit RowProxy(RenderTreePanel& owner) : owner_(owner)
+    {
+        setWantsKeyboardFocus(true);
+        setInterceptsMouseClicks(false, false);
+    }
+
+    int row = -1;
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (key == juce::KeyPress::returnKey || key == juce::KeyPress::spaceKey) {
+            owner_.activateRow(row);
+            return true;
+        }
+        if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey) {
+            owner_.moveRowFocus(row, key == juce::KeyPress::upKey ? -1 : 1);
+            return true;
+        }
+        if (key == juce::KeyPress(juce::KeyPress::F10Key, juce::ModifierKeys::shiftModifier, 0)) {
+            owner_.showRowMenu(row);
+            return true;
+        }
+        return false;
+    }
+
+    void focusGained(FocusChangeType) override { repaint(); }
+    void focusLost(FocusChangeType) override { repaint(); }
+
+    void paint(juce::Graphics& g) override
+    {
+        if (!hasKeyboardFocus(false)) return;
+        g.setColour(KhensuTheme::focusRing);
+        g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.5f), 5.0f, 1.5f);
+    }
+
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
+    {
+        auto actions = juce::AccessibilityActions()
+                           .addAction(juce::AccessibilityActionType::press, [this] { owner_.activateRow(row); })
+                           .addAction(juce::AccessibilityActionType::showMenu, [this] { owner_.showRowMenu(row); });
+        return std::make_unique<juce::AccessibilityHandler>(*this, juce::AccessibilityRole::listItem,
+                                                            std::move(actions));
+    }
+
+  private:
+    RenderTreePanel& owner_;
+};
 
 RenderTreePanel::RenderTreePanel(IAppController& c) : PanelCard(c, "Render Tree")
 {
@@ -48,11 +103,13 @@ RenderTreePanel::RenderTreePanel(IAppController& c) : PanelCard(c, "Render Tree"
                                  &IRenders::removeRenderTreeListener, [this]() {
                                      syncVersions();
                                      updateResetButton();
+                                     syncRowProxies();
                                      repaint();
                                  });
     abAppliedListener_ = listen(controller_.playback(), this, &IPlayback::addAbRenderAppliedListener,
                                 &IPlayback::removeAbRenderAppliedListener, [this]() {
                                     updateResetButton();
+                                    syncRowProxies();
                                     repaint();
                                 });
 }
@@ -145,6 +202,7 @@ void RenderTreePanel::resetForSession()
     // The pins themselves are playback state, cleared with the session
     // (PlaybackService::resetForSession).
     resetAbButton_.setVisible(false);
+    syncRowProxies();
     repaint();
 }
 
@@ -225,6 +283,7 @@ void RenderTreePanel::resized()
     info.removeFromTop(28);
     auto line = info.removeFromTop(kInfoLineH);
     resetAbButton_.setBounds(line.removeFromRight(110).reduced(4, 0));
+    syncRowProxies();
 }
 
 void RenderTreePanel::setStatus(const juce::String& s)
@@ -301,6 +360,7 @@ void RenderTreePanel::applyVersions(const juce::var& response)
     if (auto* arr = response[apif::RenderVersionList::branches].getArray())
         for (const auto& b : *arr)
             branches_.add(b[apif::RenderBranch::name].toString());
+    syncRowProxies();
     repaint();
 }
 
@@ -511,6 +571,89 @@ void RenderTreePanel::mouseDown(const juce::MouseEvent& e)
     PanelCard::mouseDown(e);
 }
 
+// ---------------------------------------------------------------------------
+// STU-14: keyboard and screen-reader access
+// ---------------------------------------------------------------------------
+
+juce::String RenderTreePanel::rowSpokenName(const NodeLayout& nl) const
+{
+    const auto& tree = controller_.renders().renderTree();
+    const juce::String path = nl.index >= 0 ? tree[(size_t)nl.index].path : nl.savedPath;
+    juce::String name = juce::File(path).getFileNameWithoutExtension();
+    juce::String extra;
+    if (const auto it = versionsByPath_.find(path); it != versionsByPath_.end()) {
+        if (it->second.label.isNotEmpty()) name = it->second.label;
+        if (it->second.branch.isNotEmpty()) extra << ", " << TRANS("branch") << " " << it->second.branch;
+        if (!it->second.tags.isEmpty()) extra << ", " << TRANS("tags") << " " << it->second.tags.joinIntoString(", ");
+    }
+    if (nl.index < 0) return TRANS("Saved version") + " " + name + extra + ". " + TRANS("Press Enter to restore it.");
+    juce::String t = TRANS("Version") + " R" + juce::String(nl.index + 1) + " " + name;
+    if (nl.index == controller_.renders().currentRenderTreeNode()) t << ", " << TRANS("current version");
+    const auto pins = pinState(controller_);
+    if (nl.index == pins.aNode) t << ", " << TRANS("plays as A");
+    if (nl.index == pins.bNode) t << ", " << TRANS("plays as B");
+    return t + extra;
+}
+
+void RenderTreePanel::syncRowProxies()
+{
+    rebuildLayout();
+    // Reused by position, so the focused row keeps its focus across a rebuild.
+    while (rowProxies_.size() > layout_.size()) {
+        removeChildComponent(rowProxies_.back().get());
+        rowProxies_.pop_back();
+    }
+    while (rowProxies_.size() < layout_.size()) {
+        rowProxies_.push_back(std::make_unique<RowProxy>(*this));
+        addAndMakeVisible(*rowProxies_.back());
+    }
+    for (size_t i = 0; i < layout_.size(); ++i) {
+        auto& proxy = *rowProxies_[i];
+        const auto& nl = layout_[i];
+        proxy.row = static_cast<int>(i);
+        proxy.setBounds(0, juce::roundToInt(nl.dot.getY() - 3.0f), getWidth(), rowH_);
+        const auto spoken = rowSpokenName(nl);
+        if (proxy.getTitle() != spoken) {
+            proxy.setTitle(spoken);
+            if (auto* h = proxy.getAccessibilityHandler())
+                h->notifyAccessibilityEvent(juce::AccessibilityEvent::titleChanged);
+        }
+        proxy.setTooltip(nl.index >= 0 ? TRANS("Enter restores this version; Shift+F10 opens its menu (name, "
+                                               "branch, compare, pin as A or B).")
+                                       : TRANS("Enter restores this saved version."));
+    }
+}
+
+juce::Component* RenderTreePanel::rowProxyForTesting(int row) const noexcept
+{
+    return row >= 0 && row < static_cast<int>(rowProxies_.size()) ? rowProxies_[(size_t)row].get() : nullptr;
+}
+
+void RenderTreePanel::activateRow(int row)
+{
+    if (row < 0 || row >= static_cast<int>(layout_.size())) return;
+    const auto nl = layout_[(size_t)row];
+    if (nl.index < 0)
+        restoreSaved(nl.savedPath);
+    else
+        controller_.renders().restoreRenderTreeNode(nl.index);
+}
+
+void RenderTreePanel::moveRowFocus(int row, int delta)
+{
+    const int next = row + delta;
+    if (next >= 0 && next < static_cast<int>(rowProxies_.size())) rowProxies_[(size_t)next]->grabKeyboardFocus();
+}
+
+void RenderTreePanel::showRowMenu(int row)
+{
+    if (row < 0 || row >= static_cast<int>(layout_.size())) return;
+    const auto nl = layout_[(size_t)row];
+    if (nl.index < 0) return; // a saved version has one action: restore
+    showNodeMenu(nl.index, controller_.renders().renderTree()[(size_t)nl.index].path,
+                 rowProxies_[(size_t)row].get());
+}
+
 void RenderTreePanel::restoreSaved(const juce::String& path)
 {
     const auto sid = sessionId();
@@ -522,7 +665,7 @@ void RenderTreePanel::restoreSaved(const juce::String& path)
     setStatus(TRANS("Restored ") + juce::File(path).getFileName());
 }
 
-void RenderTreePanel::showNodeMenu(int treeIndex, const juce::String& path)
+void RenderTreePanel::showNodeMenu(int treeIndex, const juce::String& path, juce::Component* keyboardTarget)
 {
     VersionInfo v;
     if (const auto it = versionsByPath_.find(path); it != versionsByPath_.end()) v = it->second;
@@ -545,7 +688,11 @@ void RenderTreePanel::showNodeMenu(int treeIndex, const juce::String& path)
     if (!known) m.addSectionHeader(TRANS("Saving this version... try again in a moment"));
 
     juce::Component::SafePointer<RenderTreePanel> self(this);
-    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
+    // From the keyboard (STU-14) the menu opens at the focused row.
+    const auto options = keyboardTarget != nullptr
+                             ? juce::PopupMenu::Options().withTargetComponent(keyboardTarget)
+                             : juce::PopupMenu::Options().withTargetComponent(this).withMousePosition();
+    m.showMenuAsync(options,
                     [self, treeIndex, path, v](int r) {
                         if (self == nullptr || r == 0) return;
                         switch (r) {

@@ -2,6 +2,8 @@
 
 # Khensu Mixing & Mastering Suite
 
+<p align="center"><b>An explainable mixing and mastering assistant: it measures your mix, tells you what is wrong and why, and lets you hear the fix loudness-matched - all on your own machine.</b></p>
+
 <!-- Stack -->
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
@@ -14,19 +16,19 @@
 
 <!-- Size -->
 ![Genres](https://img.shields.io/badge/genres-185%20in%2014%20families-00d4aa)
-![Analyzers](https://img.shields.io/badge/analyzer%20modules-79-00d4aa)
-![Routers](https://img.shields.io/badge/API%20routers-38-00d4aa)
+![Analyzers](https://img.shields.io/badge/analyzer%20modules-82-00d4aa)
+![Routers](https://img.shields.io/badge/API%20routers-39-00d4aa)
 ![Screens](https://img.shields.io/badge/screens-11%20%7C%2090%2B%20panels-00d4aa)
-![Service API](https://img.shields.io/badge/service%20API-0.2.107-00d4aa)
-![Migrations](https://img.shields.io/badge/DB%20migrations-001%E2%80%93016-00d4aa)
+![Service API](https://img.shields.io/badge/service%20API-0.2.108-00d4aa)
+![Migrations](https://img.shields.io/badge/DB%20migrations-001%E2%80%93017-00d4aa)
 
 <!-- Verification (local runs of scripts/verify_all.ps1) -->
-![pytest](https://img.shields.io/badge/pytest-5%2C398%20passed-2ea44f)
-![Catch2](https://img.shields.io/badge/Catch2-1%2C153%20cases%20passed-2ea44f)
+![pytest](https://img.shields.io/badge/pytest-5%2C764%20passed-2ea44f)
+![Catch2](https://img.shields.io/badge/Catch2-1%2C551%20cases%20passed-2ea44f)
 ![MSVC](https://img.shields.io/badge/MSVC-%2FW4%20%2FWX%20clean-2ea44f)
 ![pluginval](https://img.shields.io/badge/pluginval-strictness%2010-2ea44f)
 ![Soak](https://img.shields.io/badge/soak-8%20h%2C%20786%20cycles%2C%200%20failed-2ea44f)
-![Last verified](https://img.shields.io/badge/last%20verified-2026--11--23-2ea44f)
+![Last verified](https://img.shields.io/badge/last%20verified-2026--11--29-2ea44f)
 
 <!-- Evidence (resources/calibration/finding_evidence.json) -->
 ![Released tracks measured](https://img.shields.io/badge/findings%20measured%20on-1%2C462%20released%20tracks-00d4aa)
@@ -37,6 +39,11 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20in%20v1.1-555555)
 ![Status](https://img.shields.io/badge/release-v1.0.5-2ea44f)
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)
+
+<p align="center">
+  <img src="resources/readme/dashboard.png" width="49%" alt="Analysis screen: readiness score, the top finding, tonal balance against 1,462 released tracks and the headline metrics">
+  <img src="resources/readme/issues.png" width="49%" alt="Issues screen: the issue queue, each finding with its fix, how often that fix cleared it on released tracks, and a preview">
+</p>
 
 **🎚️ An explainable mixing and mastering assistant that runs on your own machine.**
 
@@ -109,6 +116,9 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 - **Where you sit in your genre.** The Genre Fit card shows, for loudness, crest, brightness, tilt, low end and width, where your mix falls among released tracks of the genre - measured, with the number of tracks behind it.
 - **Trust.** Every measurement carries a value, a confidence and a quality flag. A clipped signal marks its loudness reading unreliable, and recommendations built on shaky numbers are down-weighted and say so.
 
+- **Your mix in words, and against a reference band by band.** The Genre Fit card names the mix in four plain words - tone, width, dynamics and loudness - placed by the quartiles of the released corpus, each with its reason. **Reference by Band** (experimental) compares tone, width, correlation and punch per octave with a reference, inside a ±3 dB tolerance, and gives one match score.
+- **Resonances found statistically.** A peak counts when it stands two standard deviations (and at least 3 dB) above its neighbourhood; its frequency is refined between FFT bins and its Q measured from its width. The fix is a dynamic notch that only cuts while the resonance rings, and it is never applied to a master. On the corpus it fires on 9 % of released tracks (was 14 %) and its fix clears 91 % of injected resonances.
+
 ### 📈 Seeing it
 
 - **Against released tracks, not one target line.** The tonal-balance chart draws where released tracks of the genre sit - their middle 50 % and 80 %, measured with the app's own analyzer - and colours your curve where it leaves them (orange: more energy, blue: less), each problem band labelled on the chart. Every measurement tile has a strip of dots, one per released track, with "Louder than 92 % of released Glitch Hop"; the readiness categories sit against the same spread.
@@ -134,6 +144,12 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 - **Projects and albums**: a project is one session per track in album order (a multi-file drop makes one). Export > Album shows it as a readiness board - every track's loudness, true peak, readiness and which master the album uses - beside a cross-track consistency matrix, normalisation simulation and an album master plan (DDP, cue, WAV) built from those masters.
 - **Atomic exports** of the current render, with unique file names so the render history never points at an overwritten file. Save your own export presets and write several formats in one Export.
 - **Batch per file**: analyse, fix and master each file of a folder on its own terms, with before / after numbers per file; the project board analyses, fixes and masters, or exports, every track in one go.
+
+- **Fairer A/B and tighter matching.** Every level match - the app, the live chain and the plugin - is K-weighted (BS.1770), so a brighter version is not heard as louder. A/B pairs are time-aligned by GCC-PHAT before you switch.
+- **Match EQ by least squares** against a reference, with the loudness change predicted (K-weighted) and made up, and guard rails on a master (±4 dB, Q ≤ 1.5).
+- **Limiter with a two-stage auto release** (fast for transients, slower for sustained gain reduction) and a stereo link the app suggests from the correlation.
+- **Every delivery target in one file** (`resources/targets/delivery_targets.json`): loudness, true peak, playback policy and advisory peak-to-loudness and low-end correlation, each with its source, with 30 s of hysteresis so a target does not flicker. Deezer is in it; Apple Music and Amazon turn quiet tracks up.
+- **Stems and low end.** Stem balance can target a reference instead of the genre (experimental), and a kick/bass phase rotation finds the angle that adds the most low end.
 
 ### 🎤 Vocals, assistant and forensics
 

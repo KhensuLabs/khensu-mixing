@@ -48,6 +48,7 @@ struct ServiceFixture {
         sessions.attachStore(
             SessionService::openStore(tmp.file.getChildFile("khensu.db").getFullPathName().toStdString(), 1).manager);
         playback = std::make_unique<PlaybackService>(work, sessions, stems, analysis);
+        playback->setAlignFetcher([](const juce::var&) -> std::optional<juce::var> { return std::nullopt; });
     }
     ~ServiceFixture() { playback.reset(); }
 };

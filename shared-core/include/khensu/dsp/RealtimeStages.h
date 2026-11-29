@@ -10,8 +10,9 @@
 // Against the offline renderer (ChainProcessor / ExtendedChainStages), whose
 // zero-phase stages need the whole file:
 //   RealtimeEqBand   PeakFilter / LowShelfFilter / HighShelfFilter with the
-//                    same RBJ designs (juce::dsp::IIR::ArrayCoefficients, which
-//                    pedalboard runs too), plus a notch and a 12 dB/oct high-
+//                    renderer's designs (IirDesign.h eqBand: matched by
+//                    default, the RBJ cookbook with setDesign(Vintage) - MH-1),
+//                    plus a notch and a 12 dB/oct high-
 //                    or low-pass; a channel mode (stereo / mid / side, as the
 //                    MidSideProcessor's bells); and a dynamic mode - a causal,
 //                    self-keyed DynamicEQ: the band's own signal (a band-pass
@@ -21,26 +22,32 @@
 //                    overrides it). The gain is
 //                    re-designed every kControlSamples (the plugin's control
 //                    block), so attack is no faster than that (~0.7 ms at
-//                    48 kHz). A band in stereo, static mode runs exactly the
-//                    filter the plugin's v4 bands ran (one juce::dsp IIR
-//                    filter per channel, same coefficients), so an old
-//                    session sounds bit-for-bit the same.
+//                    48 kHz). A band in stereo, static mode with the vintage
+//                    design runs exactly the filter the plugin's v4 bands ran
+//                    (one juce::dsp IIR filter per channel, same
+//                    coefficients), so an old session sounds bit-for-bit the
+//                    same.
 //   BassMono         BassMonoMaker, causally: the side's LR4 (2 x Butterworth)
 //                    high band is kept, its low band dropped; the mid runs
 //                    through the matching 2nd-order all-pass (LR4 low + high
 //                    = that all-pass), so the image above the crossover keeps
 //                    its phase.
 //   StereoWidth      StereoWidener: side x width, ramped per sample.
-//   Saturation       TapeSaturation's curve ((1 - warmth) tanh(d x) + warmth
-//                    (tanh(d x + 0.25) - tanh(0.25))), its 5 Hz DC blocker,
-//                    mix and output trim - without the 4x FIR oversampling,
-//                    which adds latency: first-order antiderivative anti-
-//                    aliasing instead (half a sample of delay on the wet path).
+//   Saturation       TapeSaturation's curve library (SaturationCurves.h:
+//                    curve, warmth, auto gain, soft clip), its 5 Hz DC
+//                    blocker, mix and output trim - without the 4x FIR
+//                    oversampling, which adds latency: first-order
+//                    antiderivative anti-aliasing instead (half a sample of
+//                    delay on the wet path; the soft clip's excess over the
+//                    identity is anti-aliased the same way and added, so it
+//                    adds no further delay).
 //   TransientShaper  TransientShaper: the same linked detector (mean |x|), a
 //                    1 ms / 10 ms and an attack / release follower, gain =
 //                    sustain + (attack - sustain) clip((fast - slow) / slow).
 // THREAD_CONTEXT(AudioThread) for process(); prepare() on the message thread.
 #include <juce_dsp/juce_dsp.h>
+#include <khensu/dsp/SaturationCurves.h>
+#include <khensu/dsp/IirDesign.h>
 
 #include <algorithm>
 #include <array>
@@ -120,6 +127,15 @@ class RealtimeEqBand {
         if (detectorMoved) updateDetector();
     }
 
+    /// MH-1: the bell / shelf design (matched by default). Re-designs now.
+    void setDesign(EqDesign design) noexcept
+    {
+        if (design == design_) return;
+        design_ = design;
+        applyDesign(designFor(type_, freq_, q_, gainDb_ - appliedReductionDb_));
+    }
+    EqDesign design() const noexcept { return design_; }
+
     void setDynamics(const Dynamics& dynamics) noexcept
     {
         const bool timesMoved = dynamics.attackMs != dyn_.attackMs || dynamics.releaseMs != dyn_.releaseMs;
@@ -147,6 +163,10 @@ class RealtimeEqBand {
     {
         const int nch = std::min(numChannels, numChannels_);
         if (nch <= 0 || numSamples <= 0) return;
+        // MH-1: a static bell / shelf at 0 dB is an exact bypass (the mid /
+        // side split would otherwise round the signal).
+        if (!dynamicActive() && gainDb_ == 0.0f && (type_ == Type::Bell || type_ == Type::LowShelf || type_ == Type::HighShelf))
+            return;
         const bool ms = channels_ != Channels::Stereo && nch >= 2;
         if (!dynamicActive() && !ms) {
             // The v4 path: one juce IIR filter per channel over the block.
@@ -189,14 +209,23 @@ class RealtimeEqBand {
         }
     }
 
-    /// RBJ coefficients of `type` ([b0, b1, b2, a0, a1, a2]); frequency
-    /// clamped to [10 Hz, 0.45 x the rate], q to >= 0.05.
+    /// Coefficients of `type` ([b0, b1, b2, a0, a1, a2]); frequency clamped
+    /// to [10 Hz, 0.45 x the rate], q to >= 0.05. Bells and shelves follow
+    /// design() (the vintage design is JUCE's RBJ, as the v4 bands ran).
     std::array<float, 6> designFor(Type type, float freqHz, float q, float gainDb) const noexcept
     {
         using AC = juce::dsp::IIR::ArrayCoefficients<float>;
         const float f = std::clamp(freqHz, 10.0f, static_cast<float>(sampleRate_ * 0.45));
         const float qq = std::max(0.05f, q);
         const float gain = juce::Decibels::decibelsToGain(gainDb);
+        if (design_ == EqDesign::Matched && (type == Type::Bell || type == Type::LowShelf || type == Type::HighShelf)) {
+            const auto shape = type == Type::LowShelf ? EqShape::LowShelf
+                               : type == Type::HighShelf ? EqShape::HighShelf
+                                                         : EqShape::Peak;
+            const auto c = eqBand(shape, EqDesign::Matched, sampleRate_, f, qq, gainDb);
+            return {static_cast<float>(c.b0), static_cast<float>(c.b1), static_cast<float>(c.b2), 1.0f,
+                    static_cast<float>(c.a1), static_cast<float>(c.a2)};
+        }
         switch (type) {
         case Type::LowShelf:
             return AC::makeLowShelf(sampleRate_, f, qq, gain);
@@ -282,6 +311,7 @@ class RealtimeEqBand {
     double sampleRate_ = 44100.0;
     int numChannels_ = 2;
     Type type_ = Type::Bell;
+    EqDesign design_ = EqDesign::Matched;
     Channels channels_ = Channels::Stereo;
     float freq_ = 1000.0f, q_ = 1.0f, gainDb_ = 0.0f;
     Dynamics dyn_;
@@ -377,7 +407,9 @@ class RealtimeStereoWidth {
 
     void process(float* const* channels, int numChannels, int numSamples, float width) noexcept
     {
-        if (numChannels < 2 || numSamples <= 0) {
+        // Unity and not ramping: an exact bypass (mid + side does not round
+        // back to l).
+        if (numChannels < 2 || numSamples <= 0 || (width == 1.0f && current_ == 1.0f)) {
             current_ = width;
             return;
         }
@@ -407,6 +439,9 @@ class RealtimeSaturation {
         float warmth = 0.5f;
         float mix = 1.0f;
         float trimDb = 0.0f;
+        int curve = 0;         ///< saturation::curveIndex (SaturationCurves.h)
+        bool softClip = false; ///< soft clip near 0 dBFS on top of the curve
+        bool autoGain = true;  ///< unity small-signal gain at any drive
     };
 
     void prepare(double sampleRate)
@@ -419,65 +454,70 @@ class RealtimeSaturation {
     void reset() noexcept
     {
         u1_.fill(0.0);
+        v1_.fill(0.0);
         dcIn1_.fill(0.0);
         dcOut1_.fill(0.0);
     }
 
     void process(float* const* channels, int numChannels, int numSamples, const Settings& s) noexcept
     {
+        namespace sat = saturation;
         const int nch = std::min(numChannels, kRealtimeMaxChannels);
         const double drive = std::pow(10.0, static_cast<double>(s.driveDb) / 20.0);
         const double warmth = std::clamp(static_cast<double>(s.warmth), 0.0, 1.0);
         const double mix = std::clamp(static_cast<double>(s.mix), 0.0, 1.0);
         const double trim = std::pow(10.0, static_cast<double>(s.trimDb) / 20.0);
+        const int curve = std::clamp(s.curve, 0, sat::kNumCurves - 1);
+        const double makeup = sat::makeupGain(curve, warmth, drive, s.autoGain);
         for (int c = 0; c < nch; ++c) {
             const auto k = static_cast<size_t>(c);
             float* x = channels[c];
-            double u1 = u1_[k], in1 = dcIn1_[k], out1 = dcOut1_[k];
+            double u1 = u1_[k], v1 = v1_[k], in1 = dcIn1_[k], out1 = dcOut1_[k];
             for (int i = 0; i < numSamples; ++i) {
                 const double dry = static_cast<double>(x[i]);
                 const double u = drive * dry;
                 const double du = u - u1;
-                const double shaped = std::abs(du) > 1.0e-6
-                                          ? (antiderivative(u, warmth) - antiderivative(u1, warmth)) / du
-                                          : curve(0.5 * (u + u1), warmth);
+                double shaped = makeup * (std::abs(du) > 1.0e-6
+                                              ? (sat::shapeIntegral(curve, warmth, u)
+                                                 - sat::shapeIntegral(curve, warmth, u1))
+                                                    / du
+                                              : sat::shape(curve, warmth, 0.5 * (u + u1)));
+                if (s.softClip) {
+                    // The clip's excess over the identity (zero below the
+                    // knee), anti-aliased the same way on the curve's
+                    // output: same half-sample delay, so the sum stays
+                    // aligned with the curve term.
+                    const double v = makeup * sat::shape(curve, warmth, u);
+                    const double dv = v - v1;
+                    shaped += std::abs(dv) > 1.0e-6
+                                  ? (sat::softClipExcessIntegral(v) - sat::softClipExcessIntegral(v1)) / dv
+                                  : sat::softClipExcess(0.5 * (v + v1));
+                    v1 = v;
+                }
                 u1 = u;
                 const double dc = shaped - in1 + dcPole_ * out1;
                 in1 = shaped;
                 out1 = dc;
                 x[i] = static_cast<float>(dry * (1.0 - mix) + dc * trim * mix);
             }
+            if (!s.softClip) v1 = makeup * sat::shape(curve, warmth, u1); // ready for a switch-on
             // A non-finite input (contained by the caller) must not stick here.
             u1_[k] = std::isfinite(u1) ? u1 : 0.0;
+            v1_[k] = std::isfinite(v1) ? v1 : 0.0;
             dcIn1_[k] = std::isfinite(in1) ? in1 : 0.0;
             dcOut1_[k] = std::isfinite(out1) ? out1 : 0.0;
         }
     }
 
-    /// The static curve (TapeSaturator's shaper).
-    static double curve(double u, double warmth) noexcept
+    /// The static curve (TapeSaturator's shaper, before any auto gain).
+    static double curve(double u, double warmth, int curveIndex = 0) noexcept
     {
-        return (1.0 - warmth) * std::tanh(u) + warmth * (std::tanh(u + kBias) - std::tanh(kBias));
+        return saturation::shape(curveIndex, warmth, u);
     }
 
   private:
-    static constexpr double kBias = 0.25;
-
-    /// log(cosh(u)), stable for large |u|.
-    static double logCosh(double u) noexcept
-    {
-        const double a = std::abs(u);
-        return a + std::log1p(std::exp(-2.0 * a)) - 0.69314718055994530942;
-    }
-
-    /// The curve's antiderivative.
-    static double antiderivative(double u, double warmth) noexcept
-    {
-        return (1.0 - warmth) * logCosh(u) + warmth * (logCosh(u + kBias) - std::tanh(kBias) * u);
-    }
-
     double sampleRate_ = 44100.0, dcPole_ = 0.0;
-    std::array<double, kRealtimeMaxChannels> u1_{}, dcIn1_{}, dcOut1_{};
+    std::array<double, kRealtimeMaxChannels> u1_{}, v1_{}, dcIn1_{}, dcOut1_{};
 };
 
 /// TransientShaper (see the header comment).

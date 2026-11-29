@@ -41,9 +41,11 @@ struct FixBatchResult {
 
 /// Maps `recs` in order at `amount` over `base` (plain values before any of
 /// them). With `requireSafe`, findings not marked safe_to_auto_apply are
-/// skipped.
+/// skipped. `target` Master applies the master guard rails (EQ-FIT,
+/// mixerchain::FixTarget).
 FixBatchResult combineFixes(const std::vector<Recommendation>& recs, float amount,
-                            const std::function<float(const std::string&)>& base, bool requireSafe);
+                            const std::function<float(const std::string&)>& base, bool requireSafe,
+                            mixerchain::FixTarget target = mixerchain::FixTarget::Mix);
 
 /// STU-17: a generated mixer-chain recipe mapped onto the built-in chain
 /// (mixerchain::mapRecipeToDsp), in Apply all's shape so the editor's apply

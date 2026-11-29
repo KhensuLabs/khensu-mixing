@@ -5,6 +5,8 @@
 #include <khensu/dsp/RealtimeStages.h>
 
 #include <array>
+#include <atomic>
+#include <memory>
 
 namespace khensu {
 
@@ -120,7 +122,35 @@ class CopilotCorrectiveDsp final {
         std::atomic<float>* bassMonoFreq = nullptr;
         std::atomic<float>* widthOn = nullptr;
         std::atomic<float>* widthAmount = nullptr;
+        // MH-1 (state v6). Null = the matched EQ design.
+        std::atomic<float>* eqVintage = nullptr;
+        // State v6: the saturation character (SaturationCurves.h) and its
+        // oversampling (0 = off: ADAA, 1 = 2x, 2 = 4x). Null = classic, no
+        // soft clip, auto gain on, no oversampling.
+        std::atomic<float>* satCurve = nullptr;
+        std::atomic<float>* satSoftClip = nullptr;
+        std::atomic<float>* satAutoGain = nullptr;
+        std::atomic<float>* satOversampling = nullptr;
     };
+
+    /// The most latency the saturation's oversampling can add (samples);
+    /// the chain dry/wet mixer is built for it.
+    static constexpr int kMaxChainLatency = 256;
+    /// The latency the chain adds with oversampling choice `choice` (0 off,
+    /// 1 = 2x, 2 = 4x): the linear-phase half-band filters' delay rounded up
+    /// to whole samples (exactly, see prepareToPlay), measured in
+    /// prepareToPlay (0 before it). Any thread.
+    int latencyForOversampling(int choice) const noexcept
+    {
+        return osLatency_[static_cast<size_t>(juce::jlimit(0, 2, choice))].load(std::memory_order_relaxed);
+    }
+    /// The latency for the bound oversampling parameter's current value.
+    int pendingLatencySamples() const noexcept;
+    /// The latency the audio path has right now (what the last process()
+    /// ran with). Every path through the chain - the saturation on or off,
+    /// the stage fades, the chain dry/wet - is delayed by it, so toggling a
+    /// stage never combs. Any thread.
+    int activeLatencySamples() const noexcept { return activeLatency_.load(std::memory_order_relaxed); }
 
     /// De-esser ratio above the threshold (fixed 4:1) and envelope times.
     static constexpr float kDeessRatio = 4.0f;
@@ -204,6 +234,37 @@ class CopilotCorrectiveDsp final {
     std::array<int, kNumBands> bandMode_{}; ///< and its channels
     dsp::RealtimeTransientShaper transient_;
     dsp::RealtimeSaturation saturation_;
+    /// State v6: the saturation at 2x / 4x (linear-phase FIR half-bands,
+    /// integer latency), built in prepareToPlay; the stage runs through the
+    /// active one even while faded out, so the chain's latency stays put.
+    std::unique_ptr<juce::dsp::Oversampling<float>> satOs2_, satOs4_;
+    dsp::RealtimeSaturation satOsStage_; ///< the curve at the oversampled rate
+    juce::AudioBuffer<float> satOsDry_;  ///< fade scratch at the oversampled rate
+    int activeOs_ = 0;                   ///< audio thread: the choice the path runs
+    std::array<std::atomic<int>, 3> osLatency_{};
+    static constexpr int kMaxOsPad = 3; ///< whole oversampled samples (< one base sample at 4x)
+    std::array<int, 3> osPadSamples_{};
+    std::array<std::array<float, kMaxOsPad>, 2> osPadHistory_{};
+    void padOversampled(juce::dsp::AudioBlock<float>& up) noexcept;
+    std::atomic<int> activeLatency_{0};
+    void updateOversampling() noexcept;
+    dsp::RealtimeSaturation::Settings saturationSettings() const noexcept;
+    /// The saturation's curve, soft clip and auto gain: the bound values
+    /// (wanted) and the ones the stage runs (adopted at its dry point).
+    struct SatShape {
+        int curve = 0;
+        bool softClip = false;
+        bool autoGain = true;
+        bool operator==(const SatShape& o) const noexcept
+        {
+            return curve == o.curve && softClip == o.softClip && autoGain == o.autoGain;
+        }
+    };
+    SatShape wantedSatShape() const noexcept;
+    SatShape satShape_;
+    /// Output fade around an oversampling switch (the chain's delay moves).
+    StageFade osGate_;
+    int osGateHold_ = 0; ///< samples to stay silent after the switch, before fading in
     dsp::RealtimeBassMono bassMono_;
     dsp::RealtimeStereoWidth width_;
     juce::dsp::Compressor<float> comp_;
@@ -211,6 +272,12 @@ class CopilotCorrectiveDsp final {
     juce::dsp::Compressor<float> compLow_, compMid_, compHigh_;
     juce::dsp::Gain<float> outGain_;
     juce::dsp::DryWetMixer<float> dryWet_;
+    /// State v6: the chain dry side's delay while the saturation oversamples
+    /// - an exact integer ring we own (the mixer's own wet-latency line
+    /// interpolates, which is not bit-exact even at 0 delay), unused at 0.
+    juce::AudioBuffer<float> chainDryRing_, chainDryDelayed_;
+    int chainDryPos_ = 0;
+    void delayChainDry(const juce::dsp::AudioBlock<float>& in, int latency) noexcept;
     double sampleRate_ = 44100.0;
     int preparedChannels_ = 2;
     // JUCE's process spec is a host contract. Keep the maximum block size so

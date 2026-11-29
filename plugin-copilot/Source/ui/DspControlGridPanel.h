@@ -24,7 +24,8 @@ class KhensuCopilotProcessor;
 // STU-10: Page::More is the same grid for the state-v5 stages - EQ bands
 // 4-6, the selected band's filter kind / channels / dynamics (a band
 // selector rebinds those controls to bands 1-6), the transient shaper,
-// saturation, bass mono and width.
+// saturation, bass mono and width; state v6 adds the saturation's character
+// row (soft clip, curve, oversampling, auto gain).
 class DspControlGridPanel final : public juce::Component, private juce::Timer {
   public:
     enum class Page { Core, More };
@@ -86,6 +87,7 @@ class DspControlGridPanel final : public juce::Component, private juce::Timer {
         bool shapeUnderToggle = false; ///< the next shape goes under the switch
         bool headSelector = false;     ///< the band selector instead of a switch (Page::More)
         int cellShapes = 0;            ///< shapes laid out in knob cells before the knobs
+        bool autoGainCell = false;     ///< the saturation's auto gain switch after them (Page::More)
     };
     std::vector<RowSpec> rows_;
 
@@ -98,6 +100,8 @@ class DspControlGridPanel final : public juce::Component, private juce::Timer {
     std::vector<bool> lastAiFlags_;
     /// Page::More: which band the selected-band controls follow.
     juce::ComboBox bandSelector_;
+    ToggleRow eqVintage_; ///< MH-1: the bands' design (Page::More only)
+    ToggleRow satAutoGain_; ///< state v6: the saturation's auto gain (Page::More only)
     int selectedBand_ = 1;
     size_t firstBandKnob_ = 0, bandToggle_ = 0, firstBandShape_ = 0;
     /// Row rectangles from the last layout, for the separators.
@@ -109,6 +113,33 @@ class DspControlGridPanel final : public juce::Component, private juce::Timer {
     /// Live reduction histories (newest last), filled by the timer.
     static constexpr size_t kHistory = 90;
     std::vector<float> limiterHistory_, deessHistory_;
+
+    /// The suggested limiter stereo link (dsp::suggestedStereoLink) from the
+    /// track's average L/R correlation, shown as a hint in the limiter row -
+    /// never applied to lim_link. Page::Core only.
+    void updateLinkSuggestion();
+    static constexpr int kLimiterRow = 9;              ///< rows_ index of the limiter (Page::Core)
+    static constexpr double kLinkAverageSeconds = 20.0; ///< correlation average time constant
+    static constexpr double kLinkMinSignalSeconds = 3.0; ///< playing time before a suggestion
+    static constexpr float kLinkSignalFloorLufs = -60.0f; ///< below this short-term level nothing counts
+    size_t limLinkKnob_ = static_cast<size_t>(-1);
+    double correlationAverage_ = 0.0;
+    long long correlationTicks_ = 0;
+    juce::String linkHint_;
+    juce::Rectangle<int> linkHintBounds_;
+
+    /// T3-C: the Out Gain knob's recommended range - the gain that would land
+    /// the session's loudness window from the live short-term loudness
+    /// (outputGainRangeForTarget), averaged while something plays. Drawn on
+    /// the knob and named in its tooltip; never applied. Page::Core only.
+    void updateGainRange();
+    static constexpr double kGainAverageSeconds = 10.0;   ///< loudness average time constant
+    static constexpr double kGainMinSignalSeconds = 3.0;  ///< playing time before a range
+    size_t outGainKnob_ = static_cast<size_t>(-1);
+    double preGainLufsAverage_ = 0.0; ///< short-term loudness less the out gain, averaged
+    double gainPlayingSeconds_ = 0.0;
+    double lastGainTick_ = 0.0;
+    juce::String gainRangeText_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DspControlGridPanel)
 };

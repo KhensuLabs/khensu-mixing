@@ -83,3 +83,95 @@ def test_network_paths_are_refused(client, tmp_path):
     assert r.status_code == 403
     bad = dict(stems, vocals=r"\\attacker\share\v.wav")
     assert client.post("/copilot/stem_rebalance/suggest", json={"stems": bad}).status_code == 403
+
+
+# --- Reference target (separation mocked) -----------------------------------
+
+def _fake_demucs(tmp_path, amps, calls):
+    """A stand-in for separator.separate_stems_demucs writing stems at ``amps``."""
+    def fake(file_path, output_dir, progress_cb=None, on_error=None, fallback_reason=None):
+        calls.append(file_path)
+        out = {}
+        for name, freq in (("vocals", 440.0), ("drums", 120.0), ("bass", 60.0), ("other", 900.0)):
+            t = np.arange(SR) / SR
+            x = amps[name] * np.sin(2 * np.pi * freq * t)
+            p = f"{output_dir}/{name}.wav"
+            sf.write(p, np.stack([x, x]).T.astype(np.float32), SR, subtype="FLOAT")
+            out[name] = p
+        if progress_cb is not None:
+            progress_cb(1.0)
+        out["model"] = "htdemucs"
+        return out
+    return fake
+
+
+def _reference_file(tmp_path, name="ref.wav", seed=1):
+    p = tmp_path / name
+    sf.write(str(p), (0.1 * np.random.default_rng(seed).standard_normal((SR, 2))).astype(np.float32), SR)
+    return str(p)
+
+
+def test_reference_target_is_separated_once_and_measured(tmp_path, monkeypatch):
+    from khensu_services.analysis import separator
+    from khensu_services.copilot import stem_rebalance as sr
+    calls = []
+    # Equal amplitudes -> equal shares in the reference.
+    monkeypatch.setattr(separator, "demucs_unavailable_reason", lambda: None)
+    monkeypatch.setattr(separator, "separate_stems_demucs",
+                        _fake_demucs(tmp_path, dict.fromkeys(("vocals", "drums", "bass", "other"), 0.1), calls))
+    ref = _reference_file(tmp_path)
+    assert sr.cached_reference_balance(ref) is None
+    bal = sr.reference_balance(ref)
+    assert bal["separator"] == "demucs"
+    assert all(abs(v - 0.25) < 1e-3 for v in bal["shares"].values())
+    assert sr.reference_balance(ref) == bal and len(calls) == 1      # disk tier: separated once
+    assert sr.cached_reference_balance(ref) == bal
+
+    stems, _ = _stems(tmp_path, vocal_amp=0.05)        # vocals quieter than the reference's
+    out = sr.suggest(stems, "pop", bal)
+    assert out["available"] and out["target"] == "reference"
+    assert out["reference_separation"] == "demucs:htdemucs"
+    assert out["gains_db"]["vocals"] > 0.0
+    assert abs(out["target_share"]["vocals"] - 0.25) < 1e-3
+    assert sr.suggest(stems, "pop")["target"] == "genre"
+
+
+def test_reference_target_needs_demucs(tmp_path, monkeypatch):
+    import pytest
+    from khensu_services.analysis import separator
+    from khensu_services.copilot import stem_rebalance as sr
+    monkeypatch.setattr(separator, "demucs_unavailable_reason", lambda: "not installed")
+    with pytest.raises(sr.ReferenceSeparationUnavailable):
+        sr.reference_balance(_reference_file(tmp_path))
+
+
+def test_reference_routes(client, tmp_path, monkeypatch):
+    import time
+    from khensu_services.analysis import separator
+    monkeypatch.setattr(separator, "demucs_unavailable_reason", lambda: None)
+    calls = []
+    monkeypatch.setattr(separator, "separate_stems_demucs",
+                        _fake_demucs(tmp_path, {"vocals": 0.2, "drums": 0.1, "bass": 0.1, "other": 0.1}, calls))
+    stems, _ = _stems(tmp_path)
+    ref = _reference_file(tmp_path)
+    body = {"stems": stems, "genre_id": "pop", "reference_path": ref}
+    # Not separated yet: the synchronous route says so.
+    assert client.post("/copilot/stem_rebalance/suggest", json=body).status_code == 409
+    r = client.post("/copilot/stem_rebalance/suggest/start", json=body)
+    assert r.status_code == 200, r.text
+    job_id = r.json()["job_id"]
+    for _ in range(200):
+        st = client.get(f"/copilot/stem_rebalance/suggest/status/{job_id}").json()
+        if st["status"] in ("completed", "failed", "cancelled"):
+            break
+        time.sleep(0.05)
+    assert st["status"] == "completed", st
+    assert st["result"]["target"] == "reference" and st["result"]["gains_db"]["vocals"] > 0.0
+    # Stored now: the synchronous route answers from the disk tier.
+    r = client.post("/copilot/stem_rebalance/suggest", json=body)
+    assert r.status_code == 200 and r.json()["target"] == "reference" and len(calls) == 1
+    # Without Demucs and nothing stored, start is a 503.
+    monkeypatch.setattr(separator, "demucs_unavailable_reason", lambda: "not installed")
+    other = _reference_file(tmp_path, "ref2.wav", seed=2)   # new bytes: not stored
+    r = client.post("/copilot/stem_rebalance/suggest/start", json={**body, "reference_path": other})
+    assert r.status_code == 503

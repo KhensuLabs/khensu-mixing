@@ -18,6 +18,7 @@ LLM pool so a slow model call can never starve DSP work.
 """
 import asyncio
 import os
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Depends, BackgroundTasks, HTTPException, Query
@@ -47,11 +48,46 @@ from khensu_services.common.local_paths import local_path_guard
 from khensu_services.version import SERVICE_VERSION
 
 
+#: Set once the warm-start thread has imported the heavy shared stacks.
+#: Two threads importing scipy for the first time at once can trip CPython's
+#: import-deadlock guard ("cannot import name ... from partially initialized
+#: module"): a /analyze/drums arriving during warm-start failed that way on a
+#: cold launch. Requests other than /health wait for this (bounded), so the
+#: first imports happen on one thread. Not done in the lifespan itself: these
+#: imports take 1-5 s and /health must answer at once.
+_heavy_imports_ready = threading.Event()
+_warm_start_started = threading.Event()
+_HEAVY_IMPORT_WAIT_S = 30.0
+
+
+def _import_heavy_stacks() -> None:
+    import importlib
+    for name in ("numpy", "scipy", "scipy.signal", "scipy.stats", "librosa", "librosa.beat",
+                 "librosa.feature", "librosa.onset", "pyloudnorm"):
+        importlib.import_module(name)
+
+
+async def _await_heavy_imports() -> None:
+    """Hold a request while warm-start is still importing (see above)."""
+    if not _warm_start_started.is_set() or _heavy_imports_ready.is_set():
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _HEAVY_IMPORT_WAIT_S
+    while not _heavy_imports_ready.is_set() and loop.time() < deadline:
+        await asyncio.sleep(0.05)
+
+
 def _warm_start():
     """Preload python modules and run a dummy analysis to warm start the service."""
     import logging
     logger = logging.getLogger("khensu_services.warm_start")
     logger.warning("Initializing Khensu services warm-start sequence...")
+    try:
+        _import_heavy_stacks()
+    except Exception as e:  # noqa: BLE001 - a failed import surfaces in the route that needs it
+        logger.error(f"Warm-start import failed: {e}")
+    finally:
+        _heavy_imports_ready.set()
     try:
         import numpy as np
         import librosa
@@ -89,8 +125,9 @@ async def _lifespan(app: FastAPI):
     readiness probe should not wait for it. The first analysis request may be
     slower if it lands before warm-up completes; that's the right trade-off.
     """
-    import threading
-    threading.Thread(target=_warm_start, name="khensu-warm-start", daemon=True).start()
+    if not _warm_start_started.is_set():
+        _warm_start_started.set()
+        threading.Thread(target=_warm_start, name="khensu-warm-start", daemon=True).start()
     # REFS-1: the reference folders marked "rescan on launch" (delayed timer).
     from khensu_services.analysis.router_reference_scan import schedule_launch_rescan
     _rescan_timer = schedule_launch_rescan()
@@ -191,6 +228,9 @@ class _RequestGateMiddleware:
             except HTTPException as exc:
                 await _reply(scope, receive, send, exc.status_code, exc.detail)
                 return
+
+        if path not in {"/health", "/shutdown"}:
+            await _await_heavy_imports()
 
         content_length = headers.get("content-length")
         if content_length is not None:

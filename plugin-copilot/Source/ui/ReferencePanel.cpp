@@ -257,8 +257,7 @@ void ReferencePanel::paintDynamics(juce::Graphics& g, juce::Rectangle<int> area)
 {
     using P = PluginLookAndFeel;
     if (area.isEmpty()) return;
-    g.setColour(P::bgPanel);
-    g.fillRoundedRectangle(area.toFloat(), ui::studio::kRadius);
+    P::drawGlassPanel(g, area.toFloat(), ui::studio::kRadius); // LG-16
     area = area.reduced(8, 6);
     g.setColour(P::textMuted);
     g.setFont(ui::Palette::uiFont(ui::studio::kLabelSize, juce::Font::bold));
@@ -312,8 +311,7 @@ void ReferencePanel::paintTonal(juce::Graphics& g, juce::Rectangle<int> area) co
 {
     using P = PluginLookAndFeel;
     if (area.isEmpty()) return;
-    g.setColour(P::bgPanel);
-    g.fillRoundedRectangle(area.toFloat(), ui::studio::kRadius);
+    P::drawGlassPanel(g, area.toFloat(), ui::studio::kRadius); // LG-16
     area = area.reduced(8, 6);
     g.setColour(P::textMuted);
     g.setFont(ui::Palette::uiFont(ui::studio::kLabelSize, juce::Font::bold));

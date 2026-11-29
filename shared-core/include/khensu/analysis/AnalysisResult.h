@@ -218,6 +218,14 @@ struct AnalysisResult {
         float hz = 0.0f;
         float db = 0.0f;         ///< absolute magnitude in dB at this frequency
         float prominence = 0.0f; ///< prominence above surrounding spectrum (dB)
+        /// RES-1: the peak's Q from its width at half its dB height (nullopt:
+        /// unmeasured, e.g. an older service).
+        std::optional<float> q;
+        /// RES-1: the band's typical (median) RMS level in dBFS between the
+        /// half-height edges; sets the dynamic notch's threshold.
+        std::optional<float> level_db;
+        /// RES-1: the prominence's z-score against the bands around it.
+        std::optional<float> z_score;
     };
 
     struct ResonanceData {

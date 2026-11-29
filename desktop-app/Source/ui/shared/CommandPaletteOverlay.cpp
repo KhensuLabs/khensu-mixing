@@ -225,7 +225,7 @@ void CommandPaletteOverlay::paint(juce::Graphics& g)
         const bool sel = (idx == selected_);
         if (sel) {
             g.setColour(KhensuTheme::accentTeal.withAlpha(0.14f));
-            g.fillRoundedRectangle(row.toFloat().reduced(2.0f, 3.0f), 6.0f);
+            g.fillRoundedRectangle(row.toFloat().reduced(2.0f, 3.0f), KhensuTheme::radiusInset);
             g.setColour(KhensuTheme::accentTeal);
             g.fillRoundedRectangle((float)row.getX(), (float)row.getY() + 6.0f, 3.0f, (float)row.getHeight() - 12.0f,
                                    1.5f);

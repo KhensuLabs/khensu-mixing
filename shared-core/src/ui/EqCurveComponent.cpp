@@ -4,6 +4,7 @@
 // for why this doesn't use desktop-app's full KhensuLookAndFeel.
 // THREAD_CONTEXT(UIThread)
 #include <khensu/ui/EqCurveComponent.h>
+#include <khensu/dsp/IirDesign.h>
 #include <khensu/ui/ChartKit.h>
 #include <khensu/ui/KhensuPalette.h>
 #include <cmath>
@@ -37,7 +38,8 @@ float EqCurveComponent::peakingMagnitudeDb(float fc, float gain_db, float Q, flo
 }
 
 // ---------------------------------------------------------------------------
-// RBJ "Audio EQ Cookbook" digital biquad magnitude for any band type
+// The digital magnitude of a band: bells / shelves as the renderer designs
+// them (IirDesign.h), HPF / LPF as RBJ "Audio EQ Cookbook" biquads
 // ---------------------------------------------------------------------------
 float EqCurveComponent::bandMagnitudeDb(const EqBand& band, float hz, double sampleRate) noexcept
 {
@@ -49,38 +51,29 @@ float EqCurveComponent::bandMagnitudeDb(const EqBand& band, float hz, double sam
     const double f0 = std::min(static_cast<double>(band.hz), nyquist * 0.999);
     const double f = std::min(static_cast<double>(hz), nyquist * 0.9999);
 
-    const double A = std::pow(10.0, static_cast<double>(band.gain_db) / 40.0);
+    if (band.type == EqBandType::Peak || band.type == EqBandType::LowShelf || band.type == EqBandType::HighShelf) {
+        // MH-1: the renderer's own design (it holds the corner below 0.45 x the rate).
+        const auto shape = band.type == EqBandType::LowShelf    ? dsp::EqShape::LowShelf
+                           : band.type == EqBandType::HighShelf ? dsp::EqShape::HighShelf
+                                                                : dsp::EqShape::Peak;
+        const auto c = dsp::eqBand(shape, band.vintage ? dsp::EqDesign::Vintage : dsp::EqDesign::Matched, fs,
+                                   std::min(static_cast<double>(band.hz), fs * 0.45), static_cast<double>(band.q),
+                                   static_cast<double>(band.gain_db));
+        const double m = dsp::magnitudeAt(c, f, fs);
+        if (!(m > 0.0)) return -120.0f;
+        return static_cast<float>(std::max(-120.0, 20.0 * std::log10(m)));
+    }
+
     const double w0 = 2.0 * kPi * f0 / fs;
     const double cw = std::cos(w0);
     const double alpha = std::sin(w0) / (2.0 * static_cast<double>(band.q));
-    const double sqA2a = 2.0 * std::sqrt(A) * alpha;
 
     double b0 = 1.0, b1 = 0.0, b2 = 0.0, a0 = 1.0, a1 = 0.0, a2 = 0.0;
     switch (band.type) {
         case EqBandType::Peak:
-            b0 = 1.0 + alpha * A;
-            b1 = -2.0 * cw;
-            b2 = 1.0 - alpha * A;
-            a0 = 1.0 + alpha / A;
-            a1 = -2.0 * cw;
-            a2 = 1.0 - alpha / A;
-            break;
         case EqBandType::LowShelf:
-            b0 = A * ((A + 1.0) - (A - 1.0) * cw + sqA2a);
-            b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cw);
-            b2 = A * ((A + 1.0) - (A - 1.0) * cw - sqA2a);
-            a0 = (A + 1.0) + (A - 1.0) * cw + sqA2a;
-            a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cw);
-            a2 = (A + 1.0) + (A - 1.0) * cw - sqA2a;
-            break;
         case EqBandType::HighShelf:
-            b0 = A * ((A + 1.0) + (A - 1.0) * cw + sqA2a);
-            b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cw);
-            b2 = A * ((A + 1.0) + (A - 1.0) * cw - sqA2a);
-            a0 = (A + 1.0) - (A - 1.0) * cw + sqA2a;
-            a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cw);
-            a2 = (A + 1.0) - (A - 1.0) * cw - sqA2a;
-            break;
+            break; // designed above
         case EqBandType::HighPass:
             b0 = (1.0 + cw) * 0.5;
             b1 = -(1.0 + cw);

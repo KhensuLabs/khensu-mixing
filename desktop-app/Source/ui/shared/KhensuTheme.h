@@ -111,6 +111,14 @@ struct KhensuTheme {
     static constexpr int buttonH = 32;
     static constexpr int buttonHLarge = 40;
 
+    // LG-8: corner radii. Cards and glass panels use radiusCard, buttons
+    // radiusButton, and tiles / lanes / chips inside a card radiusInset, so
+    // nested shapes stay concentric-looking. Clamp for small shapes at the
+    // call site (e.g. jmin(radiusCard, h * 0.35f)).
+    static constexpr float radiusCard = 12.0f;
+    static constexpr float radiusButton = 8.0f;
+    static constexpr float radiusInset = 8.0f;
+
     // ── Typography ────────────────────────────────────────────────────
     // Single deliberate UI typeface for the whole app: the platform's real UI
     // sans (Segoe UI / San Francisco / system), NOT the generic "Sans-Serif"

@@ -59,9 +59,9 @@ class TasteProfilePanel::Row final : public juce::Component {
     {
         auto r = getLocalBounds().toFloat().reduced(1.0f);
         g.setColour(KhensuTheme::bgRaised);
-        g.fillRoundedRectangle(r, 6.0f);
+        g.fillRoundedRectangle(r, KhensuTheme::radiusInset);
         g.setColour(KhensuTheme::borderSubtle);
-        g.drawRoundedRectangle(r, 6.0f, 1.0f);
+        g.drawRoundedRectangle(r, KhensuTheme::radiusInset, 1.0f);
     }
 
     void resized() override

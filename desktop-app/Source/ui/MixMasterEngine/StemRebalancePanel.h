@@ -5,9 +5,13 @@
 // the mix (registered on the render tree, A/B'd loudness-matched like any
 // fix). With every gain at 0 it is the "commit to mix" check: the residual
 // to the original says whether the stems still add up to it (WF-4).
+// The suggestion's target is the genre's stem balance, or - when the session
+// has a reference track - the reference's own balance (STEM-REF: the service
+// separates the reference with Demucs once, as a job, and stores the result).
 // THREAD_CONTEXT(UIThread)
 #pragma once
 #include <JuceHeader.h>
+#include "../shared/ExperimentalBadge.h"
 #include "../shared/ListenerHandle.h"
 #include "../shared/PanelCard.h"
 #include "../shared/PanelRunState.h"
@@ -30,14 +34,22 @@ class StemRebalancePanel final : public PanelCard {
 
   private:
     void suggest();
+    void suggestTowardReference(const std::map<std::string, std::string>& stems, const juce::String& genre,
+                                const juce::String& reference);
     void render();
     void refreshAvailability();
+    /// True when the target choice says "session reference" and one exists.
+    bool targetsReference() const;
 
     std::array<juce::Slider, 4> gains_;
     std::array<juce::Label, 4> names_;
     juce::TextButton suggestButton_{TRANS("Suggest")};
     juce::TextButton renderButton_{TRANS("Render rebalance")};
     juce::TextButton resetButton_{TRANS("Reset")};
+    /// Genre / session reference; shown only while the session has a reference.
+    juce::ComboBox targetBox_;
+    /// VER-8: the reference target is experimental (FeatureMaturity.h).
+    ExperimentalBadge referenceBadge_;
     PanelRunState run_{this, &renderButton_};
     /// The current vocal changed (WF-4): the idle line says which vocal sums.
     ListenerHandle vocalListener_;

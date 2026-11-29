@@ -19,11 +19,12 @@ from khensu_services.analysis.analyzer_responses import (
     MeasurementQualityResponse, MixQualityResponse, QuickStatsResponse, SignalIntegrityResponse,
 )
 from khensu_services.analysis.models import (
-    ArrangementRequest, ArrangementResponse, DepthRequest, DepthResponse, GainXrayRequest,
+    AlignRequest, AlignResponse, ArrangementRequest, ArrangementResponse, DepthRequest, DepthResponse, GainXrayRequest,
     GainXrayResponse, LoudnessCurveRequest, LoudnessCurveResponse, MeasurementQualityRequest,
     MidSideSpectrogramRequest, MidSideSpectrogramResponse, MixQualityRequest, MonoCompatRequest,
     MonoCompatResponse, PanBalanceRequest, PanBalanceResponse, PhaseHeatmapRequest,
-    PhaseHeatmapResponse, QuickStatsRequest, ReferenceSpectralDeltaRequest,
+    PhaseHeatmapResponse, QuickStatsRequest, ReferenceCompareRequest, ReferenceCompareResponse,
+    ReferenceSpectralDeltaRequest,
     ReferenceSpectralDeltaResponse, SignalIntegrityRequest, SourceForensicsRequest,
     SourceForensicsResponse, SourceTriageRequest, SourceTriageResponse, SpectrotemporalRequest,
     SpectrotemporalResponse, StemEnergyTimelineRequest, StemEnergyTimelineResponse,
@@ -143,6 +144,25 @@ register_file_analysis(router, "reference_spectral_delta", "/analyze/reference_s
                            req.target_path, req.reference_path, req.n_bands, req.target_frames),
                        files=lambda req: [("target", req.target_path), ("reference", req.reference_path)],
                        params=_grid, persist=True)
+register_file_analysis(router, "reference_compare", "/analyze/reference_compare",
+                       ReferenceCompareRequest, ReferenceCompareResponse,
+                       lambda req: lazy("reference_compare", "analyze_reference_compare")(
+                           req.target_path, req.reference_path),
+                       files=lambda req: [("target", req.target_path), ("reference", req.reference_path)],
+                       persist=True)
+
+
+def _align_window(req: AlignRequest) -> None:
+    if not (1.0 <= req.max_lag_ms <= 10000.0):
+        invalid_input("max_lag_ms must be within 1..10000")
+
+
+register_file_analysis(router, "align", "/analyze/align", AlignRequest, AlignResponse,
+                       lambda req: lazy("align", "analyze_alignment")(
+                           req.reference_path, req.target_path, round(req.max_lag_ms, 1)),
+                       files=lambda req: [("reference", req.reference_path), ("target", req.target_path)],
+                       params=lambda req: {"max_lag_ms": round(req.max_lag_ms, 1)},
+                       validate=_align_window, persist=True)
 
 # --- Memory cache only -------------------------------------------------------
 register_file_analysis(router, "mix_quality", "/analyze/mix_quality",

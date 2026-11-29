@@ -2141,6 +2141,94 @@
         "title": "AlbumTrackSpecModel",
         "type": "object"
       },
+      "AlignRequest": {
+        "description": "How far ``target_path`` lags ``reference_path`` (GCC-PHAT, analysis/align).",
+        "properties": {
+          "max_lag_ms": {
+            "default": 3000.0,
+            "title": "Max Lag Ms",
+            "type": "number"
+          },
+          "reference_path": {
+            "title": "Reference Path",
+            "type": "string"
+          },
+          "target_path": {
+            "title": "Target Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference_path",
+          "target_path"
+        ],
+        "title": "AlignRequest",
+        "type": "object"
+      },
+      "AlignResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "analysed_sec": {
+            "title": "Analysed Sec",
+            "type": "number"
+          },
+          "coherence": {
+            "title": "Coherence",
+            "type": "number"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "lag_ms": {
+            "title": "Lag Ms",
+            "type": "number"
+          },
+          "lag_samples": {
+            "title": "Lag Samples",
+            "type": "number"
+          },
+          "peak_to_noise": {
+            "title": "Peak To Noise",
+            "type": "number"
+          },
+          "polarity_inverted": {
+            "title": "Polarity Inverted",
+            "type": "boolean"
+          },
+          "same_material": {
+            "title": "Same Material",
+            "type": "boolean"
+          },
+          "sample_rate_reference": {
+            "title": "Sample Rate Reference",
+            "type": "integer"
+          },
+          "sample_rate_target": {
+            "title": "Sample Rate Target",
+            "type": "integer"
+          },
+          "search_ms": {
+            "title": "Search Ms",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lag_samples",
+          "lag_ms",
+          "confidence",
+          "same_material",
+          "peak_to_noise",
+          "coherence",
+          "polarity_inverted",
+          "search_ms",
+          "analysed_sec",
+          "sample_rate_reference",
+          "sample_rate_target"
+        ],
+        "title": "AlignResponse",
+        "type": "object"
+      },
       "AlignSegment": {
         "additionalProperties": true,
         "properties": {
@@ -7693,6 +7781,17 @@
       "DeliveryCheck": {
         "additionalProperties": true,
         "properties": {
+          "advisory": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Advisory"
+          },
           "delta": {
             "anyOf": [
               {
@@ -7730,6 +7829,17 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "sustained_sec": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sustained Sec"
           },
           "target": {
             "anyOf": [
@@ -7822,6 +7932,17 @@
             ],
             "title": "Integrated Lufs"
           },
+          "low_end_correlation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low End Correlation"
+          },
           "lra_lu": {
             "anyOf": [
               {
@@ -7832,6 +7953,17 @@
               }
             ],
             "title": "Lra Lu"
+          },
+          "plr_db": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plr Db"
           },
           "short_term_max_lufs": {
             "anyOf": [
@@ -10939,6 +11071,28 @@
             ],
             "title": "Integrated Tolerance Lu"
           },
+          "low_end_correlation_floor": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low End Correlation Floor"
+          },
+          "low_end_correlation_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low End Correlation Source"
+          },
           "lra_max": {
             "anyOf": [
               {
@@ -10965,6 +11119,28 @@
           "notes": {
             "title": "Notes",
             "type": "string"
+          },
+          "plr_min_db": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plr Min Db"
+          },
+          "plr_min_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plr Min Source"
           },
           "short_term_max_lufs": {
             "anyOf": [
@@ -12115,6 +12291,11 @@
             "title": "Genre",
             "type": "string"
           },
+          "master": {
+            "default": false,
+            "title": "Master",
+            "type": "boolean"
+          },
           "max_peaks": {
             "default": 4,
             "maximum": 4.0,
@@ -12425,6 +12606,11 @@
                 "type": "null"
               }
             ]
+          },
+          "eq_loudness_change_db": {
+            "default": 0.0,
+            "title": "Eq Loudness Change Db",
+            "type": "number"
           },
           "high_shelf": {
             "$ref": "#/components/schemas/FitBand"
@@ -22816,6 +23002,11 @@
             "title": "File Path",
             "type": "string"
           },
+          "master": {
+            "default": false,
+            "title": "Master",
+            "type": "boolean"
+          },
           "reference_path": {
             "title": "Reference Path",
             "type": "string"
@@ -22843,6 +23034,17 @@
             },
             "title": "Effects",
             "type": "array"
+          },
+          "eq_loudness_change_db": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eq Loudness Change Db"
           },
           "measured": {
             "$ref": "#/components/schemas/ReferenceChainMeasured"
@@ -22893,6 +23095,100 @@
           "measured"
         ],
         "title": "ReferenceChainResponse",
+        "type": "object"
+      },
+      "ReferenceCompareBand": {
+        "additionalProperties": true,
+        "properties": {
+          "hi_hz": {
+            "title": "Hi Hz",
+            "type": "number"
+          },
+          "lo_hz": {
+            "title": "Lo Hz",
+            "type": "number"
+          },
+          "mix_correlation": {
+            "title": "Mix Correlation",
+            "type": "number"
+          },
+          "punch_delta_db": {
+            "title": "Punch Delta Db",
+            "type": "number"
+          },
+          "ref_correlation": {
+            "title": "Ref Correlation",
+            "type": "number"
+          },
+          "tone_delta_db": {
+            "title": "Tone Delta Db",
+            "type": "number"
+          },
+          "width_delta_db": {
+            "title": "Width Delta Db",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lo_hz",
+          "hi_hz",
+          "tone_delta_db",
+          "width_delta_db",
+          "mix_correlation",
+          "ref_correlation",
+          "punch_delta_db"
+        ],
+        "title": "ReferenceCompareBand",
+        "type": "object"
+      },
+      "ReferenceCompareRequest": {
+        "properties": {
+          "reference_path": {
+            "title": "Reference Path",
+            "type": "string"
+          },
+          "target_path": {
+            "title": "Target Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_path",
+          "reference_path"
+        ],
+        "title": "ReferenceCompareRequest",
+        "type": "object"
+      },
+      "ReferenceCompareResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "bands": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceCompareBand"
+            },
+            "title": "Bands",
+            "type": "array"
+          },
+          "match_percent": {
+            "title": "Match Percent",
+            "type": "number"
+          },
+          "mean_abs_tone_delta_db": {
+            "title": "Mean Abs Tone Delta Db",
+            "type": "number"
+          },
+          "tolerance_db": {
+            "title": "Tolerance Db",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tolerance_db",
+          "match_percent",
+          "mean_abs_tone_delta_db",
+          "bands"
+        ],
+        "title": "ReferenceCompareResponse",
         "type": "object"
       },
       "ReferenceIndexBrowseRequest": {
@@ -25449,6 +25745,17 @@
       "ResonanceHotspot": {
         "additionalProperties": true,
         "properties": {
+          "band_hz": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Band Hz"
+          },
           "db": {
             "default": 0.0,
             "title": "Db",
@@ -25458,9 +25765,42 @@
             "title": "Hz",
             "type": "number"
           },
+          "level_db": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level Db"
+          },
           "prominence_db": {
             "title": "Prominence Db",
             "type": "number"
+          },
+          "q": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Q"
+          },
+          "z_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Z Score"
           }
         },
         "required": [
@@ -28635,6 +28975,11 @@
             "title": "Genre Id",
             "type": "string"
           },
+          "reference_path": {
+            "default": "",
+            "title": "Reference Path",
+            "type": "string"
+          },
           "stems": {
             "additionalProperties": {
               "type": "string"
@@ -28675,6 +29020,22 @@
             "title": "Reason",
             "type": "string"
           },
+          "reference_separation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Separation"
+          },
+          "target": {
+            "default": "genre",
+            "title": "Target",
+            "type": "string"
+          },
           "target_share": {
             "additionalProperties": {
               "type": "number"
@@ -28690,6 +29051,63 @@
           "measured_share"
         ],
         "title": "StemRebalanceSuggestResponse",
+        "type": "object"
+      },
+      "StemRebalanceSuggestStartResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          }
+        },
+        "required": [
+          "job_id",
+          "status"
+        ],
+        "title": "StemRebalanceSuggestStartResponse",
+        "type": "object"
+      },
+      "StemRebalanceSuggestStatusResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "progress": {
+            "default": 0.0,
+            "title": "Progress",
+            "type": "number"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StemRebalanceSuggestResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "StemRebalanceSuggestStatusResponse",
         "type": "object"
       },
       "StemTaxonomyBucket": {
@@ -29494,6 +29912,11 @@
       "SubBassPhaseResponse": {
         "additionalProperties": true,
         "properties": {
+          "best_rotation_degrees": {
+            "default": 0.0,
+            "title": "Best Rotation Degrees",
+            "type": "number"
+          },
           "correlation": {
             "title": "Correlation",
             "type": "number"
@@ -29523,6 +29946,11 @@
           },
           "phase_degrees": {
             "title": "Phase Degrees",
+            "type": "number"
+          },
+          "rotation_gain_db": {
+            "default": 0.0,
+            "title": "Rotation Gain Db",
             "type": "number"
           },
           "verdict": {
@@ -32212,6 +32640,50 @@
         "summary": "Album Normalization Endpoint"
       }
     },
+    "/analyze/align": {
+      "post": {
+        "description": "File analysis 'align' (ENG-5 table route).",
+        "operationId": "analyze_align_endpoint_analyze_align_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlignRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlignResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Analyze Align Endpoint"
+      }
+    },
     "/analyze/align_takes": {
       "post": {
         "operationId": "align_takes_endpoint_analyze_align_takes_post",
@@ -32714,7 +33186,7 @@
     },
     "/analyze/export-targets": {
       "get": {
-        "description": "Every delivery loudness target (streaming, broadcast, podcast, club,\nphysical) from the single table in ``analysis/delivery_targets.py``.",
+        "description": "Every delivery loudness target (streaming, broadcast, podcast, club,\nphysical) from the single table, ``resources/targets/delivery_targets.json``\n(loaded by ``analysis/delivery_targets.py``).",
         "operationId": "get_export_targets_analyze_export_targets_get",
         "responses": {
           "200": {
@@ -34324,6 +34796,50 @@
           }
         ],
         "summary": "Analyze Reference"
+      }
+    },
+    "/analyze/reference_compare": {
+      "post": {
+        "description": "File analysis 'reference_compare' (ENG-5 table route).",
+        "operationId": "analyze_reference_compare_endpoint_analyze_reference_compare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReferenceCompareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReferenceCompareResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Analyze Reference Compare Endpoint"
       }
     },
     "/analyze/reference_match": {
@@ -37861,7 +38377,7 @@
     },
     "/copilot/stem_rebalance/suggest": {
       "post": {
-        "description": "Gains per stem that move each stem's share of the mix energy toward\nthe genre's stem balance (FEAT-4); +/-6 dB at most.",
+        "description": "Gains per stem that move each stem's share of the mix energy toward\nthe genre's stem balance (FEAT-4), or toward ``reference_path``'s own\nbalance when it has been separated already; +/-6 dB at most.",
         "operationId": "stem_rebalance_suggest_copilot_stem_rebalance_suggest_post",
         "requestBody": {
           "content": {
@@ -37901,6 +38417,138 @@
           }
         ],
         "summary": "Stem Rebalance Suggest"
+      }
+    },
+    "/copilot/stem_rebalance/suggest/start": {
+      "post": {
+        "description": "The suggestion as a job: with ``reference_path`` the reference is\nseparated with Demucs first unless its balance is stored (503 when Demucs\ncannot run and nothing is stored). Poll /suggest/status/{job_id}.",
+        "operationId": "stem_rebalance_suggest_start_copilot_stem_rebalance_suggest_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StemRebalanceSuggestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StemRebalanceSuggestStartResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Stem Rebalance Suggest Start"
+      }
+    },
+    "/copilot/stem_rebalance/suggest/status/{job_id}": {
+      "get": {
+        "operationId": "stem_rebalance_suggest_status_copilot_stem_rebalance_suggest_status__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StemRebalanceSuggestStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Stem Rebalance Suggest Status"
+      }
+    },
+    "/copilot/stem_rebalance/suggest/{job_id}/cancel": {
+      "post": {
+        "operationId": "stem_rebalance_suggest_cancel_copilot_stem_rebalance_suggest__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Stem Rebalance Suggest Cancel"
       }
     },
     "/copilot/stop_download": {

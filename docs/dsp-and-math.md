@@ -72,6 +72,21 @@ loudness at that hop (`analysis/PeakToLoudness.h`, from the timeline's
 per-window true peak). Windows quieter than -50 LUFS have none. A run under
 6 dB lasting at least 2 s is marked *squashed*.
 
+**Delivery checks with hysteresis (DT-1).** Integrated loudness, true peak,
+LRA and the R128 s1 short-term maximum are graded on the whole track (the
+short-term maximum is a cap on any 3 s window by definition, so it has no
+hold time). The two advisory checks read a short-term series and flag only a
+condition that holds for longer than `hysteresis_seconds` (30 s, from
+`resources/targets/delivery_targets.json`; LEVELS reports a low dynamic range
+the same way): the short-term PLR (the 3 s window's sample peak minus its
+short-term loudness, 0.1 s hop) under the target's `plr_min_db`, and the L/R
+correlation below `low_end_cutoff_hz` (200 Hz; 4th-order Butterworth low-pass,
+3 s windows at a 0.5 s hop; a window whose low band is under -30 dB of its
+full-band mono power has no bass to cancel and is never flagged) under
+`low_end_correlation_floor`. A run of *n* flagged windows counts as
+`(n - 1)·hop + 3 s` of audio. The whole-track PLR (true peak minus integrated)
+and low-band correlation are reported beside them.
+
 **DC offset** is the mean sample value; it is a finding only when the offset
 holds through the file, not in one passage.
 
@@ -142,6 +157,16 @@ measured in chunks so the memory stays bounded.
   brightness, energy and tempo.
 
 ## 6. Genre position
+
+**Mix descriptors.** Four words say how a mix sounds against all 1,251
+measured released tracks (`genre_corpus_stats.json` "all", written by
+`measure_genre_norms.py stats`): tone from spectral tilt (Dark, Warm,
+Balanced, Bright, Very bright), width (Near mono, Narrow, Typical width,
+Wide, Very wide), dynamics from crest factor (Squashed, Dense, Moderate
+dynamics, Open, Very dynamic) and integrated loudness (Quiet, Soft, Typical
+loudness, Loud, Very loud). The cuts are the corpus's 10th / 25th / 75th /
+90th percentiles; each word carries its value and approximate rank
+(`ui/shared/MixDescriptors.h`).
 
 Each of 185 genres has a target profile (loudness and LRA windows, true-peak
 ceiling, tone, low end, width, compression, heaviness, hooks, tempo, vocal
@@ -287,6 +312,25 @@ releases - so an injected bell, about 6.3 dB on this scale, is usually a
 minor note with its fix: a cut of 1.5x the prominence at the peak, Q 6, for
 a resonance that is not a note. A peak at 1-3 kHz is named as the vocal's
 presence range; vocal masking itself is judged only from separated stems.
+RES-1 (the rates above are for the old rule; re-measure before shipping):
+the service's edge is statistical - a band counts when its prominence's
+z-score against the bands 2-4 either side (1/3 octave, the adjacent band
+left out, spread floored at 1 dB) reaches 2 and its quarter-octave
+prominence reaches a 3 dB floor (flat noise never does), so a dense
+spectrum whose bands all swing by 5 dB no longer fires; the old fixed 5 dB
+rule stays callable (`analyze_resonances(detector="fixed")`) and the
+engine's 5 dB edge is unchanged. The peak frequency is refined on the
+8192-bin spectrum by parabolic interpolation of the strongest bin's dB
+value, delta = (a - c) / (2 (a - 2b + c)); its Q is f / (f_hi - f_lo) at
+half its dB height over the floor (the medians of the rings 1/2-1 octave
+either side; a wide peak is measured again outside twice its width) - the
+RBJ bell's definition of Q. The engine holds it to Q 2 .. a cap rising
+log-linearly from 6 at 300 Hz to 40 at 10 kHz, and the fix is a self-keyed
+DynamicEQ at that frequency and width (bandwidth 2/ln2 asinh(1/(2Q))
+octaves), ratio 4, threshold = the band's median RMS level + 4 dB (its
+detector reads about 4 dB over RMS on noise) - the prominence, so it cuts
+while the band is above where it would sit without the peak, up to 1.5x the
+prominence.
 **Mono compatibility** is the mean left/right correlation of the midrange,
 upper-mid and air bands: comb filtering (one channel a fraction of a
 millisecond late) drags all three toward zero at once, while a wide reverb
@@ -350,14 +394,45 @@ clear it ("-2.1 dB at 250 Hz"), checked by rendering it and measuring again.
 
 ## 8. From finding to fix
 
-**Tonal fixes are solved, not guessed.** An RBJ shelf (Q 0.707, the
-renderer's own filter) is applied in the frequency domain to the track's ten
+**Tonal fixes are solved, not guessed.** A shelf (Q 0.707, the renderer's
+own matched filter) is applied in the frequency domain to the track's ten
 octave bands, and the gain that lands the metric on its target is solved for.
 (A fixed slope - "share difference x 8 dB" - cleared 0 of 42 injected defects;
 solving from the spectrum clears 75-80 %.) The **tilt** fix is solved the
 same way on the averaged FFT bins the tilt is fitted on: a 1 kHz high shelf
 (mid-spectrum, so it turns the slope across all ten octaves) whose gain lands
 the slope halfway from the window's edge to the genre target.
+
+**EQ fits and make-up gain (EQ-FIT).** A fitted EQ - the reference match-EQ
+(`copilot/reference_chain.py`) and the fitted chain (`chain_fit.py`) - is
+solved over the bands' real responses, not by inverting a per-band average:
+B holds each proposed band's dB response per dB of gain (the renderer's
+matched design) on the delta's band grid, and
+g* = argmin (1/K) sum w_k^2 ((Bg + c)_k - d_k)^2 + lambda |g|^2, with d the
+correction (minus the delta), c a free level offset, lambda 0.005 and
+w = |K-weighting| relative to 1 kHz, floored at 0.25 and halved above
+16 kHz (an equal-loudness-ish weight: sub-bass and the top octave count less,
+2-10 kHz more). Gains are clipped to the range, the clipped ones held while
+the rest are re-solved, and B re-linearised at the current gains
+(`copilot/eq_fit.py`). On synthetic deltas the match-EQ's weighted RMS
+landing error fell from 0.72 to 0.46 dB (1 dB/octave tilt), 0.41 to 0.27
+(a 3 dB bump), 0.75 to 0.50 (a 4 dB shelf). Every suggested EQ then carries a
+make-up gain of -dL, dL = 10 log10(sum |H|^2 W S / sum W S) with W the
+K-weighting power and S the track's average power spectrum (service:
+`eq_fit.predict_loudness_change_db`; native: `recommendations/EqLoudness.h`,
+written by the tonal fixes as `eq_makeup_gain_db`), so a fix cannot win an
+A/B by being louder; on pink noise the prediction matches the measured LUFS
+change to 0.02 dB. A deliberate loudness move (a loudness fix, the reference
+chain's gain into its limiter, the mastering agent's loudness loop) is a
+separate stage and is never cancelled.
+
+**Master guard rails.** On a master an EQ move stays within +/-4 dB and no
+band is narrower than Q 1.5 (RBJ / matched Q: centre over the bandwidth
+between the half-gain points, so Q is clamped to at most 1.5; a dynamic
+band's Q is left alone). Nothing in a session says mix or master, so the
+caller decides: the plugin when its Mix-hub role is "Mix bus"
+(`mixerchain::FixTarget`), the service's `/copilot/reference_chain` and
+`/render/fit_chain` with `master: true`, and the mastering agent always.
 
 **Artifact fixes.** A steady DC offset renders a 20 Hz high-pass.
 A high noise floor renders the service's spectral denoiser: each FFT bin's
@@ -382,15 +457,113 @@ render, or the original), so fixes build on each other in a render tree.
 | Effect | Processing |
 |---|---|
 | HighpassFilter / LowpassFilter | causal Butterworth, order = slope / 6 (12 dB/oct by default), bilinear with pre-warp |
-| LowShelfFilter / HighShelfFilter / PeakFilter | RBJ biquads (JUCE's, which pedalboard runs): A = 10^(dB/40), Q 0.707 by default; a resonance notch is a peak at Q 6 |
+| LowShelfFilter / HighShelfFilter / PeakFilter | matched biquads (below); `vintage` 1 = the RBJ cookbook biquads (JUCE's, which pedalboard ran): A = 10^(dB/40), Q 0.707 by default; a resonance notch (static fallback, RES-1) is a peak at the measured, clamped Q; gain 0 is an exact bypass |
 | Compressor | peak detector per channel, y = x + c (y' - x) with c = exp(-2 pi 1000 / (fs t_ms)), attack when rising, release when falling; gain (env / T)^(1/R - 1) above T, no knee |
 | DeEsser | zero-phase 4th-order Butterworth band f/1.6 .. f x 1.6, 8 ms envelope of the band, the band reduced by (env / T)^(1/R - 1) |
 | Gain | a multiply |
 | Limiter | true-peak ceiling, no makeup: 8x envelope e[n], reduction u = max(0, 20 log10(e / ceiling)), held over a 1.5 ms lookahead, released exponentially (60 ms), averaged over the lookahead (never below u); the output is re-measured and trimmed to 0.05 dB under the ceiling |
 | SpectralDenoise | per channel, 2048-point periodic Hann STFT, hop 512, the signal padded with 2048 zeros before and 2560 after; noise N = each bin's 10th-percentile power over every 4th frame / -ln(0.9); gain max(1 - s N / P, 10^(-reduction/10)) (s = 3, reduction 12 dB by default), smoothed [0.25 0.5 0.25] over bins, released 0.7 per hop when falling; spectrum x sqrt(gain), windowed overlap-add / summed squared window |
 | TransientShaper | linked detector (mean abs over channels); fast follower 1 ms / 10 ms, slow follower attack_ms / release_ms (3 / 200), e = c e + (1 - c) x; t = clip((fast - slow) / max(slow, 1e-6), 0, 1); gain = sustain + (attack - sustain) t |
-| TapeSaturation | per channel at 4x (resample_poly: 81-tap Kaiser(5) FIR, cutoff 1/4): (1 - w) tanh(d x) + w (tanh(d x + 0.25) - tanh(0.25)), a 5 Hz one-pole DC blocker, back to 1x with the same FIR; out = dry (1 - mix) + wet trim mix (drive 6 dB, warmth 0.5, mix 1 by default) |
+| TapeSaturation | per channel at 4x (resample_poly: 81-tap Kaiser(5) FIR, cutoff 1/4): s = g_curve(d x) x makeup, softclip(s) when `soft_clip`, a 5 Hz one-pole DC blocker, back to 1x with the same FIR; out = dry (1 - mix) + wet trim mix (drive 6 dB, warmth 0.5, mix 1, curve 0, soft_clip 0, auto_gain 1 by default; curves and makeup below) |
 | StereoWidener | M = (L + R) / 2, S = (L - R) / 2 x width; L = M + S, R = M - S (mono unchanged) |
+
+**Saturation curves and level-compensated drive.** TapeSaturation, the live
+`RealtimeSaturation` and the Exciter's shaper share one curve library
+(`khensu/dsp/SaturationCurves.h`, the service's copy in
+`copilot/dsp_color.py`). Each curve is memoryless, smooth, bounded and has a
+closed-form antiderivative (the live stage's ADAA needs one):
+
+| curve | g(u) | antiderivative |
+|-------|------|----------------|
+| 0 classic | (1 - w) tanh u + w (tanh(u + 0.25) - tanh 0.25) | (1 - w) ln cosh u + w (ln cosh(u + 0.25) - u tanh 0.25) |
+| 1 pure 2nd | K tanh(u/K) + e C tanh^2(u/C), K 8, C 2, e 0.5 | K^2 ln cosh(u/K) + e C (u - C tanh(u/C)) |
+| 2 2nd-dominant | same form, K 2, C 2, e 0.5 | same |
+| 3 balanced 2nd + 3rd | same form, K 1, C 1, e 0.2 | same |
+| 4 odd only | tanh u (K 1, e 0) | ln cosh u |
+
+The odd part K tanh(u/K) makes only odd harmonics (H3 ~ u^2 / (12 K^2) of
+the fundamental, rising 2 dB/dB); the even part e C tanh^2(u/C) only even ones
+(H2 ~ e u / (2 C), rising 1 dB/dB; its DC goes to the DC blocker). Measured on
+a 1 kHz sine at drive 6 dB (H2 / H3 relative to the fundamental): classic
+-36.7 / -46.5 dB at -18 dBFS and -27.4 / -24.0 at -6 dBFS; pure 2nd
+-30.1 / -81.7 and -19.4 / -57.7; 2nd-dominant -30.1 / -57.6 and -18.9 / -34.1;
+balanced -32.2 / -45.7 and -23.1 / -23.5; odd only no H2, H3 -45.7 and -23.5.
+Warmth w shapes only the classic curve. Every curve except classic has slope 1
+at 0; classic's is 1 - w tanh^2 0.25. **Auto gain** (default on) multiplies by
+makeup = 1 / (d g'(0)), so the small-signal gain is unity at any drive and
+drive only moves along the curve (more harmonics, the same level - the
+level-matched A/B then compares colour); output_trim_db applies on top. Auto
+gain off is the old behaviour (level rises with drive). **Soft clip** (on top
+of any curve, after the makeup): identity up to the knee k = 0.8, then
+sign(s) (k + (1 - k) tanh((|s| - k)/(1 - k))), never past 1.0. The Exciter
+runs g_curve(drive (b + even b^2)) (classic there is tanh, the classic curve at
+w = 0); its RMS match is its level compensation, so its `auto_gain` 0 mixes
+the raw shaper output instead.
+
+The live stage evaluates the curve with first-order ADAA,
+(G(u_n) - G(u_n-1)) / (u_n - u_n-1) (half a sample of delay); the soft clip's
+excess over the identity, D(v) = softclip(v) - v, is anti-aliased the same way
+on v_n = makeup g(u_n) and added, so the two terms keep the same half-sample
+delay. The plugin can instead run it at 2x / 4x (`sat_oversampling`, JUCE
+linear-phase FIR half-bands, integer latency): the block goes up and down
+whether the stage is on or not, the stage's crossfade runs at the high rate,
+and the chain dry/wet, A/B and bypass lines are all delayed by the same
+latency, which is reported to the host.
+
+**Matched EQ (MH-1).** The cookbook's bilinear transform squashes a bell or
+shelf near Nyquist ("cramping": a +12 dB, Q 1.41 bell at 15 kHz gives +3.0 dB
+at 18 kHz and +0.6 dB at 20 kHz at 44.1 kHz, against +9.1 / +7.0 dB for the
+analogue curve). Every EQ band - the renderer, the live stages, the plugin
+and the drawn curve - now runs the *matched* design (Vicanek, "Matched Second
+Order Digital Filters", 2016): the cookbook's analogue prototypes
+(peak (s^2 + s A/Q + 1) / (s^2 + s/(AQ) + 1), the RBJ shelves), with the
+poles mapped exactly by impulse invariance (z = e^(sT); a1 = -2 e^(-zeta wn T)
+cos(wd T), a2 = e^(-2 zeta wn T)) and the numerator solved from its squared
+magnitude B0 phi0 + B1 phi1 + B2 phi2 (phi1 = sin^2(w/2), phi0 = 1 - phi1,
+phi2 = 4 phi0 phi1) so |H| equals the analogue |H| at DC, at the corner and
+at Nyquist. A cut is the exact reciprocal of the matching boost (peak, low
+shelf) and a high-shelf boost the reciprocal of its cut, so the poles always
+sit at or below the corner and every band is stable. The same bell measures
++8.4 / +6.2 dB at 18 / 20 kHz; across 20 Hz - 0.45 fs, Q 0.1-18 and +/-24 dB
+at 44.1-96 kHz the matched band stays within 3.9 dB of the analogue curve
+(the cookbook: 12 dB), with no latency and no oversampling. It runs in
+`copilot/dsp_eq.py` and `IirDesign.h` (`eqBand`), compared by the
+render-parity fixture. The plugin's **Vintage EQ** switch (and a chain
+stage's `vintage` 1) keeps the cookbook curve; a plugin project saved before
+v6 loads with it on.
+
+**Measured limiter margin** (`scripts/measure_limiter_margin.py`, 21 music
+tracks, 30 s excerpts normalised to the ceiling and driven +0/+3/+6/+9 dB
+into a -1 dBTP ceiling, metered at 4x): the service Limiter and the native
+`LimiterStage` land at a median and worst margin of 0.05 dB at every drive
+(0.08 dB at +0) - exactly the deliberate 0.05 dB safety margin, no other
+loudness given up, never over; the sample peak sits at -1.05 dBFS. The
+plugin's output ceiling (4x detector, no margin) lands on the ceiling
+(median -0.001 dB), with meter-filter overshoots of at most 0.009 dB. The
+desktop transport's live Limiter stand-in detected sample peaks only and
+went over the ceiling once driven (median 0.56-0.85 dB, worst 2.7 dB); it
+now keys on the meters' 4x interpolator (the audio waits 32 samples to meet
+it, reported as latency) and holds the ceiling too: median margin 0.05 dB,
+closest 0.041 dB, no overshoot at any drive.
+
+**Plugin output limiter** (`dsp/LookaheadBrickwallLimiter.h`): required gain
+r = min(1, ceiling / p) from a 4x detector, held over the 1.5 ms lookahead,
+released, then box-averaged over the lookahead; ceiling-safe because the
+released gain never exceeds the hold. Two options, both keeping that proof:
+- *Auto release* (on in the plugin, off in the live preview's stand-in):
+  tau = 50 ms + 350 ms * (1 - exp(-t_GR / 0.3 s)), where t_GR grows while
+  the hold reports reduction, stands still through gaps up to 25 ms (half a
+  20 Hz period) and falls after longer ones (cap 1.5 s). A lone transient
+  keeps ~50 ms; held bass limiting settles near 400 ms, so the gain stops
+  moving inside each bass cycle (a 55 Hz sine 6 dB over: gain ripple and
+  harmonic distortion both ~7x lower). Only the release rate changes.
+- *Stereo link* l (`lim_link`, default 1): one detector and gain computer per
+  channel, r'_c = (1 - l) r_c + l min_k r_k before the hold. r'_c <= r_c, so
+  the ceiling holds on each channel at every l; l = 1 is bit-identical to the
+  single linked computer. The plugin suggests l = clamp((rho - 0.4) / 0.6,
+  0, 1) from the track's average L/R correlation rho (`suggestedStereoLink`;
+  the output correlation meter averaged over ~20 s of playing) and never
+  applies it itself.
 
 The app renders the same chains itself while the service is down (OVH-9,
 `OfflineChainRenderer`): the same designs and laws block by block, the
@@ -417,10 +590,12 @@ sides:
 |---|---|
 | DynamicEQ | zero-phase 4th-order Butterworth band around f (1/q octaves wide); a linked attack / release follower of its mean abs; out = (x - band) + band gr, gr = (env / T)^(1/R - 1) above T, floored at -max_reduction_db. Native extensions: `shape` (0 bell, 1 low shelf, 2 high shelf) and `use_key` = 1 - detect on the render's **key** signal (a separated stem) through the same band filter |
 | MultibandCompressor | three zero-phase Butterworth bands (4th order run forward and back = a Linkwitz-Riley 8 magnitude, no phase shift), each through the glue compressor's core (linked peak detector, 6 dB soft knee), summed, times makeup; native per-band attack / release / makeup |
-| MidSideProcessor | mid and side gains; native RBJ bells on mid and side and a 12 dB/oct side high-pass |
-| Exciter | zero-phase high-passed band, tanh(drive (b + even b^2)), high-passed again, scaled to the band's whole-signal RMS (a profile pass) and mixed in |
+| MidSideProcessor | mid and side gains; native matched bells (MH-1) on mid and side and a 12 dB/oct side high-pass |
+| Exciter | zero-phase high-passed band, g_curve(drive (b + even b^2)) (the saturation curve library, classic = tanh), high-passed again, scaled to the band's whole-signal RMS (a profile pass; not with auto_gain 0) and mixed in |
 | BassMonoMaker | the mid's zero-phase low band plus each side's zero-phase high band |
 | NoiseGate | pedalboard's (JUCE's): 50 ms RMS ballistics, then attack / release, gain (env / T)^(R - 1) below T |
+| UpwardExpander (T3-A) | linked peak detector (optional 2nd-order detector high-pass), attack / release envelope e (defaults 1 / 100 ms); with over = 20 log10 e - T, knee W and ratio R > 1 (default 1.3, clamp 1..2) the gain is 0 below the knee, (R - 1)(over + W/2)^2 / (2W) in it and (R - 1) over above it (output level T + R (over)), capped at max_gain_db; auto_gain 1 scales the output to the input's whole-signal power (a profile pass natively), so it is never louder. Ratio 1 is an exact bypass |
+| PhaseRotation (T3-B) | a constant rotation: y = x cos(theta) - H{x} sin(theta), H a linear-phase FIR Hilbert transformer (h[k] = 2 / (pi k) for odd k, Blackman-windowed, k = -M..M, M = sr / 10: accurate from ~20 Hz), the stream odd-extended at its ends, FFT-convolved natively; band_frequency_hz > 20 rotates only the zero-phase 4th-order low band. Angle 0 is an exact bypass |
 
 The zero-phase stages run over chunks with enough real context either side
 for their slowest pole to ring down 140 dB (x 1.5 for a resonant section),
@@ -428,6 +603,23 @@ and handle the file's edges as scipy's `sosfiltfilt` does, so the edges'
 true peak matches too. The parity fixtures (72 chains) agree within
 0.00035 LU integrated, 0.0005 dB true peak and 0.005 dB per octave band.
 The fixtures (77 chains) include a high-shelf DynamicEQ and two keyed ones.
+
+**Over-compression and kick/bass phase (T3-A / T3-B).** The
+over_compressed finding carries an upward-expansion plan
+(`upexp_threshold_db` = true peak - crest / 2, clamped -40..-1 dB;
+`upexp_ratio` 1.4) besides its compressor advice. The fix renders it
+(UpwardExpander, 1 / 100 ms, 80 Hz detector high-pass, level-matched) in
+place of the compressor only with `KHENSU_UPWARD_EXPANSION_FIX=1`, and never
+in Fix all safe: it has not been through the fix check. `sub_bass_phase`
+also reports `best_rotation_degrees`, the constant rotation of the bass that
+makes the 40-150 Hz kick + bass sum loudest - with x the band-limited bass,
+x_hat its Hilbert transform and s the kick, theta* = atan2(-<x_hat, s>,
+<x, s>) (y = x cos - x_hat sin turns cos(w t) into cos(w t + theta)) - and
+`rotation_gain_db`, that sum's gain with it. A rotation of 15 degrees or
+more that wins 0.5 dB or more is offered on the Sub-Bass Phase card as a
+render of the bass stem (`kickBassPhaseRotation`, `MaskingChain.h`). A
+single constant rotation cannot undo a delay at every frequency; it is the
+best one over the overlap band.
 
 **A masking fix is a keyed dynamic EQ (ENH-6).** A stem-masking finding
 renders as a DynamicEQ on the band the pair shares (centre sqrt(lo hi),
@@ -487,9 +679,16 @@ lands on a target width t is g = sqrt(r_t / r). The target is the genre edge
 the finding crossed, 0.03 inside it. The analyzer clamps w at 1 once the
 side is as loud as the mid; for such a reading the too-wide finding's
 "Mid/side balance" b = (M² - S²)/(M² + S²) gives the unclamped width 1 - b.
-Corpus check (first 8 of 134 tracks, side x2 / x0.2 defects): too wide
-cleared 4 of 4, each landing exactly at edge - 0.03; too narrow cleared 0
-of 5, because the width stage stops at x2 and undoing x0.2 needs x2.6-5.
+The width stage reaches x5 (unity at the centre of its range), since undoing
+a side cut to a fifth needs up to x5. Corpus check (134 tracks, plugin
+Apply at 100 %): side x2 - too wide fired on 79 and cleared all 79, each
+landing exactly at edge - 0.03; side x0.2 - too narrow fired on 98 and
+cleared 71 (72 %). All 27 it left were already too narrow before the defect
+(near-mono sources): x5 restores the original width, and M/S gain cannot
+widen what has no side content. On the 50 tracks that were not narrow to
+begin with it cleared every one. The side effects listed in
+finding_evidence.json all come from the render's -1 dBTP output ceiling on
+inputs that already peaked over it, not from the side gain.
 The sub-too-wide finding's render fix is BassMonoMaker at 120 Hz (the
 finding measures 20-100 Hz and the corpus `sub_wide` defect widens below
 120 Hz); its fix-clears rate is not yet measured.
@@ -520,6 +719,36 @@ typed reason, which is recorded.
 **Loudness-matched A/B.** Both sides are measured in integrated LUFS and the
 **louder side is turned down** to the quieter one (never the quiet one up,
 which could clip). Delta mode plays B - A; Blind mode hides which is which.
+The plugin's live A/B and the desktop's live chain preview match on running
+**K-weighted** mean squares (the BS.1770 filter of section 1, `analysis/
+KWeighting.h` `KWeightingFilter`; ~3 s in the plugin, ~0.8 s in the
+preview), not raw RMS: raw power over-weights the lows, so a bass boost was
+turned down for energy the ear barely hears (adding a 30 Hz tone as strong
+as a 1 kHz one doubles the power, +3 dB, but moves loudness about +0.5 dB).
+
+**Reference by band** (`/analyze/reference_compare`). Mix and reference are
+measured on one shared octave grid (the `reference_spectral_delta` edges).
+Per band b, with mid M = (L+R)/2 and side S = (L-R)/2 summed over the STFT:
+tone = (dB P_M(b) - mean_b) of the mix minus the same of the reference, with
+a +-3 dB tolerance; width = 10 log10(P_S/P_M) mix minus reference;
+correlation = sum Re(L R*) / sqrt(sum |L|^2 sum |R|^2) for each file; punch =
+the 95th percentile minus the mean of the band's frame level in dB (frames
+within 40 dB of the band's loudest), mix minus reference. Match % = 100 -
+10 x the mean |tone| over 40 Hz - 16 kHz, clipped to 0..100 (2 dB average
+reads 80); it is a display summary, not a finding.
+
+**Aligning two versions** (`analysis/align.py`, `/analyze/align`; ALIGN-1).
+GCC-PHAT over up to 32 frames of 2^k samples (at least four times the search
+window): G_k = B_k conj(A_k), W = sum G_k / (sum |G_k| + eps) over
+40 Hz - 16 kHz, so each bin keeps only its phase (an EQ on one side does not
+move the peak) weighted by its phase consistency across frames. tau* = argmax
+|IFFT W| within the window, refined on a 1/16-sample grid of the band-limited
+correlation plus a parabola (within 0.02 sample on noise and EQ'd music in
+the tests). Confidence = min of peak-to-noise (peak / RMS of the rest of the
+window, 8..30 -> 0..1) and coherence (normalised peak, 0.05..0.25 -> 0..1);
+same material = confidence >= 0.5. Positive lag = B late. The gain X-ray's
+latency, the stream preview's encoder delay and the desktop A/B offset all
+use it.
 
 **The fix check.** After a fix, the new version is analysed again and each of
 the original's findings is classed **resolved, improved, unchanged, worse or
@@ -551,3 +780,12 @@ shown as numbers only when the model is validated and well calibrated
 - The C++ and Python meters are cross-checked on the same signals, and the
   delivery checks are tested on signals generated at known loudness (for
   example programme material at exactly -23 LUFS for EBU R128).
+- **Neutral settings leave audio untouched, bit for bit:** every chain stage
+  at its neutral setting (gain 0 dB, ratio 1, width 1, mix 0, reduction 0, a
+  ceiling the signal cannot reach) returns its input sample for sample - in
+  the native renderer, the live preview, the plugin's corrective path and the
+  service's processors - except the stages that have no neutral setting
+  (high- / low-pass filters, BassMonoMaker, the plugin's multiband split)
+  and, until their bypass lands, live EQ bands in mid / side mode,
+  and the output stage's clip guard still attenuates a neutral chain whose
+  true peak is over the ceiling.

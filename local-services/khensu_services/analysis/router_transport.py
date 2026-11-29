@@ -7,7 +7,6 @@ import threading
 import time
 from typing import Any
 
-import mido
 from fastapi import APIRouter, Query, Request
 from khensu_services.common.errors import invalid_input
 
@@ -17,6 +16,12 @@ from khensu_services.common.executors import io_executor
 router = APIRouter()
 _log = logging.getLogger(__name__)
 _midi_out_port = None
+
+
+def _mido():
+    """mido on first use: at the top it cost ~25 ms of start-up (PERF-4)."""
+    import mido
+    return mido
 _midi_lock = threading.Lock()
 
 # The only ports MMC may be sent to: our own (virtual or loopback-created)
@@ -58,7 +63,7 @@ def get_midi_out():
         if not configured:
             try:
                 # python-rtmidi supports virtual ports on macOS/Linux.
-                _midi_out_port = mido.open_output(port_name, virtual=True)
+                _midi_out_port = _mido().open_output(port_name, virtual=True)
                 _log.info("Opened virtual MIDI output port: '%s'", port_name)
                 return _midi_out_port
             except Exception:
@@ -67,7 +72,7 @@ def get_midi_out():
                 # when no ALSA sequencer exists, e.g. in CI.
                 pass
         try:
-            outputs = mido.get_output_names()
+            outputs = _mido().get_output_names()
         except Exception as exc:
             _log.error("Failed to query MIDI output ports: %s", exc)
             return None
@@ -80,7 +85,7 @@ def get_midi_out():
             _log.warning("No Khensu/configured MIDI output port (set %s); MMC disabled.", _PORT_ENV)
             return None
         try:
-            _midi_out_port = mido.open_output(matched[0])
+            _midi_out_port = _mido().open_output(matched[0])
             _log.info("Opened MIDI output port: '%s'", matched[0])
         except Exception as exc:
             _log.error("Failed to open MIDI output port '%s': %s", matched[0], exc)
@@ -125,7 +130,7 @@ def send_mmc_locate(pos: float) -> bool:
     ]
 
     try:
-        msg = mido.Message('sysex', data=msg_data)
+        msg = _mido().Message('sysex', data=msg_data)
         port.send(msg)
         _log.info("Dispatched MMC Locate to MIDI: %02d:%02d:%02d:%02d.%02d",
                   hours, minutes, seconds, frames, subframes)

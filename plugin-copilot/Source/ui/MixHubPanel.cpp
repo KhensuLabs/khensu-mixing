@@ -211,8 +211,7 @@ void MixHubPanel::paint(juce::Graphics& g)
 
 void MixHubPanel::paintInstances(juce::Graphics& g, juce::Rectangle<int> area) const
 {
-    g.setColour(PluginLookAndFeel::bgPanel);
-    g.fillRoundedRectangle(area.toFloat(), 4.0f);
+    PluginLookAndFeel::drawGlassPanel(g, area.toFloat(), 4.0f); // LG-16
     area = area.reduced(6, 4);
 
     g.setFont(ui::Palette::uiFont(type::caption, juce::Font::bold));
@@ -251,8 +250,7 @@ void MixHubPanel::paintInstances(juce::Graphics& g, juce::Rectangle<int> area) c
 
 void MixHubPanel::paintConflicts(juce::Graphics& g, juce::Rectangle<int> area) const
 {
-    g.setColour(PluginLookAndFeel::bgPanel);
-    g.fillRoundedRectangle(area.toFloat(), 4.0f);
+    PluginLookAndFeel::drawGlassPanel(g, area.toFloat(), 4.0f); // LG-16
     area = area.reduced(6, 4);
     g.setColour(PluginLookAndFeel::textMuted);
     g.setFont(ui::Palette::uiFont(type::caption, juce::Font::bold));
@@ -288,8 +286,7 @@ void MixHubPanel::paintConflicts(juce::Graphics& g, juce::Rectangle<int> area) c
 
 void MixHubPanel::paintBalance(juce::Graphics& g, juce::Rectangle<int> area) const
 {
-    g.setColour(PluginLookAndFeel::bgPanel);
-    g.fillRoundedRectangle(area.toFloat(), 4.0f);
+    PluginLookAndFeel::drawGlassPanel(g, area.toFloat(), 4.0f); // LG-16
     area = area.reduced(6, 4);
     g.setColour(PluginLookAndFeel::textMuted);
     g.setFont(ui::Palette::uiFont(type::caption, juce::Font::bold));

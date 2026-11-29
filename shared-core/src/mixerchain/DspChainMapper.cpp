@@ -675,7 +675,37 @@ RecipeDspMapping mapRecipeToDsp(const std::vector<khensu::ipc::HttpServiceBridge
                 set(Ids5::satWarmth, 0.5f);
                 set(Ids5::satMix, parseValueAfter(text, "Mix", Unit::Percent, v) ? v / 100.0f : 1.0f);
                 set(Ids5::satTrimDb, 0.0f);
-                out.notes.push_back(fmt("Tape saturation: drive %.1f dB", out.values[Ids5::satDriveDb]) +
+                // State v6: the curve (SaturationCurves.h). Named in the
+                // settings first, else from the kind of plugin: tube /
+                // triode / exciter -> 2nd-dominant, transformer / console ->
+                // balanced, distortion / fuzz -> odd only, tape and the
+                // rest -> classic. Drive is level-compensated unless the
+                // settings turn auto gain off.
+                const std::string low = lowerStr(text);
+                const auto kindHas = [&](std::initializer_list<const char*> needles) {
+                    return hasAny(low, needles) || hasAny(who, needles);
+                };
+                int curve = 0;
+                if (hasAny(low, {"pure 2nd", "pure second", "single-ended", "single ended", "class a"}))
+                    curve = 1;
+                else if (hasAny(low, {"odd", "symmetric"}) && !has(low, "asymmetric"))
+                    curve = 4;
+                else if (hasAny(low, {"balanced", "2nd + 3rd", "2nd+3rd"}))
+                    curve = 3;
+                else if (kindHas({"tube", "triode", "valve", "exciter"}))
+                    curve = 2;
+                else if (kindHas({"transformer", "console"}))
+                    curve = 3;
+                else if (kindHas({"distort", "fuzz", "overdrive"}))
+                    curve = 4;
+                set(DspParamIdsV6::satCurve, static_cast<float>(curve));
+                set(DspParamIdsV6::satSoftClip, hasAny(low, {"soft clip", "softclip", "soft-clip"}) ? 1.0f : 0.0f);
+                set(DspParamIdsV6::satAutoGain,
+                    hasAny(low, {"auto gain: off", "auto-gain: off", "autogain: off", "auto gain off"}) ? 0.0f : 1.0f);
+                static constexpr const char* kCurveNames[] = {"classic", "pure 2nd", "2nd-dominant", "balanced",
+                                                              "odd only"};
+                out.notes.push_back(fmt("Tape saturation: drive %.1f dB", out.values[Ids5::satDriveDb]) + ", " +
+                                    kCurveNames[curve] + " curve" +
                                     (read ? "" : " (no amount given: a gentle default)"));
             }
         }

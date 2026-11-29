@@ -7,6 +7,7 @@
 #include <khensu/recommendations/ProcessingStage.h>
 #include <khensu/recommendations/RecommenderCommon.h>
 #include <khensu/recommendations/TonalFixModel.h>
+#include <khensu/recommendations/EqLoudness.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -79,6 +80,36 @@ class SpectralRecommender {
         if (std::isfinite(fromBins)) return fromBins;
         return tonal_fix::lowShelfGainForShare(s.rms_per_octave_db, s.balance_low, aim, kLowShelfHz, lo, hi);
     }
+
+    /// EQ-FIT: a tonal fix's make-up gain. The rec's EQ move (eq_type /
+    /// eq_freq_hz / eq_gain_db / eq_q) has its K-weighted loudness change
+    /// predicted on the track's FFT bins (EqLoudness.h); minus that is written
+    /// as eq_makeup_gain_db when it is at least 0.1 dB, so the fix is heard at
+    /// the loudness it started from. It scales with the Fix amount like every
+    /// "_db" key (the change is close to linear in the gain). Without the bins
+    /// nothing is added.
+    static void addEqMakeup(Recommendation& r, const AnalysisResult& result)
+    {
+        const auto& p = r.suggested_parameters;
+        const auto gainIt = p.find("eq_gain_db");
+        if (gainIt == p.end()) return;
+        const auto value = [&p](const char* key, float fallback) {
+            const auto it = p.find(key);
+            return it != p.end() ? it->second : fallback;
+        };
+        const int type = static_cast<int>(std::lround(value("eq_type", 0.0f)));
+        eq_loudness::EqBand band;
+        band.shape = type == 1 ? dsp::EqShape::HighShelf : type == 2 ? dsp::EqShape::LowShelf : dsp::EqShape::Peak;
+        band.frequencyHz = value("eq_freq_hz", 1000.0f);
+        band.q = value("eq_q", 0.707f);
+        band.gainDb = gainIt->second;
+        const double dL = eq_loudness::predictLoudnessChangeDbFromBins(result.spectral.fft_mid_magnitudes,
+                                                                       result.sample_rate, {band});
+        if (std::isfinite(dL) && std::abs(dL) >= kMinMakeupDb)
+            r.suggested_parameters["eq_makeup_gain_db"] = static_cast<float>(-dL);
+    }
+    /// A make-up gain under this is not written.
+    static constexpr double kMinMakeupDb = 0.1;
 
     static float centroidCeilingHz(const GenreEntry& genre) noexcept
     {
@@ -163,6 +194,7 @@ class SpectralRecommender {
             r.suggested_parameters["eq_freq_hz"] = kHighShelfHz;
             r.suggested_parameters["eq_gain_db"] = gain;
             r.suggested_parameters["eq_q"] = 0.707f;
+            addEqMakeup(r, result);
             out.push_back(std::move(r));
         }
 
@@ -186,6 +218,7 @@ class SpectralRecommender {
             r.suggested_parameters["eq_freq_hz"] = kHighShelfHz;
             r.suggested_parameters["eq_gain_db"] = gain;
             r.suggested_parameters["eq_q"] = 0.707f;
+            addEqMakeup(r, result);
             out.push_back(std::move(r));
         }
 
@@ -247,6 +280,7 @@ class SpectralRecommender {
                     r.suggested_parameters["eq_freq_hz"] = kTiltShelfHz;
                     r.suggested_parameters["eq_gain_db"] = gain;
                     r.suggested_parameters["eq_q"] = 0.707f;
+                    addEqMakeup(r, result);
                 }
             }
             out.push_back(std::move(r));
@@ -279,6 +313,7 @@ class SpectralRecommender {
             r.suggested_parameters["eq_freq_hz"] = kLowShelfHz;
             r.suggested_parameters["eq_gain_db"] = gain;
             r.suggested_parameters["eq_q"] = 0.707f;
+            addEqMakeup(r, result);
             out.push_back(std::move(r));
         }
 
@@ -304,6 +339,7 @@ class SpectralRecommender {
             r.suggested_parameters["eq_freq_hz"] = kLowShelfHz;
             r.suggested_parameters["eq_gain_db"] = gain;
             r.suggested_parameters["eq_q"] = 0.707f;
+            addEqMakeup(r, result);
             out.push_back(std::move(r));
         }
 

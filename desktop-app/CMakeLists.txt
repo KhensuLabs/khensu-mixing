@@ -182,6 +182,7 @@ target_sources(KhensuDesktop PRIVATE
     Source/ui/Dashboard/PhaseHeatmapPanel.cpp
     Source/ui/Dashboard/StemEnergyTimelinePanel.cpp
     Source/ui/Dashboard/ReferenceSpectralDeltaPanel.cpp
+    Source/ui/Dashboard/ReferenceBandsPanel.cpp
     Source/ui/Dashboard/RecreateSoundPanel.cpp
     Source/ui/Dashboard/ArtifactPanel.cpp
     Source/ui/Dashboard/TranslationPanel.cpp
@@ -333,6 +334,15 @@ add_custom_command(TARGET KhensuDesktop POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/resources/genre_norms"
         "${KHENSU_APP_DATA_DIR}/resources/genre_norms"
+    VERBATIM)
+
+# DT-1: the delivery / platform target table the service loads
+# (analysis/delivery_targets.py reads <app>/resources/targets); the C++ copy is
+# compiled in (khensu/targets/DeliveryTargetsTable.h).
+add_custom_command(TARGET KhensuDesktop POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_SOURCE_DIR}/resources/targets"
+        "${KHENSU_APP_DATA_DIR}/resources/targets"
     VERBATIM)
 
 # NEW-2: each finding's measured false-alarm rate and sensitivity.

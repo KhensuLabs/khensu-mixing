@@ -102,6 +102,7 @@ std::vector<EqBand> EqCurveMiniPanel::readBandsFromApvts() const
     for (int i = 0; i < kBands; ++i) {
         const auto& ids = bandIds(i);
         bands[static_cast<size_t>(i)] = {raw(ids.freq), raw(ids.gain), raw(ids.q), false, raw(ids.on) > 0.5f};
+        bands[static_cast<size_t>(i)].vintage = raw(KhensuCopilotProcessor::ParamIDs::eqVintage) > 0.5f; // MH-1
     }
     return bands;
 }
@@ -122,7 +123,7 @@ void EqCurveMiniPanel::timerCallback()
             const auto& a = bands[i];
             const auto& b = lastSyncedBands_[i];
             if (std::abs(a.hz - b.hz) > 0.5f || std::abs(a.gain_db - b.gain_db) > 0.01f ||
-                std::abs(a.q - b.q) > 0.001f || a.enabled != b.enabled) {
+                std::abs(a.q - b.q) > 0.001f || a.enabled != b.enabled || a.vintage != b.vintage) {
                 changed = true;
                 break;
             }

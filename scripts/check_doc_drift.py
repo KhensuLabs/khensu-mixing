@@ -843,6 +843,18 @@ def check_generated_issue_codes(errors: list[str]) -> None:
                       "`python scripts/gen_issue_codes.py`.")
 
 
+def check_generated_delivery_targets(errors: list[str]) -> None:
+    """DT-1: the C++ delivery / platform table is generated from
+    resources/targets/delivery_targets.json, the rows the service loads."""
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "gen_delivery_targets.py"), "--check"], cwd=ROOT,
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode:
+        errors.append("shared-core/include/khensu/targets/DeliveryTargetsTable.h is stale - run "
+                      "`python scripts/gen_delivery_targets.py`.")
+
+
 def main() -> int:
     errors: list[str] = []
 
@@ -902,6 +914,7 @@ def main() -> int:
     check_generated_api(errors)
     check_generated_schema(errors)
     check_generated_issue_codes(errors)
+    check_generated_delivery_targets(errors)
     check_string_zero_decimals(errors)
     check_jmax_size_t(errors)
     check_font_sizes(errors)

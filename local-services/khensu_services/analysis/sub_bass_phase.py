@@ -54,6 +54,42 @@ def _pearson(a: npt.NDArray, b: npt.NDArray) -> float:
     return pearson(a, b, silent=0.0)
 
 
+#: The kick/bass overlap the best rotation is solved over (Hz).
+ROTATION_BAND_HZ = (40.0, 150.0)
+
+
+def best_phase_rotation(kick: npt.NDArray, bass: npt.NDArray, sr: int) -> tuple[float, float]:
+    """(degrees, low-band gain dB): the constant phase rotation of the bass
+    that makes kick + bass loudest over ROTATION_BAND_HZ, and how much louder
+    their low-band sum gets with it (T3-B).
+
+    With x the band-limited bass, x_hat its Hilbert transform and s the
+    band-limited kick, a rotation by theta gives y = x cos(theta) -
+    x_hat sin(theta) (the PhaseRotation chain stage: cos(w t) -> cos(w t +
+    theta)), and |s + y|^2 is largest where <y, s> is: theta* =
+    atan2(-<x_hat, s>, <x, s>) in closed form.
+    """
+    n = min(len(kick), len(bass))
+    lo, hi = ROTATION_BAND_HZ
+    hi = min(hi, sr * 0.45)
+    if n < 16 or hi <= lo:
+        return 0.0, 0.0
+    sos = sig.butter(4, [lo, hi], btype="band", fs=sr, output="sos")
+    s = sig.sosfiltfilt(sos, np.asarray(kick[:n], dtype=np.float64))
+    x = sig.sosfiltfilt(sos, np.asarray(bass[:n], dtype=np.float64))
+    x_hat = np.imag(sig.hilbert(x))
+    a = float(np.dot(x, s))
+    b = float(np.dot(x_hat, s))
+    if a == 0.0 and b == 0.0:
+        return 0.0, 0.0
+    theta = float(np.arctan2(-b, a))
+    rotated = x * np.cos(theta) - x_hat * np.sin(theta)
+    before = float(np.sum((s + x) ** 2))
+    after = float(np.sum((s + rotated) ** 2))
+    gain_db = 10.0 * np.log10(after / before) if before > 0.0 and after > 0.0 else 0.0
+    return float(np.degrees(theta)), float(gain_db)
+
+
 def _load_mono(path: str) -> tuple[npt.NDArray, int]:
     from khensu_services.analysis.context import AnalysisContext
     y, sr = AnalysisContext(path).load(sr=None, mono=True)   # shared decode cache
@@ -131,6 +167,8 @@ def analyze_sub_bass_phase(
             continue
         scatter.append([round(float(xn[i]), 3), round(float(yn[i]), 3)])
 
+    rotation_deg, rotation_gain_db = best_phase_rotation(yk, yb, sr)
+
     abs_phase = abs(phase_deg)
     if abs_phase <= 45.0 and correlation >= 0.25:
         verdict = "Aligned — kick and bass sub sum cleanly."
@@ -144,6 +182,8 @@ def analyze_sub_bass_phase(
         "correlation": round(correlation, 3),
         "phase_degrees": round(phase_deg, 1),
         "verdict": verdict,
+        "best_rotation_degrees": round(rotation_deg, 1),
+        "rotation_gain_db": round(rotation_gain_db, 2),
         "correlation_over_time": series,
         "goniometer": scatter,
     }
@@ -155,6 +195,8 @@ def _empty(cutoff_hz: float) -> dict[str, Any]:
         "correlation": 0.0,
         "phase_degrees": 0.0,
         "verdict": "No sub-bass phase data.",
+        "best_rotation_degrees": 0.0,
+        "rotation_gain_db": 0.0,
         "correlation_over_time": [],
         "goniometer": [],
     }

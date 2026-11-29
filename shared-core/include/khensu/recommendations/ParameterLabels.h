@@ -24,6 +24,7 @@ inline Label labelFor(const std::string& key)
         {"comp_attack_ms", {"Compressor attack", "ms"}},
         {"comp_release_ms", {"Compressor release", "ms"}},
         {"comp_makeup_gain_db", {"Compressor make-up gain", "dB"}},
+        {"eq_makeup_gain_db", {"EQ make-up gain", "dB"}},
         {"eq_freq_hz", {"EQ frequency", "Hz"}},
         {"eq_gain_db", {"EQ gain", "dB"}},
         {"eq_q", {"EQ Q", ""}},

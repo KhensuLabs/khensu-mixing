@@ -5,18 +5,80 @@ import numpy as np
 
 
 # ---------------------------------------------------------------------------
-# Tape/tube saturation — oversampled waveshaper with a warmth control that
-# blends symmetric (odd-harmonic, "tube") clipping against asymmetric
-# (even-harmonic, "tape/transformer") clipping. Runs at 4x sample rate so the
-# harmonics the nonlinearity generates above the original Nyquist alias back
-# down cleanly instead of folding into the audible band (plain pedalboard
-# Distortion has no oversampling at all).
+# Saturation curve library, shared by TapeSaturation and the Exciter. The
+# native renderer and the plugin's live stage use the same formulas
+# (shared-core/include/khensu/dsp/SaturationCurves.h) - change them together.
+# Every curve is memoryless, smooth, bounded, has a closed-form antiderivative
+# (the live stage's anti-aliasing needs it) and slope 1 at 0 (classic:
+# 1 - warmth tanh^2(0.25)):
+#   0 classic       (1 - w) tanh(u) + w (tanh(u + 0.25) - tanh(0.25))
+#   1..4            K tanh(u / K) + e C tanh^2(u / C)
+#     1 pure 2nd      K=8 C=2 e=0.5  (odd part nearly linear: no H3 to speak of)
+#     2 2nd-dominant  K=2 C=2 e=0.5  (H3 catches up as the level rises)
+#     3 balanced      K=1 C=1 e=0.2  (H2 ~ H3 around u = 1)
+#     4 odd only      K=1 e=0        (plain tanh, no even harmonics)
+# The odd part K tanh(u/K) only makes odd harmonics, the even part
+# e C tanh^2(u/C) only even ones (its DC goes to the DC blocker). warmth
+# shapes only the classic curve.
+# ---------------------------------------------------------------------------
+_CLASSIC_BIAS = 0.25
+SATURATION_CURVES = ("classic", "pure_2nd", "2nd_dominant", "balanced", "odd_only")
+_CURVE_SHAPES = {1: (8.0, 2.0, 0.5), 2: (2.0, 2.0, 0.5), 3: (1.0, 1.0, 0.2), 4: (1.0, 1.0, 0.0)}
+# Soft clip on top of any curve (after auto gain): identity up to the knee,
+# then knee + (1 - knee) tanh((|s| - knee) / (1 - knee)) - never past 1.0.
+SOFT_CLIP_KNEE = 0.8
+
+
+def saturation_curve_index(curve: float) -> int:
+    value = float(curve)
+    if not np.isfinite(value):
+        return 0
+    return int(min(max(int(round(value)), 0), len(SATURATION_CURVES) - 1))
+
+
+def saturation_curve(u: np.ndarray, curve: int, warmth: float) -> np.ndarray:
+    """The static curve ``curve`` (an index) at ``u`` (already driven)."""
+    if curve == 0:
+        return (1.0 - warmth) * np.tanh(u) + warmth * (np.tanh(u + _CLASSIC_BIAS) - np.tanh(np.array(_CLASSIC_BIAS)))
+    k, c, e = _CURVE_SHAPES[curve]
+    out = k * np.tanh(u / k)
+    if e > 0.0:
+        out = out + e * c * np.tanh(u / c) ** 2
+    return out
+
+
+def saturation_slope0(curve: int, warmth: float) -> float:
+    """The curve's slope at 0 (auto gain divides it out with the drive)."""
+    if curve == 0:
+        return 1.0 - warmth * float(np.tanh(_CLASSIC_BIAS)) ** 2
+    return 1.0
+
+
+def soft_clip_curve(s: np.ndarray) -> np.ndarray:
+    a = np.abs(s)
+    span = 1.0 - SOFT_CLIP_KNEE
+    over = SOFT_CLIP_KNEE + span * np.tanh(np.maximum(a - SOFT_CLIP_KNEE, 0.0) / span)
+    return np.where(a <= SOFT_CLIP_KNEE, s, np.sign(s) * over)
+
+
+# ---------------------------------------------------------------------------
+# Tape/tube saturation — oversampled waveshaper over the curve library above.
+# Runs at 4x sample rate so the harmonics the nonlinearity generates above the
+# original Nyquist alias back down cleanly instead of folding into the audible
+# band (plain pedalboard Distortion has no oversampling at all).
+# auto_gain (default 1) divides the curve by drive x its slope at 0, so the
+# small-signal gain is unity at any drive: drive adds harmonics instead of
+# level, and the level-matched A/B compares colour, not loudness.
+# output_trim_db applies on top.
 # ---------------------------------------------------------------------------
 def _apply_tape_saturation(audio: np.ndarray, sr: int,
                            drive_db: float = 6.0,
-                           warmth: float = 0.5,   # 0 = symmetric/tube, 1 = asymmetric/tape
+                           warmth: float = 0.5,   # classic curve: 0 = symmetric/tube, 1 = asymmetric/tape
                            mix: float = 1.0,
-                           output_trim_db: float = 0.0) -> np.ndarray:
+                           output_trim_db: float = 0.0,
+                           curve: float = 0.0,
+                           soft_clip: float = 0.0,
+                           auto_gain: float = 1.0) -> np.ndarray:
     from scipy.signal import resample_poly, lfilter
 
     was_1d = audio.ndim == 1
@@ -24,26 +86,22 @@ def _apply_tape_saturation(audio: np.ndarray, sr: int,
     drive = 10.0 ** (drive_db / 20.0)
     warmth = float(np.clip(warmth, 0.0, 1.0))
     mix = float(np.clip(mix, 0.0, 1.0))
+    curve_idx = saturation_curve_index(curve)
+    clip_on = float(soft_clip) >= 0.5
+    makeup = 1.0 / (drive * saturation_slope0(curve_idx, warmth)) if float(auto_gain) >= 0.5 else 1.0
 
     oversample = 4
     out = np.empty_like(x)
     for c in range(x.shape[0]):
         dry = x[c]
         up = resample_poly(dry, oversample, 1)
-        driven = up * drive
+        shaped = saturation_curve(up * drive, curve_idx, warmth)
+        if makeup != 1.0:
+            shaped = shaped * makeup
+        if clip_on:
+            shaped = soft_clip_curve(shaped)
 
-        # Symmetric branch (odd harmonics only, classic tube-style tanh).
-        sym = np.tanh(driven)
-
-        # Asymmetric branch (adds even harmonics via a DC-biased tanh with
-        # the bias subtracted back out, so the waveshape leans harder into
-        # one polarity than the other — the "transformer/tape" character).
-        bias = 0.25
-        asym = np.tanh(driven + bias) - np.tanh(np.array(bias))
-
-        shaped = (1.0 - warmth) * sym + warmth * asym
-
-        # DC blocker: the asymmetric branch's bias term shifts the waveform's
+        # DC blocker: an even-harmonic curve shifts the waveform's
         # mean (that's exactly what generates even harmonics), but a DC
         # offset itself is inaudible signal that only eats headroom, so a
         # one-pole high-pass (~5 Hz at the oversampled rate) removes it
@@ -263,12 +321,19 @@ def _apply_humanize(audio: np.ndarray, sr: int,
 # re-highpassed (killing DC/rectification products below the crossover) and
 # RMS-matched to the source band so the effect level follows the program
 # instead of jumping to full scale on quiet material.
+# curve picks the shaper from the saturation library (0 = classic: the tanh
+# above, i.e. the classic curve at warmth 0); the even_harmonics term feeds
+# every curve. The RMS match is the exciter's level compensation, so it is
+# what auto_gain switches: auto_gain=0 mixes the shaper's raw output (whose
+# level rises with drive).
 # ---------------------------------------------------------------------------
 def _apply_exciter(audio: np.ndarray, sr: int,
                    frequency_hz: float = 3000.0,
                    drive: float = 4.0,
                    even_harmonics: float = 0.35,
-                   mix: float = 0.3) -> np.ndarray:
+                   mix: float = 0.3,
+                   curve: float = 0.0,
+                   auto_gain: float = 1.0) -> np.ndarray:
     from scipy.signal import butter, sosfiltfilt
 
     nyq = sr * 0.5
@@ -282,13 +347,15 @@ def _apply_exciter(audio: np.ndarray, sr: int,
     out = np.empty((x.shape[0], x.shape[1]), dtype=np.float64)
 
     d = max(0.5, drive)
+    curve_idx = saturation_curve_index(curve)
+    rms_match = float(auto_gain) >= 0.5
     for c in range(x.shape[0]):
         band = sosfiltfilt(sos, x[c])
-        sat = np.tanh(d * (band + even_harmonics * band * band))
+        sat = saturation_curve(d * (band + even_harmonics * band * band), curve_idx, 0.0)
         sat = sosfiltfilt(sos, sat)
         band_rms = float(np.sqrt(np.mean(band ** 2)))
         sat_rms = float(np.sqrt(np.mean(sat ** 2)))
-        if sat_rms > 1e-12:
+        if rms_match and sat_rms > 1e-12:
             sat *= band_rms / sat_rms
         out[c] = x[c] + mix * sat
     return out[0] if was_1d else out

@@ -85,14 +85,14 @@ void SuggestionListPanel::RecommendationRow::paint(juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat().reduced(0.5f);
     g.setColour(KhensuTheme::bgRaised.withAlpha(isActedOn_ ? 0.28f : 0.5f));
-    g.fillRoundedRectangle(b, 6.0f);
+    g.fillRoundedRectangle(b, KhensuTheme::radiusInset);
     if (hasKeyboardFocus(false)) {
         g.setColour(KhensuTheme::focusRing);
-        g.drawRoundedRectangle(b.reduced(1.0f), 6.0f, 1.5f);
+        g.drawRoundedRectangle(b.reduced(1.0f), KhensuTheme::radiusInset, 1.5f);
     }
     if (highlighted_) {
         g.setColour(KhensuTheme::accentTeal);
-        g.drawRoundedRectangle(b.reduced(1.0f), 6.0f, 2.0f);
+        g.drawRoundedRectangle(b.reduced(1.0f), KhensuTheme::radiusInset, 2.0f);
     }
     // Severity: a slim bar, not a block (the Issues queue's row).
     g.setColour(severityColour(rec_.severity, isActedOn_));

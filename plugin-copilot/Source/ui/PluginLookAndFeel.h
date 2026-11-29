@@ -14,6 +14,21 @@ class PluginLookAndFeel final : public juce::LookAndFeel_V4 {
 
     void drawRotarySlider(juce::Graphics&, int x, int y, int width, int height, float sliderPosProportional,
                           float rotaryStartAngle, float rotaryEndAngle, juce::Slider&) override;
+    /// LG-16: a recessed groove with the accent fill and a frosted pill thumb.
+    void drawLinearSlider(juce::Graphics&, int x, int y, int width, int height, float sliderPos, float minSliderPos,
+                          float maxSliderPos, juce::Slider::SliderStyle, juce::Slider&) override;
+    void drawTooltip(juce::Graphics&, const juce::String& text, int width, int height) override;
+
+    /// LG-16: the plugin's static glass panel - a subtle vertical gradient,
+    /// a soft top sheen, a specular top-left rim and a dark outer hairline.
+    /// No blur, no animation, no offscreen buffers: cheap enough for a DAW
+    /// with dozens of instances open. Shared by every plugin panel.
+    static void drawGlassPanel(juce::Graphics&, juce::Rectangle<float> bounds, float radius);
+    /// The linear slider and tooltip bodies, shared with the editor-wide
+    /// look-and-feel below.
+    static void paintLinearSlider(juce::Graphics&, int x, int y, int width, int height, float sliderPos,
+                                  juce::Slider::SliderStyle, juce::Slider&);
+    static void paintTooltip(juce::Graphics&, const juce::String& text, int width, int height);
 
     // The palette's tokens. Reassigned by setPalette() (VIS-9), so read them
     // live in paint(); a colour cached with setColour() is moved over by
@@ -67,6 +82,9 @@ class PluginEditorLookAndFeel final : public juce::LookAndFeel_V4 {
     void drawTabbedButtonBarBackground(juce::TabbedButtonBar&, juce::Graphics&) override;
     void drawTabAreaBehindFrontButton(juce::TabbedButtonBar&, juce::Graphics&, int w, int h) override;
     juce::Font getPopupMenuFont() override;
+    void drawLinearSlider(juce::Graphics&, int x, int y, int width, int height, float sliderPos, float minSliderPos,
+                          float maxSliderPos, juce::Slider::SliderStyle, juce::Slider&) override;
+    void drawTooltip(juce::Graphics&, const juce::String& text, int width, int height) override;
     /// Re-reads the token colours this look-and-feel caches (VIS-9).
     void applyPalette();
 };

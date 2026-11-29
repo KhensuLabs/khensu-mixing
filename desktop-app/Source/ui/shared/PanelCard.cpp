@@ -25,9 +25,13 @@ PanelCard::PanelCard(PanelCardController& controller, const juce::String& title)
     explainerButton_.onClick = [this] {
         controller_.showExplainer(title_, explCategory_, explDescription_, systemBrainFeatureId_);
     };
+    addMouseListener(&sheenTracker_, true); // LG-9: sheen follows the pointer over children too
 }
 
-PanelCard::~PanelCard() = default;
+PanelCard::~PanelCard()
+{
+    removeMouseListener(&sheenTracker_);
+}
 
 void PanelCard::setFindingCodes(std::vector<std::string> codes)
 {
@@ -270,24 +274,32 @@ void PanelCard::mouseDrag(const juce::MouseEvent& e)
         container->startDragging(dragId_, this);
 }
 
-void PanelCard::mouseMove(const juce::MouseEvent& e)
+juce::Rectangle<int> PanelCard::sheenArea(juce::Point<float> p) const
 {
-    cursorHovered_ = true;
-    cursorPos_ = e.position;
-    repaint();
+    // drawCursorSheen's glow reaches at most 160 px from the pointer.
+    const float r = juce::jlimit(48.0f, 160.0f, juce::jmax((float)getWidth(), (float)getHeight()) * 0.42f) + 2.0f;
+    return juce::Rectangle<float>(p.x - r, p.y - r, r * 2.0f, r * 2.0f).getSmallestIntegerContainer();
 }
 
-void PanelCard::mouseEnter(const juce::MouseEvent& e)
+void PanelCard::trackSheen(const juce::MouseEvent& e, bool inside)
 {
-    cursorHovered_ = true;
-    cursorPos_ = e.position;
-    repaint();
-}
-
-void PanelCard::mouseExit(const juce::MouseEvent&)
-{
-    cursorHovered_ = false;
-    repaint();
+    // On exit from a child the pointer may only have moved onto the card's
+    // own body (or another child), so ask where it is rather than trusting
+    // the event.
+    const bool hovered = inside || isMouseOver(true);
+    const auto pos = e.getEventRelativeTo(this).position;
+    if (hovered == cursorHovered_ && pos.getDistanceFrom(cursorPos_) < 2.0f) return;
+    // Repaint only around the old and new pointer positions: the sheen is a
+    // local glow, and a whole-card repaint would redraw every child on each
+    // mouse move.
+    auto dirty = cursorHovered_ ? sheenArea(cursorPos_) : juce::Rectangle<int>();
+    cursorHovered_ = hovered;
+    if (hovered) {
+        cursorPos_ = pos;
+        dirty = dirty.isEmpty() ? sheenArea(pos) : dirty.getUnion(sheenArea(pos));
+    }
+    dirty = dirty.getIntersection(getLocalBounds());
+    if (!dirty.isEmpty()) repaint(dirty);
 }
 
 juce::Rectangle<int> PanelCard::bodyArea() const
@@ -318,7 +330,7 @@ void PanelCard::paint(juce::Graphics& g)
     // LG-9: interactive cursor-tracking specular sheen across the card's glass rim.
     if (cursorHovered_) {
         const auto b = getLocalBounds().toFloat().reduced(0.5f);
-        const float radius = juce::jmin(12.0f, juce::jmin(b.getWidth(), b.getHeight()) * 0.35f);
+        const float radius = juce::jmin(KhensuTheme::radiusCard, juce::jmin(b.getWidth(), b.getHeight()) * 0.35f);
         KhensuLookAndFeel::drawCursorSheen(g, b, radius, cursorPos_, 0.85f);
     }
 

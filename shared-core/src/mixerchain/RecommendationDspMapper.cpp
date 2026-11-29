@@ -36,7 +36,10 @@ constexpr Range kRanges[] = {
     {Ids5::tsAttackMs, 1.0f, 50.0f},       {Ids5::tsReleaseMs, 20.0f, 1000.0f},
     {Ids5::satDriveDb, 0.0f, 24.0f},       {Ids5::satWarmth, 0.0f, 1.0f},
     {Ids5::satMix, 0.0f, 1.0f},            {Ids5::satTrimDb, -24.0f, 6.0f},
-    {Ids5::bassMonoFreq, 40.0f, 300.0f},   {Ids5::widthAmount, 0.0f, 2.0f},
+    {Ids5::bassMonoFreq, 40.0f, 300.0f},   {Ids5::widthAmount, 0.0f, kMaxStereoWidth},
+    // State v6: the saturation character.
+    {DspParamIdsV6::satCurve, 0.0f, 4.0f}, {DspParamIdsV6::satSoftClip, 0.0f, 1.0f},
+    {DspParamIdsV6::satAutoGain, 0.0f, 1.0f},
 };
 
 /// Every band's parameter ranges (bands 1-3's freq / gain / q / type are
@@ -61,6 +64,33 @@ bool bandRange(const std::string& id, float& lo, float& hi)
         if (id == b.dynReleaseMs) return set(5.0f, 2000.0f);
     }
     return false;
+}
+
+/// EQ-FIT master guard rails: every static EQ band the fix turned on keeps
+/// its gain within +/-kMasterEqMaxGainDb and its Q at or under kMasterEqMaxQ
+/// (a dynamic band's Q is the width of a cut that only acts above its
+/// threshold, and is left alone). True when something was capped.
+bool capForMaster(std::map<std::string, float>& values)
+{
+    bool capped = false;
+    const auto valueOf = [&values](const char* id, float fallback) {
+        const auto it = values.find(id);
+        return it != values.end() ? it->second : fallback;
+    };
+    for (const auto& b : kEqBandParamIds) {
+        if (valueOf(b.on, 0.0f) < 0.5f || valueOf(b.dynOn, 0.0f) >= 0.5f) continue;
+        if (const auto g = values.find(b.gain); g != values.end()) {
+            const float v = std::clamp(g->second, -kMasterEqMaxGainDb, kMasterEqMaxGainDb);
+            capped = capped || v != g->second;
+            g->second = v;
+        }
+        if (const auto q = values.find(b.q); q != values.end()) {
+            const float v = std::min(q->second, kMasterEqMaxQ);
+            capped = capped || v != q->second;
+            q->second = v;
+        }
+    }
+    return capped;
 }
 
 std::string fmt(const char* pattern, double a, double b = 0.0, double c = 0.0)
@@ -121,7 +151,7 @@ Recommendation scaledForAmount(const Recommendation& rec, float amount)
 }
 
 MappedFix mapRecommendationToDsp(const Recommendation& rec, float amount,
-                                 const std::function<float(const std::string&)>& base)
+                                 const std::function<float(const std::string&)>& base, FixTarget target)
 {
     MappedFix out;
     const auto scaled = scaledForAmount(rec, amount);
@@ -177,7 +207,11 @@ MappedFix mapRecommendationToDsp(const Recommendation& rec, float amount,
     if (maskingPlan) {
         const float maxCut = std::abs(get("dyneq_max_cut_db", 4.0f)); // "_db": scaled by the amount
         const float threshold = get("dyneq_threshold_db", -30.0f);
-        const float q = has("dyneq_q") ? get("dyneq_q") : 2.0f;
+        // dyneq_q is the offline DynamicEQ's bandwidth (1/octaves); a
+        // resonance's dynamic notch (RES-1, eq_center_hz) also carries the
+        // measured bell Q as eq_q, which is what this band's Q means.
+        const bool resonanceNotch = has("eq_center_hz") && has("eq_q");
+        const float q = resonanceNotch ? get("eq_q") : has("dyneq_q") ? get("dyneq_q") : 2.0f;
         if (const auto* band = placeBand(get("dyneq_freq_hz"), 0.0f, q, EqBandShape::Bell, "dynamic cut")) {
             set(band->dynOn, 1.0f);
             set(band->dynThreshDb, threshold);
@@ -186,7 +220,7 @@ MappedFix mapRecommendationToDsp(const Recommendation& rec, float amount,
             set(band->dynReleaseMs, 120.0f);
             out.notes.back() += fmt(" (up to -%.1f dB over %.0f dB, keyed on this track)", maxCut, threshold);
             for (const char* k : {"dyneq_freq_hz", "dyneq_q", "dyneq_threshold_db", "dyneq_max_cut_db",
-                                  "dyneq_target_stem", "eq_freq_hz", "eq_gain_db", "eq_q"})
+                                  "dyneq_target_stem", "eq_freq_hz", "eq_gain_db", "eq_q", "eq_center_hz"})
                 use(k);
         }
     }
@@ -206,7 +240,14 @@ MappedFix mapRecommendationToDsp(const Recommendation& rec, float amount,
             use("eq_type");
         }
     }
-    if (has("eq_center_hz") && has("eq_cut_db") && !has("eq_gain_db")) {
+    // A static resonance notch is skipped on a master: the guard rails would
+    // turn a narrow cut into a broad -4 dB, Q 1.5 dip across the whole mix.
+    // The dynamic notch (dyneq_*) only acts above its threshold and still runs.
+    if (has("eq_center_hz") && has("eq_cut_db") && !has("eq_gain_db") && target == FixTarget::Master) {
+        out.notes.push_back(fmt("Resonance notch at %.0f Hz skipped on a master: a static notch is too broad "
+                                "under the master guard rails.",
+                                static_cast<double>(get("eq_center_hz"))));
+    } else if (has("eq_center_hz") && has("eq_cut_db") && !has("eq_gain_db")) {
         const float q = has("eq_q") ? get("eq_q") : 6.0f;
         if (placeBand(get("eq_center_hz"), -std::abs(get("eq_cut_db")), q, EqBandShape::Bell, "notch")) {
             use("eq_center_hz");
@@ -256,6 +297,16 @@ MappedFix mapRecommendationToDsp(const Recommendation& rec, float amount,
         set(Ids5::satWarmth, 0.5f);
         set(Ids5::satMix, 1.0f);
         set(Ids5::satTrimDb, 0.0f);
+        // State v6: the curve library; level-compensated drive unless the
+        // finding says otherwise.
+        const auto opt = [&](const char* key, float fallback) {
+            if (!has(key)) return fallback;
+            use(key);
+            return get(key);
+        };
+        set(DspParamIdsV6::satCurve, std::round(opt("saturation_curve", 0.0f)));
+        set(DspParamIdsV6::satSoftClip, opt("saturation_soft_clip", 0.0f) >= 0.5f ? 1.0f : 0.0f);
+        set(DspParamIdsV6::satAutoGain, opt("saturation_auto_gain", 1.0f) >= 0.5f ? 1.0f : 0.0f);
         out.notes.push_back(fmt("Tape saturation: drive %.1f dB", get("saturation_drive_db")));
     }
 
@@ -321,6 +372,16 @@ MappedFix mapRecommendationToDsp(const Recommendation& rec, float amount,
             delta += std::abs(get("increase_gain_db"));
             any = true;
         }
+        // EQ-FIT: a tonal EQ's make-up gain, only with the EQ move it makes
+        // up for (no free band, no EQ, no make-up), shrunk with the master cap.
+        if (has("eq_makeup_gain_db") && used.count("eq_gain_db") != 0) {
+            float makeup = get("eq_makeup_gain_db");
+            const float eqGain = std::abs(get("eq_gain_db"));
+            if (target == FixTarget::Master && eqGain > kMasterEqMaxGainDb) makeup *= kMasterEqMaxGainDb / eqGain;
+            delta += makeup;
+            any = true;
+            use("eq_makeup_gain_db");
+        }
         if (any) {
             for (const char* k : {"limiter_gain_db", "comp_makeup_gain_db", "reduce_gain_db", "increase_gain_db"}) use(k);
             set(Ids::outGainDb, baseOf(Ids::outGainDb) + delta);
@@ -334,6 +395,10 @@ MappedFix mapRecommendationToDsp(const Recommendation& rec, float amount,
         set(Ids::limThreshDb, get("true_peak_ceiling_dbtp"));
         out.notes.push_back(fmt("Limiter ceiling %.1f dBTP", get("true_peak_ceiling_dbtp")));
     }
+
+    if (target == FixTarget::Master && capForMaster(out.values))
+        out.notes.push_back(fmt("Master guard rails: EQ held within +/-%.0f dB, Q at most %.1f",
+                                static_cast<double>(kMasterEqMaxGainDb), static_cast<double>(kMasterEqMaxQ)));
 
     for (const auto& [key, value] : rec.suggested_parameters) {
         (void)value;

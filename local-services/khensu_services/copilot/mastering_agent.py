@@ -363,10 +363,18 @@ def _critique_and_adjust(chain: list[dict], deltas: dict,
     eq_stage = _find_or_add("HighShelfFilter",
                             {"cutoff_frequency_hz": _SHELF_HZ, "gain_db": 0.0, "q": 0.707})
     step = -1.0 if ratio > 0 else 1.0
-    eq_stage["parameters"]["gain_db"] = float(eq_stage["parameters"].get("gain_db", 0.0)) + step
+    # EQ-FIT master guard rails: a master's shelf stays within +/-4 dB, Q <= 1.5.
+    from khensu_services.copilot.eq_fit import MASTER_EQ_MAX_GAIN_DB, MASTER_EQ_MAX_Q
+    before = float(eq_stage["parameters"].get("gain_db", 0.0))
+    after = max(-MASTER_EQ_MAX_GAIN_DB, min(MASTER_EQ_MAX_GAIN_DB, before + step))
+    eq_stage["parameters"]["gain_db"] = after
+    eq_stage["parameters"]["q"] = min(MASTER_EQ_MAX_Q, float(eq_stage["parameters"].get("q", 0.707)))
     direction = "too bright — trimming highs" if ratio > 0 else "too dark — lifting highs"
+    if after == before:
+        return _finish(f"Tonal balance {direction} ({deltas['centroid_hz']['delta']:+.0f} Hz from target); "
+                       f"the high shelf is at the master limit of {after:+.1f} dB, so it stays.")
     return _finish(f"Tonal balance {direction} ({deltas['centroid_hz']['delta']:+.0f} Hz from target); "
-                   f"high-shelf gain adjusted by {step:+.1f} dB.")
+                   f"high-shelf gain adjusted by {after - before:+.1f} dB.")
 
 
 def _with_limiter_last(chain: list[dict], ceiling_dbtp: float = _CEILING_DBTP) -> list[dict]:

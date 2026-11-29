@@ -62,7 +62,7 @@ struct IntakeQueueList::Row final : public juce::Component {
 
         // Background
         g.setColour(selected ? KhensuTheme::bgRaised.brighter(0.04f) : KhensuTheme::bgSurface);
-        g.fillRoundedRectangle(b.reduced(0.0f, 2.0f), 6.0f);
+        g.fillRoundedRectangle(b.reduced(0.0f, 2.0f), KhensuTheme::radiusInset);
 
         // Drag handle
         g.setFont(KhensuTheme::bodyFont(type::secondary));

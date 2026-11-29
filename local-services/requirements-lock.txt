@@ -6,7 +6,7 @@
 #   pip install --require-hashes -r requirements-hashed.txt
 #   pip install --no-deps -e .
 annotated-doc==0.0.4
-annotated-types==0.7.0
+annotated-types==0.8.0
 anyio==4.14.2
 attrs==26.1.0
 audioop-lts==0.2.2 ; python_full_version >= '3.13'

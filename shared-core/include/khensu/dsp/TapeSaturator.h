@@ -4,7 +4,9 @@
 //   up     = scipy.signal.resample_poly(x, 4, 1)   (81-tap Kaiser(5) FIR,
 //            firwin(81, 1/4) x 4, zero padding, centred - 4n samples)
 //   driven = up 10^(drive_db/20)
-//   shaped = (1 - warmth) tanh(driven) + warmth (tanh(driven + 0.25) - tanh(0.25))
+//   shaped = curve(driven) x makeup               (SaturationCurves.h: the curve
+//            library; makeup = 1 / (drive slope(0)) with auto gain, else 1)
+//   shaped = softClip(shaped)                     (soft_clip only)
 //   shaped = lfilter([1, -1], [1, -r], shaped), r = exp(-2 pi 5 / (4 sr))
 //   down   = resample_poly(shaped, 1, 4)          (the same FIR x 1 - n samples)
 //   out    = x (1 - mix) + down 10^(output_trim_db/20) mix
@@ -25,7 +27,13 @@ namespace khensu::dsp {
 std::vector<double> firwinKaiser(int numTaps, double cutoff, double beta);
 
 /// The TapeSaturation stage (parameters already clamped as the service clamps them).
-std::unique_ptr<ChainStage> makeTapeSaturationStage(double driveDb, double warmth, double mix, double outputTrimDb,
-                                                    double sampleRate, int numChannels);
+struct TapeSaturationSettings {
+    double driveDb = 6.0, warmth = 0.5, mix = 1.0, outputTrimDb = 0.0;
+    int curve = 0;         ///< saturation::curveIndex
+    bool softClip = false;
+    bool autoGain = true;
+};
+std::unique_ptr<ChainStage> makeTapeSaturationStage(const TapeSaturationSettings& settings, double sampleRate,
+                                                    int numChannels);
 
 } // namespace khensu::dsp

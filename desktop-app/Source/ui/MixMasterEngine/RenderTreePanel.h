@@ -8,6 +8,12 @@
 // tagged, branched from, compared with the current version and exported as a
 // .khensu bundle; versions saved in an earlier run are listed below the live
 // tree and restore with one click. Right-click a node for the actions.
+//
+// STU-14: the rows are painted, so each has an invisible focusable proxy
+// (RowProxy) that a keyboard and a screen reader reach: Tab / Up / Down move
+// between versions, Enter or Space restores one, Shift+F10 opens the row's
+// menu (name, branch, compare, pin as A / B), and the spoken name says which
+// version is current and which plays as A / B.
 #pragma once
 #include <set>
 #include <JuceHeader.h>
@@ -37,6 +43,10 @@ class RenderTreePanel final : public PanelCard, public juce::SettableTooltipClie
     void resetAb();
     juce::TextButton& resetAbButtonForTesting() noexcept { return resetAbButton_; }
 
+    /// STU-14: the focusable stand-in for each painted row, in row order.
+    int rowProxyCountForTesting() const noexcept { return static_cast<int>(rowProxies_.size()); }
+    juce::Component* rowProxyForTesting(int row) const noexcept;
+
   private:
     struct NodeLayout {
         int index; ///< tree index, or -1 for a saved (earlier-run) version row
@@ -50,9 +60,18 @@ class RenderTreePanel final : public PanelCard, public juce::SettableTooltipClie
     };
 
     void rebuildLayout();
+
+    // STU-14: keyboard and screen-reader access to the painted rows.
+    class RowProxy;
+    std::vector<std::unique_ptr<RowProxy>> rowProxies_;
+    void syncRowProxies();
+    void activateRow(int row);
+    void moveRowFocus(int row, int delta);
+    void showRowMenu(int row);
+    juce::String rowSpokenName(const NodeLayout& nl) const;
     void syncVersions();
     void applyVersions(const juce::var& response);
-    void showNodeMenu(int treeIndex, const juce::String& path);
+    void showNodeMenu(int treeIndex, const juce::String& path, juce::Component* keyboardTarget = nullptr);
     void promptLabel(const VersionInfo& v);
     void promptBranch(int treeIndex, const VersionInfo& v);
     void exportBranch(const juce::String& branch);

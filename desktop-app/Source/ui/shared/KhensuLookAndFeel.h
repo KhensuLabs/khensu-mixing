@@ -99,6 +99,16 @@ class KhensuLookAndFeel final : public juce::LookAndFeel_V4 {
     void drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height, float sliderPos, float minSliderPos,
                           float maxSliderPos, juce::Slider::SliderStyle style, juce::Slider& slider) override;
 
+    /// LG-15: frosted-glass tooltips. getTooltipBounds() sizes the tip for
+    /// the theme's UI font (JUCE's default measured a different face);
+    /// drawTooltip() is the stand-alone frosted plate (used by any tooltip
+    /// window that cannot see the app backdrop), drawTooltipText() the text
+    /// alone (GlassTooltipWindow draws it over a refracted glass panel).
+    juce::Rectangle<int> getTooltipBounds(const juce::String& tipText, juce::Point<int> screenPos,
+                                          juce::Rectangle<int> parentArea) override;
+    void drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height) override;
+    static void drawTooltipText(juce::Graphics& g, const juce::String& text, int width, int height);
+
     // Colour palette lives in KhensuTheme (single source of truth). The
     // former KhensuLookAndFeel::* colour statics were retired onto it.
 

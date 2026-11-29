@@ -13,10 +13,12 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_dsp/juce_dsp.h>
+#include <khensu/analysis/KWeighting.h>
 #include <khensu/dsp/ChainProcessor.h>
 #include <khensu/dsp/MonitorSolo.h>
 #include <khensu/dsp/OfflineChainRenderer.h>
 #include <khensu/dsp/RealtimeChain.h>
+#include <khensu/dsp/TruePeakOversampler.h>
 
 #include <algorithm>
 #include <array>
@@ -414,8 +416,9 @@ TEST_CASE("RealtimeChain plans what it cannot run live (STU-9)", "[stu9][stu18][
         CHECK(plan[k].mode == kd::RealtimeChain::StageMode::Skipped);
         CHECK_FALSE(plan[k].note.empty());
     }
-    // Only the limiter's lookahead delays the preview.
-    CHECK(live.latencySamples() == static_cast<int>(std::lround(1.5e-3 * kRate)));
+    // Only the limiter delays the preview: its lookahead plus the true-peak
+    // detector's alignment delay.
+    CHECK(live.latencySamples() == static_cast<int>(std::lround(1.5e-3 * kRate)) + kd::kOversampleHalf);
     CHECK_FALSE(live.isIdentity());
 
     kd::RealtimeChain nothing;
@@ -450,6 +453,57 @@ TEST_CASE("RealtimeChain limiter stand-in holds the ceiling (STU-9)", "[stu9][re
     CHECK(buf.getMagnitude(0, n) <= ceiling * 1.0001f);
 }
 
+TEST_CASE("RealtimeChain limiter stand-in holds the TRUE-peak ceiling (MH-6)", "[stu9][realtime][mh6]")
+{
+    // A sample-peak detector lets inter-sample peaks through: a tone near
+    // fs/4 with its samples off the crest overshoots by ~3 dB. Keyed on the
+    // 4x interpolator, the preview holds the ceiling.
+    const int n = static_cast<int>(kRate);
+    juce::AudioBuffer<float> buf(2, n);
+    for (int i = 0; i < n; ++i) {
+        const double ph = 2.0 * 3.14159265358979323846 * (kRate / 4.0 - 7.0) * i / kRate + 0.785398;
+        const float v = static_cast<float>(2.0 * std::sin(ph));
+        buf.setSample(0, i, v);
+        buf.setSample(1, i, v);
+    }
+    kd::RealtimeChain live;
+    live.setLoudnessMatch(false);
+    std::string error;
+    REQUIRE(live.prepare({{"Limiter", {{"threshold_db", -1.0f}}}}, kRate, 2, 512, error));
+    for (int pos = 0; pos < n; pos += 512) {
+        float* ptrs[2] = {buf.getWritePointer(0, pos), buf.getWritePointer(1, pos)};
+        live.process(ptrs, 2, std::min(512, n - pos));
+    }
+    std::vector<double> l(static_cast<size_t>(n)), r(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        l[static_cast<size_t>(i)] = buf.getSample(0, i);
+        r[static_cast<size_t>(i)] = buf.getSample(1, i);
+    }
+    kd::StreamingTruePeak tp;
+    tp.prepare(2, 4);
+    const double* chans[2] = {l.data(), r.data()};
+    tp.push(chans, 2, n);
+    const double tpDb = 20.0 * std::log10(tp.finishLinear());
+    // The same meter, read after the onset (the first 50 ms).
+    const int skip = static_cast<int>(0.05 * kRate);
+    kd::OversampledEnvelope env;
+    env.prepare(2, 4);
+    double tailPeak = 0.0, v = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double frame[2] = {l[static_cast<size_t>(i)], r[static_cast<size_t>(i)]};
+        if (env.push(frame, v) && i - kd::kOversampleHalf >= skip) tailPeak = std::max(tailPeak, v);
+    }
+    const double tailDb = 20.0 * std::log10(tailPeak);
+    const double ceilingDb = -1.0 - 0.05; // limiterTargetDbtp's margin
+    INFO("true peak " << tpDb << " dBTP, after the onset " << tailDb << " dBTP");
+    // Settled, the preview sits on the ceiling. The step from silence to
+    // +7 dB over it leaves ~0.1 dB at the first samples: the gain cannot be
+    // even across the interpolator's span while it is still falling (the
+    // sample-peak detector left ~3 dB here).
+    CHECK(tailDb <= ceilingDb + 0.01);
+    CHECK(tpDb <= ceilingDb + 0.15);
+}
+
 TEST_CASE("RealtimeChain loudness-matches the preview to its input (STU-9)", "[stu9][realtime]")
 {
     const int n = static_cast<int>(kRate * 4.0);
@@ -466,11 +520,23 @@ TEST_CASE("RealtimeChain loudness-matches the preview to its input (STU-9)", "[s
             float* ptrs[2] = {buf.getWritePointer(0, pos), buf.getWritePointer(1, pos)};
             live.process(ptrs, 2, std::min(512, n - pos));
         }
-        // Over the last second, the preview is as loud as the source (and
-        // never louder by a meaningful margin).
+        // Over the last second, the preview is as LOUD as the source (and
+        // never louder by a meaningful margin). The match is K-weighted
+        // (BS.1770), so loudness is what it holds: raw RMS moves with the
+        // 1.5 kHz bell's spectrum change.
         const int tail = static_cast<int>(kRate);
-        const double inRms = rms(sig[0].data() + n - tail, tail) + rms(sig[1].data() + n - tail, tail);
-        const double outRms = rms(buf.getReadPointer(0, n - tail), tail) + rms(buf.getReadPointer(1, n - tail), tail);
+        const auto kRms = [&](const float* x) {
+            khensu::analysis::KWeightingFilter f;
+            f.setCoefficients(khensu::analysis::kWeightingCoefficients(kRate));
+            double sum = 0.0;
+            for (int i = 0; i < n; ++i) {
+                const double y = f.process(static_cast<double>(x[i]));
+                if (i >= n - tail) sum += y * y;
+            }
+            return std::sqrt(sum / tail);
+        };
+        const double inRms = kRms(sig[0].data()) + kRms(sig[1].data());
+        const double outRms = kRms(buf.getReadPointer(0)) + kRms(buf.getReadPointer(1));
         CHECK(std::abs(20.0 * std::log10(outRms / inRms)) < 0.5);
     }
 

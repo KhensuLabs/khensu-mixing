@@ -5,6 +5,7 @@
  "lossless_tracks": 209,
  "alarm_severity": 40.0,
  "loudness_regraded": 1657,
+ "dynamics_regraded": 743,
  "findings": {
   "centroid_too_bright": {
    "false_alarm_rate": 0.2086,
@@ -20,24 +21,24 @@
    "fix": {
     "tried": 100,
     "advice_only": false,
-    "clears_rate": 0.75,
+    "clears_rate": 0.74,
     "side_effects": [
      {
       "code": "lufs_too_quiet",
-      "rate": 0.38,
-      "tracks": 38,
+      "rate": 0.22,
+      "tracks": 22,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "lra_too_compressed",
+      "rate": 0.11,
+      "tracks": 11,
       "peak_guard_share": 1.0
      },
      {
       "code": "over_compressed",
       "rate": 0.1,
       "tracks": 10,
-      "peak_guard_share": 1.0
-     },
-     {
-      "code": "lra_too_compressed",
-      "rate": 0.09,
-      "tracks": 9,
       "peak_guard_share": 1.0
      },
      {
@@ -87,7 +88,7 @@
    "fix": {
     "tried": 101,
     "advice_only": false,
-    "clears_rate": 0.7525,
+    "clears_rate": 0.7426,
     "side_effects": [
      {
       "code": "lufs_too_quiet",
@@ -103,8 +104,8 @@
      },
      {
       "code": "true_peak_over",
-      "rate": 0.0297,
-      "tracks": 3,
+      "rate": 0.0198,
+      "tracks": 2,
       "peak_guard_share": 0.0
      },
      {
@@ -139,13 +140,13 @@
    }
   },
   "crest_above_genre_target": {
-   "false_alarm_rate": 0.1402,
-   "fired_on": 205,
-   "alarm_rate": 0.0451,
+   "false_alarm_rate": 0.1525,
+   "fired_on": 223,
+   "alarm_rate": 0.0479,
    "detects": [
     {
      "defect": "expand_3",
-     "rate": 0.4201,
+     "rate": 0.4138,
      "tracks": 343
     }
    ],
@@ -172,14 +173,14 @@
     "side_effects": [
      {
       "code": "lufs_too_quiet",
-      "rate": 0.2787,
-      "tracks": 34,
+      "rate": 0.1639,
+      "tracks": 20,
       "peak_guard_share": 1.0
      },
      {
       "code": "crest_above_genre_target",
-      "rate": 0.041,
-      "tracks": 5,
+      "rate": 0.0492,
+      "tracks": 6,
       "peak_guard_share": 1.0
      },
      {
@@ -187,6 +188,12 @@
       "rate": 0.0246,
       "tracks": 3,
       "peak_guard_share": 0.3333
+     },
+     {
+      "code": "lra_too_compressed",
+      "rate": 0.0082,
+      "tracks": 1,
+      "peak_guard_share": 1.0
      },
      {
       "code": "noise_floor_high",
@@ -290,8 +297,8 @@
     "side_effects": [
      {
       "code": "lufs_too_quiet",
-      "rate": 0.5667,
-      "tracks": 51,
+      "rate": 0.3,
+      "tracks": 27,
       "peak_guard_share": 1.0
      },
      {
@@ -308,8 +315,8 @@
      },
      {
       "code": "noise_floor_high",
-      "rate": 0.0667,
-      "tracks": 6,
+      "rate": 0.0556,
+      "tracks": 5,
       "peak_guard_share": 1.0
      },
      {
@@ -362,16 +369,16 @@
     "clears_rate": 0.7815,
     "side_effects": [
      {
-      "code": "lufs_too_quiet",
-      "rate": 0.1345,
-      "tracks": 16,
-      "peak_guard_share": 1.0
+      "code": "lra_too_compressed",
+      "rate": 0.084,
+      "tracks": 10,
+      "peak_guard_share": 0.7
      },
      {
-      "code": "lra_too_compressed",
+      "code": "lufs_too_quiet",
       "rate": 0.0756,
       "tracks": 9,
-      "peak_guard_share": 0.6667
+      "peak_guard_share": 1.0
      },
      {
       "code": "dc_offset",
@@ -404,12 +411,6 @@
       "peak_guard_share": 0.5
      },
      {
-      "code": "true_peak_over",
-      "rate": 0.0168,
-      "tracks": 2,
-      "peak_guard_share": 0.0
-     },
-     {
       "code": "centroid_too_dark",
       "rate": 0.0084,
       "tracks": 1,
@@ -425,13 +426,13 @@
    }
   },
   "lra_too_compressed": {
-   "false_alarm_rate": 0.1525,
-   "fired_on": 223,
+   "false_alarm_rate": 0.1614,
+   "fired_on": 236,
    "alarm_rate": 0.0034,
    "detects": [
     {
      "defect": "limit_+8",
-     "rate": 0.6533,
+     "rate": 0.6486,
      "tracks": 343
     }
    ],
@@ -441,13 +442,13 @@
    }
   },
   "lra_too_dynamic": {
-   "false_alarm_rate": 0.1033,
-   "fired_on": 151,
-   "alarm_rate": 0.0274,
+   "false_alarm_rate": 0.1094,
+   "fired_on": 160,
+   "alarm_rate": 0.0328,
    "detects": [
     {
      "defect": "expand_3",
-     "rate": 0.4201,
+     "rate": 0.4138,
      "tracks": 343
     }
    ],
@@ -463,22 +464,15 @@
    "detects": [
     {
      "defect": "limit_+8",
-     "rate": 0.6533,
+     "rate": 0.6486,
      "tracks": 343
     }
    ],
    "fix": {
-    "tried": 15,
+    "tried": 8,
     "advice_only": false,
-    "clears_rate": 0.0667,
-    "side_effects": [
-     {
-      "code": "noise_floor_high",
-      "rate": 0.0667,
-      "tracks": 1,
-      "peak_guard_share": 1.0
-     }
-    ]
+    "clears_rate": 0.0,
+    "side_effects": []
    }
   },
   "lufs_too_quiet": {
@@ -493,20 +487,20 @@
     }
    ],
    "fix": {
-    "tried": 129,
+    "tried": 121,
     "advice_only": false,
-    "clears_rate": 0.3488,
+    "clears_rate": 0.5537,
     "side_effects": [
      {
       "code": "noise_floor_high",
-      "rate": 0.062,
-      "tracks": 8,
+      "rate": 0.0744,
+      "tracks": 9,
       "peak_guard_share": 0.0
      },
      {
       "code": "dc_offset",
-      "rate": 0.0388,
-      "tracks": 5,
+      "rate": 0.0331,
+      "tracks": 4,
       "peak_guard_share": 0.0
      }
     ]
@@ -579,8 +573,8 @@
     "side_effects": [
      {
       "code": "lufs_too_quiet",
-      "rate": 0.122,
-      "tracks": 5,
+      "rate": 0.1463,
+      "tracks": 6,
       "peak_guard_share": 1.0
      },
      {
@@ -611,42 +605,36 @@
    "detects": [
     {
      "defect": "limit_+8",
-     "rate": 0.6533,
+     "rate": 0.6486,
      "tracks": 343
     }
    ],
    "fix": {
-    "tried": 71,
+    "tried": 74,
     "advice_only": false,
-    "clears_rate": 0.1127,
+    "clears_rate": 0.0946,
     "side_effects": [
      {
       "code": "lra_too_compressed",
-      "rate": 0.0563,
-      "tracks": 4,
-      "peak_guard_share": 1.0
-     },
-     {
-      "code": "lufs_too_quiet",
-      "rate": 0.0563,
-      "tracks": 4,
+      "rate": 0.0676,
+      "tracks": 5,
       "peak_guard_share": 1.0
      },
      {
       "code": "centroid_too_bright",
-      "rate": 0.0141,
+      "rate": 0.0135,
       "tracks": 1,
       "peak_guard_share": 1.0
      },
      {
       "code": "low_end_light",
-      "rate": 0.0141,
+      "rate": 0.0135,
       "tracks": 1,
       "peak_guard_share": 1.0
      },
      {
       "code": "noise_floor_high",
-      "rate": 0.0141,
+      "rate": 0.0135,
       "tracks": 1,
       "peak_guard_share": 1.0
      }
@@ -666,15 +654,94 @@
    ]
   },
   "resonance_hotspot": {
-   "false_alarm_rate": 0.1388,
-   "fired_on": 29,
-   "alarm_rate": 0.0574,
+   "false_alarm_rate": 0.0909,
+   "fired_on": 19,
+   "alarm_rate": 0.0431,
+   "fix": {
+    "tried": 56,
+    "advice_only": false,
+    "clears_rate": 0.9107,
+    "side_effects": [
+     {
+      "code": "lufs_too_quiet",
+      "rate": 0.0893,
+      "tracks": 5,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "section_arc_too_flat",
+      "rate": 0.0536,
+      "tracks": 3,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "section_peak_too_quiet",
+      "rate": 0.0536,
+      "tracks": 3,
+      "peak_guard_share": 0.6667
+     },
+     {
+      "code": "centroid_too_bright",
+      "rate": 0.0357,
+      "tracks": 2,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "heaviness_extremity_mismatch",
+      "rate": 0.0357,
+      "tracks": 2,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "lra_too_compressed",
+      "rate": 0.0357,
+      "tracks": 2,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "memorability_low",
+      "rate": 0.0357,
+      "tracks": 2,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "earworm_likelihood_low",
+      "rate": 0.0179,
+      "tracks": 1,
+      "peak_guard_share": 0.0
+     },
+     {
+      "code": "heaviness_distortion_mismatch",
+      "rate": 0.0179,
+      "tracks": 1,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "noise_floor_high",
+      "rate": 0.0179,
+      "tracks": 1,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "stereo_too_narrow",
+      "rate": 0.0179,
+      "tracks": 1,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "stereo_too_wide",
+      "rate": 0.0179,
+      "tracks": 1,
+      "peak_guard_share": 1.0
+     }
+    ]
+   },
    "tracks": 209,
    "source": "full",
    "detects": [
     {
      "defect": "res_2500",
-     "rate": 0.8095,
+     "rate": 0.7846,
      "tracks": 70
     }
    ]
@@ -694,8 +761,8 @@
    "source": "full"
   },
   "section_peak_too_quiet": {
-   "false_alarm_rate": 0.1244,
-   "fired_on": 26,
+   "false_alarm_rate": 0.0813,
+   "fired_on": 17,
    "alarm_rate": 0.0,
    "tracks": 209,
    "source": "full"
@@ -716,10 +783,35 @@
     "advice_only": true
    },
    "plugin_fix": {
-    "tried": 5,
+    "tried": 98,
     "advice_only": false,
-    "clears_rate": 0.0,
-    "side_effects": []
+    "clears_rate": 0.7245,
+    "side_effects": [
+     {
+      "code": "lufs_too_quiet",
+      "rate": 0.0612,
+      "tracks": 6,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "true_peak_over",
+      "rate": 0.0306,
+      "tracks": 3,
+      "peak_guard_share": 0.0
+     },
+     {
+      "code": "lra_too_compressed",
+      "rate": 0.0204,
+      "tracks": 2,
+      "peak_guard_share": 0.5
+     },
+     {
+      "code": "crest_above_genre_target",
+      "rate": 0.0102,
+      "tracks": 1,
+      "peak_guard_share": 0.0
+     }
+    ]
    }
   },
   "stereo_too_wide": {
@@ -738,20 +830,32 @@
     "advice_only": true
    },
    "plugin_fix": {
-    "tried": 4,
+    "tried": 79,
     "advice_only": false,
     "clears_rate": 1.0,
     "side_effects": [
      {
-      "code": "lra_too_compressed",
-      "rate": 0.25,
-      "tracks": 1,
+      "code": "lufs_too_quiet",
+      "rate": 0.1646,
+      "tracks": 13,
       "peak_guard_share": 1.0
      },
      {
-      "code": "lufs_too_quiet",
-      "rate": 0.25,
-      "tracks": 1,
+      "code": "over_compressed",
+      "rate": 0.0633,
+      "tracks": 5,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "lra_too_compressed",
+      "rate": 0.038,
+      "tracks": 3,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "noise_floor_high",
+      "rate": 0.038,
+      "tracks": 3,
       "peak_guard_share": 1.0
      }
     ]
@@ -768,6 +872,49 @@
    "false_alarm_rate": 0.0383,
    "fired_on": 8,
    "alarm_rate": 0.0383,
+   "fix": {
+    "tried": 70,
+    "advice_only": false,
+    "clears_rate": 1.0,
+    "side_effects": [
+     {
+      "code": "stereo_too_narrow",
+      "rate": 0.1143,
+      "tracks": 8,
+      "peak_guard_share": 0.625
+     },
+     {
+      "code": "over_compressed",
+      "rate": 0.0857,
+      "tracks": 6,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "lufs_too_quiet",
+      "rate": 0.0714,
+      "tracks": 5,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "section_arc_too_flat",
+      "rate": 0.0286,
+      "tracks": 2,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "section_peak_too_quiet",
+      "rate": 0.0286,
+      "tracks": 2,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "lra_too_compressed",
+      "rate": 0.0143,
+      "tracks": 1,
+      "peak_guard_share": 1.0
+     }
+    ]
+   },
    "tracks": 209,
    "source": "full",
    "detects": [
@@ -802,6 +949,12 @@
      },
      {
       "code": "lufs_too_quiet",
+      "rate": 0.125,
+      "tracks": 1,
+      "peak_guard_share": 1.0
+     },
+     {
+      "code": "noise_floor_high",
       "rate": 0.125,
       "tracks": 1,
       "peak_guard_share": 1.0
@@ -854,12 +1007,6 @@
       "rate": 0.3333,
       "tracks": 1,
       "peak_guard_share": 0.0
-     },
-     {
-      "code": "lufs_too_quiet",
-      "rate": 0.3333,
-      "tracks": 1,
-      "peak_guard_share": 1.0
      },
      {
       "code": "stereo_too_wide",
@@ -928,36 +1075,36 @@
    }
   },
   "under_compressed": {
-   "false_alarm_rate": 0.0157,
-   "fired_on": 23,
-   "alarm_rate": 0.0048,
+   "false_alarm_rate": 0.0205,
+   "fired_on": 30,
+   "alarm_rate": 0.0062,
    "detects": [
     {
      "defect": "expand_3",
-     "rate": 0.4201,
+     "rate": 0.4138,
      "tracks": 343
     }
    ],
    "fix": {
-    "tried": 14,
+    "tried": 15,
     "advice_only": false,
-    "clears_rate": 0.0714,
+    "clears_rate": 0.0667,
     "side_effects": [
      {
       "code": "lufs_too_quiet",
-      "rate": 0.2857,
-      "tracks": 4,
+      "rate": 0.4,
+      "tracks": 6,
       "peak_guard_share": 1.0
      },
      {
       "code": "centroid_too_bright",
-      "rate": 0.0714,
+      "rate": 0.0667,
       "tracks": 1,
       "peak_guard_share": 1.0
      },
      {
       "code": "stereo_too_wide",
-      "rate": 0.0714,
+      "rate": 0.0667,
       "tracks": 1,
       "peak_guard_share": 1.0
      }
@@ -1047,8 +1194,8 @@
     "lufs_too_loud"
    ],
    "tracks": 343,
-   "already_flagged": 118,
-   "detected_rate": 0.6533
+   "already_flagged": 121,
+   "detected_rate": 0.6486
   },
   "expand_3": {
    "findings": [
@@ -1057,8 +1204,8 @@
     "lra_too_dynamic"
    ],
    "tracks": 343,
-   "already_flagged": 74,
-   "detected_rate": 0.4201
+   "already_flagged": 82,
+   "detected_rate": 0.4138
   },
   "gain_-10": {
    "findings": [
@@ -1089,8 +1236,8 @@
     "resonance_hotspot"
    ],
    "tracks": 70,
-   "already_flagged": 7,
-   "detected_rate": 0.8095
+   "already_flagged": 5,
+   "detected_rate": 0.7846
   },
   "harsh_3500": {
    "findings": [

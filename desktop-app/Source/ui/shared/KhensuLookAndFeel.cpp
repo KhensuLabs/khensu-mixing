@@ -107,8 +107,8 @@ void KhensuLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& bu
                                              bool shouldDrawButtonAsDown)
 {
     auto bounds = button.getLocalBounds().toFloat().reduced(1.0f);
-    // LG-8: softer liquid-glass geometry (8 px, clamped for small icon buttons).
-    const float cornerSize = juce::jmin(8.0f, bounds.getHeight() * 0.35f);
+    // LG-8: softer liquid-glass geometry (clamped for small icon buttons).
+    const float cornerSize = juce::jmin(KhensuTheme::radiusButton, bounds.getHeight() * 0.35f);
 
     const bool enabled = button.isEnabled();
     const bool primary = button_role::isPrimary(button);
@@ -254,22 +254,40 @@ void KhensuLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int wi
     g.setColour(KhensuTheme::accentTeal.withMultipliedAlpha(alpha));
     g.strokePath(fill, juce::PathStrokeType(track, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    // LG-13: frosted glass thumb pill with specular rim and subtle shadow.
-    const float thumb = juce::jmin(15.0f, (horizontal ? bounds.getHeight() : bounds.getWidth()) - 2.0f);
-    const auto thumbRect = juce::Rectangle<float>(thumb, thumb).withCentre(value);
+    // LG-13: frosted glass thumb pill (long axis along the track) with a
+    // soft contact shadow, a top specular sheen and a Fresnel rim.
+    const bool light = KhensuTheme::currentTheme() == KhensuTheme::Theme::Light;
+    const float cross = juce::jmin(14.0f, (horizontal ? bounds.getHeight() : bounds.getWidth()) - 2.0f);
+    const float along = juce::jmax(cross, juce::jmin(24.0f, cross * 1.7f));
+    const auto thumbRect = (horizontal ? juce::Rectangle<float>(along, cross) : juce::Rectangle<float>(cross, along))
+                               .withCentre(value);
+    const float pillR = cross * 0.5f;
     g.setColour(KhensuTheme::shadowColour.withMultipliedAlpha(0.65f * alpha));
-    g.fillEllipse(thumbRect.translated(0.0f, 1.5f));
-    juce::ColourGradient thumbGrad(KhensuTheme::textPrimary.withMultipliedAlpha(0.95f * alpha), thumbRect.getTopLeft(),
-                                   KhensuTheme::bgOverlay.brighter(0.35f).withMultipliedAlpha(0.92f * alpha),
-                                   thumbRect.getBottomRight(), false);
-    g.setGradientFill(thumbGrad);
-    g.fillEllipse(thumbRect);
-    g.setColour(juce::Colours::white.withAlpha(0.55f * alpha));
-    g.drawEllipse(thumbRect.reduced(0.5f), 1.0f);
+    g.fillRoundedRectangle(thumbRect.translated(0.0f, 1.5f).expanded(0.5f), pillR + 0.5f);
+    // Frosted body: translucent surface over a whisper of the accent.
+    g.setColour(KhensuTheme::bgOverlay.withAlpha((light ? 0.92f : 0.80f) * alpha));
+    g.fillRoundedRectangle(thumbRect, pillR);
+    g.setColour(KhensuTheme::accentTeal.withAlpha(0.14f * alpha));
+    g.fillRoundedRectangle(thumbRect, pillR);
+    const auto spec = juce::Colours::white.withAlpha((light ? 0.70f : 0.30f) * alpha);
+    juce::ColourGradient sheen(spec, thumbRect.getCentreX(), thumbRect.getY(), spec.withAlpha(0.0f),
+                               thumbRect.getCentreX(), thumbRect.getCentreY() + 1.0f, false);
+    g.setGradientFill(sheen);
+    g.fillRoundedRectangle(thumbRect.reduced(0.5f), pillR);
+    juce::ColourGradient rim(juce::Colours::white.withAlpha((light ? 0.9f : 0.55f) * alpha), thumbRect.getTopLeft(),
+                             KhensuTheme::borderActive.withMultipliedAlpha(alpha), thumbRect.getBottomRight(), false);
+    g.setGradientFill(rim);
+    g.drawRoundedRectangle(thumbRect.reduced(0.5f), pillR - 0.5f, 1.0f);
+    // A short centre grip line in the accent: where the value is.
+    g.setColour(KhensuTheme::accentTeal.withAlpha(0.9f * alpha));
+    if (horizontal)
+        g.fillRoundedRectangle(juce::Rectangle<float>(1.5f, cross * 0.46f).withCentre(value), 0.75f);
+    else
+        g.fillRoundedRectangle(juce::Rectangle<float>(cross * 0.46f, 1.5f).withCentre(value), 0.75f);
 
     if (slider.hasKeyboardFocus(true)) {
         g.setColour(KhensuTheme::focusRing);
-        g.drawEllipse(juce::Rectangle<float>(thumb + 4.0f, thumb + 4.0f).withCentre(value), 1.5f);
+        g.drawRoundedRectangle(thumbRect.expanded(2.0f), pillR + 2.0f, 1.5f);
     }
 }
 
@@ -412,8 +430,8 @@ void drawGlassPanelImpl(juce::Graphics& g, juce::Rectangle<int> bounds, GlassPan
                         juce::Rectangle<int> tintedCover, DrawBackdrop&& drawBackdrop)
 {
     auto b = bounds.toFloat().reduced(0.5f);
-    // LG-8: softer liquid-glass geometry (12 px, clamped for small panels).
-    const float radius = juce::jmin(12.0f, juce::jmin(b.getWidth(), b.getHeight()) * 0.35f);
+    // LG-8: softer liquid-glass geometry (clamped for small panels).
+    const float radius = juce::jmin(KhensuTheme::radiusCard, juce::jmin(b.getWidth(), b.getHeight()) * 0.35f);
     const int inset = 1 + static_cast<int>(radius);
     tintedCover = tintedCover.getIntersection(bounds);
     const bool light = KhensuTheme::currentTheme() == KhensuTheme::Theme::Light;
@@ -449,9 +467,10 @@ void drawGlassPanelImpl(juce::Graphics& g, juce::Rectangle<int> bounds, GlassPan
         g.fillRoundedRectangle(b, radius);
         g.restoreState();
 
-        // LG-7: etched-crystal micro-grain texture (tileable 128x128 blue-noise).
-        if (!light) {
-            const auto& grain = LiquidSmokeBackdrop::microGrainTexture();
+        // LG-7: etched-crystal micro-grain (tileable 128x128 blue noise;
+        // lighter on the Light theme).
+        {
+            const auto& grain = LiquidSmokeBackdrop::microGrainTexture(light);
             if (grain.isValid()) {
                 g.saveState();
                 juce::Path clip;
@@ -528,6 +547,52 @@ void clipToPanel(juce::Graphics& g, juce::Rectangle<float> b, float radius)
     g.reduceClipRegion(clip);
 }
 
+/// LG-6: draws `img`'s `src` region (image pixels, fractional allowed)
+/// stretched over `dest`, clipped to the panel shape `b`, as glass would
+/// refract it: the body slightly magnified about its centre, then a thin rim
+/// band re-sampled a little more magnified and shifted toward the light (top
+/// left), so the backdrop visibly bends at the edge. Two image draws, no
+/// extra buffers. The rim is drawn OVER the body at partial opacity, so a
+/// rim sample that falls off the image edge only loses the rim, never leaves
+/// a hole.
+void drawRefracted(juce::Graphics& g, const juce::Image& img, juce::Rectangle<float> src,
+                   juce::Rectangle<float> dest, juce::Rectangle<float> b, float radius, float bodyZoom = 1.04f)
+{
+    if (!img.isValid() || src.isEmpty() || dest.isEmpty() || b.isEmpty()) return;
+    const auto mapping = [&](float zoom, juce::Point<float> shift) {
+        const auto s = src.withSizeKeepingCentre(src.getWidth() / zoom, src.getHeight() / zoom);
+        return juce::AffineTransform::translation(-s.getX(), -s.getY())
+            .scaled(dest.getWidth() / s.getWidth(), dest.getHeight() / s.getHeight())
+            .translated(dest.getX() + shift.x, dest.getY() + shift.y);
+    };
+
+    g.saveState();
+    g.setImageResamplingQuality(juce::Graphics::mediumResamplingQuality);
+    juce::Path body;
+    body.addRoundedRectangle(b, radius);
+    g.reduceClipRegion(body);
+    g.setOpacity(1.0f);
+    g.drawImageTransformed(img, mapping(bodyZoom, {}));
+    g.restoreState();
+
+    const float rimW = juce::jlimit(2.0f, 5.0f, juce::jmin(b.getWidth(), b.getHeight()) * 0.05f);
+    if (b.getWidth() < rimW * 6.0f || b.getHeight() < rimW * 6.0f) return;
+    juce::Path ring;
+    ring.addRoundedRectangle(b, radius);
+    ring.addRoundedRectangle(b.reduced(rimW), juce::jmax(0.0f, radius - rimW));
+    ring.setUsingNonZeroWinding(false);
+    g.saveState();
+    g.setImageResamplingQuality(juce::Graphics::mediumResamplingQuality);
+    g.reduceClipRegion(ring);
+    g.setOpacity(0.7f);
+    g.drawImageTransformed(img, mapping(bodyZoom * 1.06f, {rimW * 0.8f, rimW * 0.8f}));
+    g.restoreState();
+}
+
+/// The app bounds a cached backdrop image was rendered for (stored on the
+/// image itself by blurredAppBackdrop), else the last app bounds seen.
+juce::Rectangle<int> backdropAppBoundsOf(const juce::Image& img);
+
 /// Identifies everything drawAppBackground() reads, so a cached backdrop is
 /// rebuilt when the theme (or any of its background tokens) changes.
 juce::uint64 backdropPaletteKey()
@@ -556,6 +621,18 @@ juce::Rectangle<int>& lastBackdropAppBounds()
     return b;
 }
 
+juce::Rectangle<int> backdropAppBoundsOf(const juce::Image& img)
+{
+    if (auto* props = img.getProperties()) {
+        const auto w = static_cast<int>(props->getWithDefault("khensuAppW", 0));
+        const auto h = static_cast<int>(props->getWithDefault("khensuAppH", 0));
+        if (w > 0 && h > 0)
+            return {static_cast<int>(props->getWithDefault("khensuAppX", 0)),
+                    static_cast<int>(props->getWithDefault("khensuAppY", 0)), w, h};
+    }
+    return lastBackdropAppBounds();
+}
+
 } // namespace
 
 void KhensuLookAndFeel::drawGlassPanel(juce::Graphics& g, juce::Rectangle<int> bounds, GlassPanelVariant variant,
@@ -564,10 +641,7 @@ void KhensuLookAndFeel::drawGlassPanel(juce::Graphics& g, juce::Rectangle<int> b
     juce::ignoreUnused(accentColour);
     drawGlassPanelImpl(g, bounds, variant, {}, [&](juce::Rectangle<float> b, float radius) {
         if (!blurredBackdrop.isValid()) return;
-        g.saveState();
-        clipToPanel(g, b, radius);
-        g.drawImage(blurredBackdrop, b, juce::RectanglePlacement::stretchToFit);
-        g.restoreState();
+        drawRefracted(g, blurredBackdrop, blurredBackdrop.getBounds().toFloat(), b, b, radius);
     });
 }
 
@@ -579,32 +653,22 @@ void KhensuLookAndFeel::drawGlassPanel(juce::Graphics& g, juce::Rectangle<int> b
         return;
     }
 
-    const auto appB = lastBackdropAppBounds();
+    const auto appB = backdropAppBoundsOf(appBackdrop);
     const bool isLowResSmoke = (appBackdrop.getWidth() == LiquidSmokeBackdrop::kBufW &&
                                 appBackdrop.getHeight() == LiquidSmokeBackdrop::kBufH && !appB.isEmpty());
 
     if (isLowResSmoke) {
-        // LG-2 + LG-6: map panel rect into the 160x90 blurred+tinted smoke texture
-        // with a subtle 1.04x optical-refraction zoom around the panel centre.
+        // LG-2 + LG-6: the panel's rect in the 160x90 blurred+tinted smoke
+        // texture, refracted (magnified body + shifted rim, drawRefracted).
         const float sx = static_cast<float>(appBackdrop.getWidth()) / static_cast<float>(appB.getWidth());
         const float sy = static_cast<float>(appBackdrop.getHeight()) / static_cast<float>(appB.getHeight());
-        const float cx = (static_cast<float>(backdropSource.getCentreX()) - static_cast<float>(appB.getX())) * sx;
-        const float cy = (static_cast<float>(backdropSource.getCentreY()) - static_cast<float>(appB.getY())) * sy;
-        constexpr float kRefractZoom = 1.04f;
-        const float sw = juce::jmax(1.0f, static_cast<float>(backdropSource.getWidth()) * sx / kRefractZoom);
-        const float sh = juce::jmax(1.0f, static_cast<float>(backdropSource.getHeight()) * sy / kRefractZoom);
-        const int rx = juce::jlimit(0, appBackdrop.getWidth() - 1, juce::roundToInt(cx - sw * 0.5f));
-        const int ry = juce::jlimit(0, appBackdrop.getHeight() - 1, juce::roundToInt(cy - sh * 0.5f));
-        const int rw = juce::jlimit(1, appBackdrop.getWidth() - rx, juce::roundToInt(sw));
-        const int rh = juce::jlimit(1, appBackdrop.getHeight() - ry, juce::roundToInt(sh));
+        const auto srcF = juce::Rectangle<float>(static_cast<float>(backdropSource.getX() - appB.getX()) * sx,
+                                                 static_cast<float>(backdropSource.getY() - appB.getY()) * sy,
+                                                 juce::jmax(0.5f, static_cast<float>(backdropSource.getWidth()) * sx),
+                                                 juce::jmax(0.5f, static_cast<float>(backdropSource.getHeight()) * sy));
 
         drawGlassPanelImpl(g, bounds, variant, bounds, [&](juce::Rectangle<float> b, float radius) {
-            g.saveState();
-            clipToPanel(g, b, radius);
-            g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
-            g.drawImage(appBackdrop, bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight(), rx, ry, rw,
-                        rh);
-            g.restoreState();
+            drawRefracted(g, appBackdrop, srcF, bounds.toFloat(), b, radius);
         });
         return;
     }
@@ -658,15 +722,15 @@ void KhensuLookAndFeel::drawFrostedRail(juce::Graphics& g, juce::Rectangle<int> 
         if (backdrop.isValid()) {
             const float sx = static_cast<float>(backdrop.getWidth()) / static_cast<float>(appBounds.getWidth());
             const float sy = static_cast<float>(backdrop.getHeight()) / static_cast<float>(appBounds.getHeight());
-            const int rx = juce::jlimit(0, backdrop.getWidth() - 1,
-                                        juce::roundToInt((regionInAppSpace.getX() - appBounds.getX()) * sx));
-            const int ry = juce::jlimit(0, backdrop.getHeight() - 1,
-                                        juce::roundToInt((regionInAppSpace.getY() - appBounds.getY()) * sy));
-            const int rw = juce::jlimit(1, backdrop.getWidth() - rx, juce::roundToInt(regionInAppSpace.getWidth() * sx));
-            const int rh =
-                juce::jlimit(1, backdrop.getHeight() - ry, juce::roundToInt(regionInAppSpace.getHeight() * sy));
-            g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
-            g.drawImage(backdrop, bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight(), rx, ry, rw, rh);
+            const auto srcF =
+                juce::Rectangle<float>(static_cast<float>(regionInAppSpace.getX() - appBounds.getX()) * sx,
+                                       static_cast<float>(regionInAppSpace.getY() - appBounds.getY()) * sy,
+                                       juce::jmax(0.5f, static_cast<float>(regionInAppSpace.getWidth()) * sx),
+                                       juce::jmax(0.5f, static_cast<float>(regionInAppSpace.getHeight()) * sy));
+            // LG-6: a rail is a slab, not a lens - barely magnified, but its
+            // edges bend the smoke like the cards' rims do.
+            const auto r = bounds.toFloat();
+            drawRefracted(g, backdrop, srcF, r, r, 0.0f, 1.015f);
         } else {
             g.fillAll(KhensuTheme::bgBase);
         }
@@ -674,9 +738,9 @@ void KhensuLookAndFeel::drawFrostedRail(juce::Graphics& g, juce::Rectangle<int> 
         g.fillAll(KhensuTheme::bgBase);
     }
 
-    // Subtle etched micro-grain on dark rails.
-    if (!light) {
-        const auto& grain = LiquidSmokeBackdrop::microGrainTexture();
+    // Subtle etched micro-grain on the rails (LG-7).
+    {
+        const auto& grain = LiquidSmokeBackdrop::microGrainTexture(light);
         if (grain.isValid()) {
             g.setFillType(juce::FillType(grain, juce::AffineTransform()));
             g.fillRect(bounds);
@@ -733,6 +797,13 @@ juce::Image KhensuLookAndFeel::blurredAppBackdrop(juce::Rectangle<int> appBounds
         g.fillAll(tint);
     }
     auto native = juce::NativeImageType().convert(small);
+    if (auto* props = native.getProperties()) {
+        // drawGlassPanel() maps panel rects through these (not a global).
+        props->set("khensuAppX", appBounds.getX());
+        props->set("khensuAppY", appBounds.getY());
+        props->set("khensuAppW", appBounds.getWidth());
+        props->set("khensuAppH", appBounds.getHeight());
+    }
     backdropCacheSlot(nextSlot) = {appBounds, palette, smokeGen, tint.getARGB(), native};
     nextSlot = (nextSlot + 1) % 4;
     return native;
@@ -744,7 +815,7 @@ void KhensuLookAndFeel::drawAppBackground(juce::Graphics& g, juce::Rectangle<int
     // LG-1: hardware bilinear upscale of the live 160x90 liquid smoke field.
     const auto& smoke = LiquidSmokeBackdrop::instance().smokeImage();
     if (smoke.isValid()) {
-        g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+        g.setImageResamplingQuality(juce::Graphics::mediumResamplingQuality); // bilinear (low is nearest-neighbour)
         g.drawImage(smoke, bounds.toFloat(), juce::RectanglePlacement::stretchToFit);
         return;
     }
@@ -797,6 +868,65 @@ juce::Image KhensuLookAndFeel::renderBlurredBackdropSoftware(juce::Rectangle<int
         img = boxBlurPass(img, false, kBoxRadius);
     }
     return img;
+}
+
+namespace {
+
+juce::TextLayout tooltipLayout(const juce::String& text, juce::Colour colour)
+{
+    juce::AttributedString str;
+    str.setWordWrap(juce::AttributedString::WordWrap::byWord);
+    str.setJustification(juce::Justification::centred);
+    str.append(text, KhensuTheme::uiFont(type::secondary), colour);
+    juce::TextLayout layout;
+    layout.createLayoutWithBalancedLineLengths(str, 360.0f);
+    return layout;
+}
+
+} // namespace
+
+juce::Rectangle<int> KhensuLookAndFeel::getTooltipBounds(const juce::String& tipText, juce::Point<int> screenPos,
+                                                         juce::Rectangle<int> parentArea)
+{
+    const auto layout = tooltipLayout(tipText, KhensuTheme::textPrimary);
+    const int w = static_cast<int>(std::ceil(layout.getWidth())) + 2 * KhensuTheme::sp3;
+    const int h = static_cast<int>(std::ceil(layout.getHeight())) + 2 * KhensuTheme::sp2 - 2;
+    return juce::Rectangle<int>(screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12) : screenPos.x + 24,
+                                screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 6) : screenPos.y + 6, w, h)
+        .constrainedWithin(parentArea);
+}
+
+void KhensuLookAndFeel::drawTooltipText(juce::Graphics& g, const juce::String& text, int width, int height)
+{
+    tooltipLayout(text, KhensuTheme::textPrimary)
+        .draw(g, juce::Rectangle<float>(static_cast<float>(width), static_cast<float>(height))
+                     .reduced(static_cast<float>(KhensuTheme::sp3), static_cast<float>(KhensuTheme::sp2) - 1.0f));
+}
+
+void KhensuLookAndFeel::drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height)
+{
+    // A tooltip window is opaque: paint every pixel. The frosted plate is
+    // the Raised glass fill over the base, a top sheen, the micro-grain and
+    // a Fresnel rim - glass without a backdrop to refract.
+    const bool light = KhensuTheme::currentTheme() == KhensuTheme::Theme::Light;
+    const auto b = juce::Rectangle<int>(width, height).toFloat();
+    g.fillAll(KhensuTheme::bgBase);
+    g.setColour(KhensuTheme::bgRaised.withAlpha(0.92f));
+    g.fillRect(b);
+    const auto& grain = LiquidSmokeBackdrop::microGrainTexture(light);
+    if (grain.isValid()) {
+        g.setFillType(juce::FillType(grain, juce::AffineTransform()));
+        g.fillRect(b);
+    }
+    const auto sheenTop = juce::Colours::white.withAlpha(light ? 0.40f : 0.07f);
+    juce::ColourGradient sheen(sheenTop, 0.0f, 0.0f, sheenTop.withAlpha(0.0f), 0.0f, b.getHeight() * 0.6f, false);
+    g.setGradientFill(sheen);
+    g.fillRect(b);
+    juce::ColourGradient rim(juce::Colours::white.withAlpha(light ? 0.85f : 0.22f), b.getX(), b.getY(),
+                             KhensuTheme::borderSubtle, b.getRight(), b.getBottom(), false);
+    g.setGradientFill(rim);
+    g.drawRect(b, 1.0f);
+    drawTooltipText(g, text, width, height);
 }
 
 void KhensuLookAndFeel::draw3DHeatBar(juce::Graphics& g, juce::Rectangle<float> frontBounds, juce::Colour heatColour,

@@ -5,6 +5,7 @@
 #include <khensu/dsp/ChainProcessor.h>
 #include <khensu/dsp/ExtendedChainStages.h>
 #include <khensu/dsp/IirDesign.h>
+#include <khensu/dsp/SaturationCurves.h>
 #include <khensu/dsp/SpectralDenoiser.h>
 #include <khensu/dsp/TapeSaturator.h>
 #include <khensu/dsp/TruePeakOversampler.h>
@@ -45,11 +46,11 @@ const std::vector<EffectRules>& rules()
         {"HighpassFilter", {{"cutoff_frequency_hz", 20.0, 2000.0, 50.0}, {"slope_db_per_oct", 6.0, 48.0, 12.0}}},
         {"LowpassFilter", {{"cutoff_frequency_hz", 500.0, 20000.0, 50.0}, {"slope_db_per_oct", 6.0, 48.0, 12.0}}},
         {"PeakFilter",
-         {{"cutoff_frequency_hz", 20.0, 20000.0, 440.0}, {"gain_db", -24.0, 24.0, 0.0}, {"q", 0.1, 18.0, kPedalboardQ}}},
+         {{"cutoff_frequency_hz", 20.0, 20000.0, 440.0}, {"gain_db", -24.0, 24.0, 0.0}, {"q", 0.1, 18.0, kPedalboardQ}, {"vintage", 0.0, 1.0, 0.0}}},
         {"LowShelfFilter",
-         {{"cutoff_frequency_hz", 20.0, 20000.0, 440.0}, {"gain_db", -24.0, 24.0, 0.0}, {"q", 0.1, 2.0, kPedalboardQ}}},
+         {{"cutoff_frequency_hz", 20.0, 20000.0, 440.0}, {"gain_db", -24.0, 24.0, 0.0}, {"q", 0.1, 2.0, kPedalboardQ}, {"vintage", 0.0, 1.0, 0.0}}},
         {"HighShelfFilter",
-         {{"cutoff_frequency_hz", 20.0, 20000.0, 440.0}, {"gain_db", -24.0, 24.0, 0.0}, {"q", 0.1, 2.0, kPedalboardQ}}},
+         {{"cutoff_frequency_hz", 20.0, 20000.0, 440.0}, {"gain_db", -24.0, 24.0, 0.0}, {"q", 0.1, 2.0, kPedalboardQ}, {"vintage", 0.0, 1.0, 0.0}}},
         {"Compressor",
          {{"threshold_db", -60.0, 0.0, 0.0},
           {"ratio", 1.0, 30.0, 1.0},
@@ -67,7 +68,13 @@ const std::vector<EffectRules>& rules()
           {"attack_ms", 1.0, 50.0, 3.0},
           {"release_ms", 20.0, 1000.0, 200.0}}},
         {"TapeSaturation",
-         {{"drive_db", 0.0, 24.0, 6.0}, {"warmth", 0.0, 1.0, 0.5}, {"mix", 0.0, 1.0, 1.0}, {"output_trim_db", -24.0, 6.0, 0.0}}},
+         {{"drive_db", 0.0, 24.0, 6.0},
+          {"warmth", 0.0, 1.0, 0.5},
+          {"mix", 0.0, 1.0, 1.0},
+          {"output_trim_db", -24.0, 6.0, 0.0},
+          {"curve", 0.0, 4.0, 0.0}, // SaturationCurves.h
+          {"soft_clip", 0.0, 1.0, 0.0},
+          {"auto_gain", 0.0, 1.0, 1.0}}},
         {"StereoWidener", {{"width", 0.0, 2.0, 1.0}}},
         // ENH-6 - dsp_params._PARAM_CLAMPS, defaults the Python functions'
         // keyword defaults (pedalboard's for NoiseGate). Keys the service does
@@ -119,13 +126,26 @@ const std::vector<EffectRules>& rules()
          {{"frequency_hz", 1000.0, 16000.0, 3000.0},
           {"drive", 0.5, 10.0, 4.0},
           {"even_harmonics", 0.0, 1.0, 0.35},
-          {"mix", 0.0, 1.0, 0.3}}},
+          {"mix", 0.0, 1.0, 0.3},
+          {"curve", 0.0, 4.0, 0.0},
+          {"auto_gain", 0.0, 1.0, 1.0}}},
         {"BassMonoMaker", {{"crossover_hz", 40.0, 300.0, 120.0}}},
         {"NoiseGate",
          {{"threshold_db", -100.0, 0.0, -100.0},
           {"ratio", 1.0, 30.0, 10.0},
           {"attack_ms", 0.05, 500.0, 1.0},
           {"release_ms", 5.0, 3000.0, 100.0}}},
+        // T3-A / T3-B (ExtendedChainStages.h) - dsp_params._PARAM_CLAMPS.
+        {"UpwardExpander",
+         {{"threshold_db", -60.0, 0.0, -24.0},
+          {"ratio", 1.0, 2.0, 1.3},
+          {"knee_db", 0.0, 24.0, 6.0},
+          {"attack_ms", 0.1, 50.0, 1.0},
+          {"release_ms", 10.0, 1000.0, 100.0},
+          {"max_gain_db", 0.0, 12.0, 6.0},
+          {"detector_highpass_frequency_hz", 0.0, 2000.0, 0.0},
+          {"auto_gain", 0.0, 1.0, 1.0}}},
+        {"PhaseRotation", {{"angle_deg", -180.0, 180.0, 0.0}, {"band_frequency_hz", 0.0, 1000.0, 0.0}}},
     };
     return table;
 }
@@ -271,7 +291,8 @@ class DeEsserStage final : public ChainStage {
         const double f = p.at("frequency_hz");
         const double lo = std::max(2000.0, f / 1.6);
         const double hi = std::min(nyq * 0.95, f * 1.6);
-        bypass_ = lo >= hi;
+        // Ratio 1 never reduces: an exact bypass ((x - band) + band is not x).
+        bypass_ = lo >= hi || p.at("ratio") <= 1.0;
         if (!bypass_) sections_ = butterworth(ButterworthType::Bandpass, 4, sampleRate, lo, hi);
         envCoeff_ = std::exp(-1.0 / (0.008 * sampleRate));
         threshold_ = std::pow(10.0, p.at("threshold_db") / 20.0);
@@ -406,7 +427,8 @@ class StereoWidenerStage final : public ChainStage {
     explicit StereoWidenerStage(double width) : width_(width) {}
     void push(PlanarBlock& io) override
     {
-        if (io.ch.size() < 2) return;
+        // Width 1 is unity: an exact bypass (mid + side does not round back to l).
+        if (io.ch.size() < 2 || width_ == 1.0) return;
         auto& l = io.ch[0];
         auto& r = io.ch[1];
         for (size_t i = 0; i < l.size(); ++i) {
@@ -549,6 +571,13 @@ bool isNativeChainEffect(const std::string& effect)
     return rulesFor(effect) != nullptr;
 }
 
+std::vector<std::string> nativeChainEffects()
+{
+    std::vector<std::string> out;
+    for (const auto& r : rules()) out.emplace_back(r.effect);
+    return out;
+}
+
 std::vector<std::string> effectsNeedingEngine(const std::vector<ChainStageSpec>& chain)
 {
     std::vector<std::string> out;
@@ -607,9 +636,13 @@ std::unique_ptr<ChainStage> makeChainStage(const ChainStageSpec& spec, double sa
     }
     if (e == "PeakFilter" || e == "LowShelfFilter" || e == "HighShelfFilter") {
         const double f = p.at("cutoff_frequency_hz"), g = p.at("gain_db"), q = p.at("q");
-        const auto c = e == "PeakFilter" ? peakFilter(sampleRate, f, q, g)
-                       : e == "LowShelfFilter" ? lowShelf(sampleRate, f, q, g)
-                                               : highShelf(sampleRate, f, q, g);
+        // MH-1: the matched design unless the stage asks for the vintage
+        // cookbook biquad (copilot/dsp_eq.py is the service's copy).
+        const auto shape = e == "PeakFilter"       ? EqShape::Peak
+                           : e == "LowShelfFilter" ? EqShape::LowShelf
+                                                   : EqShape::HighShelf;
+        const auto design = p.at("vintage") >= 0.5 ? EqDesign::Vintage : EqDesign::Matched;
+        const auto c = eqBand(shape, design, sampleRate, f, q, g);
         return std::make_unique<IirStage>(std::vector<BiquadCoefficients>{c}, numChannels);
     }
     if (e == "Compressor") return std::make_unique<CompressorStage>(p, sampleRate, numChannels);
@@ -619,9 +652,17 @@ std::unique_ptr<ChainStage> makeChainStage(const ChainStageSpec& spec, double sa
     if (e == "SpectralDenoise")
         return makeSpectralDenoiseStage(p.at("reduction_db"), p.at("sensitivity"), numChannels);
     if (e == "TransientShaper") return std::make_unique<TransientShaperStage>(p, sampleRate);
-    if (e == "TapeSaturation")
-        return makeTapeSaturationStage(p.at("drive_db"), p.at("warmth"), p.at("mix"), p.at("output_trim_db"),
-                                       sampleRate, numChannels);
+    if (e == "TapeSaturation") {
+        TapeSaturationSettings s;
+        s.driveDb = p.at("drive_db");
+        s.warmth = p.at("warmth");
+        s.mix = p.at("mix");
+        s.outputTrimDb = p.at("output_trim_db");
+        s.curve = saturation::curveIndex(p.at("curve"));
+        s.softClip = p.at("soft_clip") >= 0.5;
+        s.autoGain = p.at("auto_gain") >= 0.5;
+        return makeTapeSaturationStage(s, sampleRate, numChannels);
+    }
     if (e == "StereoWidener") return std::make_unique<StereoWidenerStage>(p.at("width"));
     if (e == "DynamicEQ") return makeDynamicEqStage(p, sampleRate, numChannels);
     if (e == "MultibandCompressor") return makeMultibandCompressorStage(p, sampleRate, numChannels);
@@ -629,7 +670,9 @@ std::unique_ptr<ChainStage> makeChainStage(const ChainStageSpec& spec, double sa
     if (e == "Exciter") return makeExciterStage(p, sampleRate, numChannels);
     if (e == "BassMonoMaker") return makeBassMonoMakerStage(p, sampleRate, numChannels);
     if (e == "NoiseGate") return makeNoiseGateStage(p, sampleRate, numChannels);
-    error = e + " needs the analysis engine";
+    if (e == "UpwardExpander") return makeUpwardExpanderStage(p, sampleRate, numChannels);
+    if (e == "PhaseRotation") return makePhaseRotationStage(p, sampleRate, numChannels);
+    error =e + " needs the analysis engine";
     return nullptr;
 }
 

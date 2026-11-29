@@ -203,6 +203,11 @@ class TransportWaveform final : public juce::Component, public juce::SettableToo
     std::set<juce::String> pendingPeaks_;
     std::shared_ptr<const std::vector<float>> peaks_;
     std::vector<float> columns_;
+    /// LG-15: the filled waveform envelope, cached per peaks + lane size.
+    juce::Path envelope_;
+    juce::Rectangle<float> envelopeFor_;
+    bool envelopeDirty_ = true;
+    void rebuildEnvelope(juce::Rectangle<float> wave);
     juce::String auditionKey_;
     juce::String auditionPath_;
 

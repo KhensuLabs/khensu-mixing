@@ -25,6 +25,15 @@ class MlApi : public virtual BridgeTransport {
     /// FEAT-4: POST /copilot/stem_rebalance/suggest and /copilot/stem_rebalance.
     khensu::Result<juce::var, BridgeError> stemRebalanceSuggest(const std::map<std::string, std::string>& stems,
                                                                 const juce::String& genreId);
+    /// POST /copilot/stem_rebalance/suggest/start with a reference_path: gains
+    /// toward the reference's own stem balance (Demucs-separated once, then
+    /// stored). Answers {job_id, status}; poll stemRebalanceSuggestStatus()
+    /// (api::fields::StemRebalanceSuggestStatusResponse, result is a
+    /// StemRebalanceSuggestResponse). 503 when Demucs cannot run.
+    khensu::Result<juce::var, BridgeError> stemRebalanceSuggestStart(const std::map<std::string, std::string>& stems,
+                                                                     const juce::String& genreId,
+                                                                     const juce::String& referencePath);
+    khensu::Result<juce::var, BridgeError> stemRebalanceSuggestStatus(const juce::String& jobId);
     khensu::Result<juce::var, BridgeError> stemRebalance(const std::map<std::string, std::string>& stems,
                                                          const std::map<std::string, double>& gainsDb,
                                                          const juce::String& outputPath,

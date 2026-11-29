@@ -1,7 +1,11 @@
 #include "DspControlGridPanel.h"
+#include <khensu/dsp/LookaheadBrickwallLimiter.h>
 #include <khensu/mixerchain/RecommendationDspMapper.h>
+#include <khensu/recommendations/RecommendedGainRange.h>
 #include <khensu/ui/KhensuPalette.h>
 #include <khensu/ui/StudioStyle.h>
+#include <khensu/ui/TypeScale.h>
+#include <cmath>
 #include "../CopilotUndoHistory.h"
 #include "../PluginProcessor.h"
 
@@ -65,11 +69,14 @@ void DspControlGridPanel::buildCore()
     addKnob(P::deessThreshDb, "Thresh");
     addKnob(P::deessRangeDb, "Range");
 
+    outGainKnob_ = knobs_.size(); // T3-C: shows the recommended range
     addKnob(P::outGainDb, "Out Gain");
     addKnob(P::chainMix, "Mix");
 
     addToggle(P::limOn, "Limiter", stageToggles_);
     addKnob(P::limThreshDb, "Ceiling");
+    limLinkKnob_ = knobs_.size();
+    addKnob(P::limLink, TRANS("Link"));
 
     // Construction order: HPF, LPF, EQ1, EQ2, EQ3 | Comp, Multiband, De-esser, Out/Mix, Limiter.
     const auto row = [](int knobs, bool toggle, bool shape = false) {
@@ -80,7 +87,7 @@ void DspControlGridPanel::buildCore()
         return r;
     };
     rows_ = {row(1, true),       row(1, true), row(3, true, true), row(3, true, true), row(3, true, true),
-             row(4, true),       row(5, true), row(3, true),       row(2, false),      row(1, true)};
+             row(4, true),       row(5, true), row(3, true),       row(2, false),      row(2, true)};
 }
 
 void DspControlGridPanel::buildMore()
@@ -110,6 +117,15 @@ void DspControlGridPanel::buildMore()
     bandSelector_.setSelectedId(selectedBand_, juce::dontSendNotification);
     bandSelector_.onChange = [this] { selectBand(bandSelector_.getSelectedId()); };
     addAndMakeVisible(bandSelector_);
+
+    // MH-1: one switch for every band's bell / shelf design, beside the band
+    // controls (not a stage toggle: it changes a curve, not what runs).
+    eqVintage_.button = std::make_unique<juce::ToggleButton>(TRANS("Vintage EQ"));
+    addAndMakeVisible(*eqVintage_.button);
+    bindToggle(eqVintage_, P::eqVintage);
+    eqVintage_.button->setTooltip(TRANS("Run the EQ bands as classic cookbook filters, whose bells and shelves "
+                                        "narrow near the top of the audio band. Off keeps each band's analogue "
+                                        "shape up to 20 kHz."));
 
     const auto& first = bands[0];
     firstBandShape_ = shapes_.size();
@@ -141,6 +157,26 @@ void DspControlGridPanel::buildMore()
     addToggle(P::widthOn, TRANS("Width"), stageToggles_);
     addKnob(P::widthAmount, TRANS("Width"));
 
+    // State v6: the saturation's character - its curve, a soft clip on top,
+    // level-compensated drive and the oversampling.
+    addToggle(P::satSoftClip, TRANS("Soft clip"), stageToggles_);
+    stageToggles_.back().button->setTooltip(TRANS("Saturation soft clip: rounds peaks off near 0 dBFS on top of "
+                                                  "the curve; quieter material passes unchanged."));
+    addShape(P::satCurve);
+    shapes_.back().box->setTooltip(TRANS("Saturation curve. Classic: the tape/tube blend set by Warmth. Pure 2nd: "
+                                         "second harmonic only. 2nd-dominant: mostly second, third rises when "
+                                         "driven hard. Balanced: second and third about equal. Odd only: no even "
+                                         "harmonics."));
+    addShape(P::satOversampling);
+    shapes_.back().box->setTooltip(TRANS("Saturation oversampling. Off adds no latency (anti-aliased curve); "
+                                         "2x and 4x alias less and add a few samples of latency, reported to "
+                                         "the host."));
+    satAutoGain_.button = std::make_unique<juce::ToggleButton>(TRANS("Auto gain"));
+    addAndMakeVisible(*satAutoGain_.button);
+    bindToggle(satAutoGain_, P::satAutoGain);
+    satAutoGain_.button->setTooltip(TRANS("Saturation auto gain: drive changes the colour, not the level, so the "
+                                          "level-matched A/B compares tone. Off: more drive is also louder."));
+
     // EQ4, EQ5, EQ6, band, dynamics | transient, saturation, bass mono, width.
     const auto row = [](int knobs, bool toggle, bool shape = false) {
         RowSpec r;
@@ -152,8 +188,11 @@ void DspControlGridPanel::buildMore()
     RowSpec bandRow;
     bandRow.headSelector = true;
     bandRow.cellShapes = 2;
+    RowSpec characterRow = row(0, true);
+    characterRow.cellShapes = 2;
+    characterRow.autoGainCell = true;
     rows_ = {row(3, true, true), row(3, true, true), row(3, true, true), bandRow, row(4, true),
-             row(4, true),       row(4, true),       row(1, true),       row(1, true)};
+             row(4, true),       row(4, true),       row(1, true),       row(1, true), characterRow};
 }
 
 void DspControlGridPanel::selectBand(int number)
@@ -288,15 +327,17 @@ void DspControlGridPanel::timerCallback()
     };
     push(limiterHistory_, processor_.getLimiterReductionDb());
     push(deessHistory_, processor_.getDeessReductionDb());
+    updateLinkSuggestion();
+    updateGainRange();
     for (size_t i = 0; i < vizBounds_.size(); ++i)
         if (!vizBounds_[i].isEmpty()) repaint(vizBounds_[i]);
 }
 
 void DspControlGridPanel::paint(juce::Graphics& g)
 {
-    g.fillAll(PluginLookAndFeel::bgPanel);
-    g.setColour(PluginLookAndFeel::controlOutline);
-    g.drawRect(getLocalBounds(), 1);
+    // LG-16: static glass panel (no blur, no animation).
+    g.fillAll(PluginLookAndFeel::bgDark);
+    PluginLookAndFeel::drawGlassPanel(g, getLocalBounds().toFloat(), ui::studio::kRadius);
 
     // A hairline between rows, so each stage reads as one line.
     g.setColour(PluginLookAndFeel::textPrimary.withAlpha(0.10f));
@@ -321,6 +362,87 @@ void DspControlGridPanel::paint(juce::Graphics& g)
         drawDot(row.button->getBounds(), row.paramId);
     for (size_t i = 0; i < vizBounds_.size(); ++i)
         if (!vizBounds_[i].isEmpty()) paintViz(g, static_cast<int>(i), vizBounds_[i].toFloat());
+
+    // A hint only: the suggested stereo link from the track's correlation.
+    // It never moves the parameter.
+    if (linkHint_.isNotEmpty() && !linkHintBounds_.isEmpty()) {
+        g.setColour(PluginLookAndFeel::textMuted);
+        g.setFont(ui::Palette::uiFont(type::caption));
+        g.drawFittedText(linkHint_, linkHintBounds_, juce::Justification::centredLeft, 1, 0.9f);
+    }
+}
+
+void DspControlGridPanel::updateLinkSuggestion()
+{
+    // The track's average L/R correlation: a slow average of the output
+    // meter's correlation, only while something is playing.
+    constexpr double kTickSeconds = 1.0 / 30.0;
+    const float rho = processor_.getCorrelation();
+    if (processor_.getShortTermLufs() > kLinkSignalFloorLufs && std::isfinite(rho)) {
+        const double alpha = 1.0 - std::exp(-kTickSeconds / kLinkAverageSeconds);
+        correlationAverage_ = correlationTicks_ == 0 ? static_cast<double>(rho)
+                                                     : correlationAverage_ + alpha * (rho - correlationAverage_);
+        ++correlationTicks_;
+    }
+    juce::String hint;
+    if (static_cast<double>(correlationTicks_) * kTickSeconds >= kLinkMinSignalSeconds) {
+        const auto averaged = static_cast<float>(correlationAverage_);
+        const float suggested = dsp::suggestedStereoLink(averaged);
+        hint = TRANS("Suggested link:") + " " + juce::String(juce::roundToInt(suggested * 100.0f)) + "% ("
+               + TRANS("correlation") + " " + juce::String(averaged, 2) + ")";
+    }
+    if (hint == linkHint_) return;
+    linkHint_ = hint;
+    if (limLinkKnob_ < knobs_.size()) {
+        auto& knob = *knobs_[limLinkKnob_].knob;
+        auto tip = TRANS("Limiter stereo link. 100% limits both channels together; lower lets a quiet side keep "
+                         "its level while the loud side is limited.");
+        if (hint.isNotEmpty()) tip += " " + hint + ".";
+        knob.setTooltip(tip + " " + ui::KhensuKnob::usageHint());
+    }
+    if (!linkHintBounds_.isEmpty()) repaint(linkHintBounds_);
+}
+
+void DspControlGridPanel::updateGainRange()
+{
+    if (outGainKnob_ >= knobs_.size()) return;
+    // The loudness the track has before the out gain (the meter reads after
+    // it), averaged while something plays - so the band does not jump with
+    // every bar - then the gain that lands the session's loudness window.
+    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    const double dt = lastGainTick_ > 0.0 ? juce::jlimit(0.0, 0.5, now - lastGainTick_) : 0.0;
+    lastGainTick_ = now;
+    const double gainDb = static_cast<double>(param(KhensuCopilotProcessor::ParamIDs::outGainDb));
+    const float shortTerm = processor_.getShortTermLufs();
+    if (std::isfinite(shortTerm) && shortTerm > kLinkSignalFloorLufs && dt > 0.0) {
+        const double preGain = static_cast<double>(shortTerm) - gainDb;
+        const double alpha = 1.0 - std::exp(-dt / kGainAverageSeconds);
+        preGainLufsAverage_ = gainPlayingSeconds_ <= 0.0 ? preGain : preGainLufsAverage_ + alpha * (preGain - preGainLufsAverage_);
+        gainPlayingSeconds_ += dt;
+    }
+    auto& knob = *knobs_[outGainKnob_].knob;
+    const auto target = processor_.loudnessTarget();
+    std::optional<GainRange> range;
+    if (gainPlayingSeconds_ >= kGainMinSignalSeconds)
+        range = outputGainRangeForTarget(preGainLufsAverage_ + gainDb, gainDb, static_cast<double>(target.lufs),
+                                         static_cast<double>(target.toleranceLu), knob.getMinimum(), knob.getMaximum(),
+                                         static_cast<double>(kLinkSignalFloorLufs));
+    juce::String text;
+    if (range) {
+        knob.setRecommendedRange(range->lo, range->hi);
+        text = TRANS("Recommended: %lo to %hi dB lands the %t LUFS target.")
+                   .replace("%lo", juce::String(range->lo, 1))
+                   .replace("%hi", juce::String(range->hi, 1))
+                   .replace("%t", juce::String(target.lufs, 1));
+    } else {
+        knob.clearRecommendedRange();
+    }
+    if (text == gainRangeText_) return;
+    gainRangeText_ = text;
+    auto tip = TRANS("Output gain. The green band is the range that would land the session's loudness target - "
+                     "a hint, never applied.");
+    if (text.isNotEmpty()) tip += " " + text;
+    knob.setTooltip(tip + " " + ui::KhensuKnob::usageHint());
 }
 
 float DspControlGridPanel::param(const char* id) const
@@ -341,6 +463,7 @@ void DspControlGridPanel::paintViz(juce::Graphics& g, int row, juce::Rectangle<f
         b.hz = param(freq);
         b.gain_db = param(gain);
         b.q = param(q);
+        b.vintage = param(P::eqVintage) >= 0.5f; // MH-1
         return b;
     };
     if (page_ == Page::More) {
@@ -414,6 +537,7 @@ void DspControlGridPanel::resized()
 
     rowBounds_.clear();
     vizBounds_.clear();
+    linkHintBounds_ = {};
     size_t knobIdx = 0, toggleIdx = 0, shapeIdx = 0;
     for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
         const auto& spec = rows_[static_cast<size_t>(i)];
@@ -446,10 +570,17 @@ void DspControlGridPanel::resized()
         for (int s = 0; s < spec.cellShapes && shapeIdx < shapes_.size(); ++s)
             shapes_[shapeIdx++].box->setBounds(row.removeFromLeft(cellW * 3 / 2).reduced(3, 0).withSizeKeepingCentre(
                 juce::jmax(20, cellW * 3 / 2 - 6), 24));
+        if (spec.autoGainCell && satAutoGain_.button != nullptr)
+            satAutoGain_.button->setBounds(row.removeFromLeft(cellW * 2).withSizeKeepingCentre(juce::jmax(20, cellW * 2 - 6), 24));
+        if (spec.headSelector && eqVintage_.button != nullptr)
+            eqVintage_.button->setBounds(row.removeFromLeft(cellW * 2).withSizeKeepingCentre(juce::jmax(20, cellW * 2 - 6), 24));
         for (int k = 0; k < spec.knobs && knobIdx < knobs_.size(); ++k, ++knobIdx)
             knobs_[knobIdx].knob->setBounds(row.removeFromLeft(cellW).reduced(3, 0));
         // VIZ-6b: what the module does, in the room right of its knobs.
         row.removeFromLeft(6);
+        // The limiter row: the suggested stereo link under its meter.
+        if (page_ == Page::Core && i == kLimiterRow && row.getWidth() >= 48 && row.getHeight() >= 44)
+            linkHintBounds_ = row.removeFromBottom(16);
         vizBounds_.push_back(row.getWidth() >= 48 && row.getHeight() >= 28
                                  ? row.withSizeKeepingCentre(juce::jmin(row.getWidth(), 220), juce::jmin(row.getHeight() - 6, 90))
                                  : juce::Rectangle<int>());

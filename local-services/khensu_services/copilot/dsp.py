@@ -53,6 +53,7 @@ from khensu_services.copilot.dsp_dynamics import (  # noqa: F401
     _apply_limiter,
     _apply_spectral_denoise,
     _apply_plosive_remover,
+    _apply_upward_expander,
 )
 from khensu_services.copilot.dsp_color import (  # noqa: F401
     _apply_tape_saturation,
@@ -62,6 +63,7 @@ from khensu_services.copilot.dsp_color import (  # noqa: F401
 )
 from khensu_services.copilot.dsp_spatial import (  # noqa: F401
     _apply_phase_rotator,
+    _apply_phase_rotation,
     _apply_stereo_widener,
     _apply_bass_mono_maker,
     _apply_mid_side_processor,
@@ -77,7 +79,15 @@ from khensu_services.copilot.dsp_spatial import (  # noqa: F401
     _apply_convolution_reverb,
 )
 
+from khensu_services.copilot.dsp_eq import _apply_high_shelf, _apply_low_shelf, _apply_peak_filter
+
 _log = logging.getLogger(__name__)
+
+_EQ_STAGES = {
+    "PeakFilter": _apply_peak_filter,
+    "LowShelfFilter": _apply_low_shelf,
+    "HighShelfFilter": _apply_high_shelf,
+}
 
 
 EFFECT_ROUTING.update({
@@ -89,12 +99,16 @@ EFFECT_ROUTING.update({
         "DynamicEQ", "DynamicDeEsser", "Humanize", "Exciter", "Clipper", "SpectralDenoise",
         "Flanger", "Tremolo", "Vibrato", "ConvolutionReverb", "PlosiveRemover",
         "FormantShifter",
+        # T3-A / T3-B
+        "UpwardExpander", "PhaseRotation",
         # Butterworth filters (custom stages since CPL-05)
         "HighpassFilter", "LowpassFilter",
+        # EQ bands (custom stages since MH-1)
+        "PeakFilter", "HighShelfFilter", "LowShelfFilter",
         # pedalboard EFFECT_MAP stages
-        "PeakFilter", "Compressor", "Reverb",
+        "Compressor", "Reverb",
         "Delay", "Distortion", "Chorus", "Phaser",
-        "PitchShift", "NoiseGate", "HighShelfFilter", "LowShelfFilter",
+        "PitchShift", "NoiseGate",
     )
 })
 # Level-only stages reach every channel, LFE included (audit CPL-10): a trim
@@ -275,6 +289,14 @@ def _run_serial_chain(audio: np.ndarray, sr: int, effect_specs: list[dict],
             processed = _run_custom_stage(name, lambda buf: _apply_transient_shaper(
                 buf, sr, **_params("TransientShaper")))
             applied.append(name)
+        elif name == "UpwardExpander":
+            processed = _run_custom_stage(name, lambda buf: _apply_upward_expander(
+                buf, sr, **_params("UpwardExpander")))
+            applied.append(name)
+        elif name == "PhaseRotation":
+            processed = _run_custom_stage(name, lambda buf: _apply_phase_rotation(
+                buf, sr, **_params("PhaseRotation")))
+            applied.append(name)
         elif name == "PhaseRotator":
             processed = _run_custom_stage(name, lambda buf: _apply_phase_rotator(
                 buf, sr, **_params("PhaseRotator")))
@@ -358,6 +380,11 @@ def _run_serial_chain(audio: np.ndarray, sr: int, effect_specs: list[dict],
         elif name == "LowpassFilter":
             processed = _run_custom_stage(name, lambda buf: _apply_lowpass(
                 buf, sr, **_params("LowpassFilter")))
+            applied.append(name)
+        elif name in _EQ_STAGES:
+            # MH-1: our own matched (or vintage) biquad, not pedalboard's.
+            processed = _run_custom_stage(name, lambda buf, fn=_EQ_STAGES[name]: fn(
+                buf, sr, **_params(name)))
             applied.append(name)
         elif name == "Gain":
             processed = _run_custom_stage(name, lambda buf: _apply_gain(

@@ -397,7 +397,8 @@ khensu::Result<khensu::SectionAnalysis, BridgeError> HttpServiceBridge::analyzeS
     reqObj->setProperty(apif::SectionsAnalysisRequest::file_path, juce::String(file_path));
     reqObj->setProperty(apif::SectionsAnalysisRequest::mode, juce::var("quick"));
 
-    const auto resp = postJson("/analyze/sections", juce::var(reqObj.get()));
+    const auto resp = postJson("/analyze/sections", juce::var(reqObj.get()),
+                                 objectResponse(heavyTimeoutMs(heavy_timeout::kMainPipelineScanMs, timeout_ms_)));
     if (resp.is_err()) return forwardError<khensu::SectionAnalysis>(resp);
     const auto& json = resp.value();
 
@@ -463,7 +464,8 @@ HttpServiceBridge::analyzeReference(const std::string& target_path, const std::s
     reqObj->setProperty(apif::ReferenceAnalysisRequest::target_path, juce::String(target_path));
     reqObj->setProperty(apif::ReferenceAnalysisRequest::reference_path, juce::String(reference_path));
 
-    const auto resp = postJson("/analyze/reference", juce::var(reqObj.get()));
+    const auto resp = postJson("/analyze/reference", juce::var(reqObj.get()),
+                                 objectResponse(heavyTimeoutMs(heavy_timeout::kMainPipelineScanMs, timeout_ms_)));
     if (resp.is_err()) return forwardError<khensu::ReferenceDeltas>(resp);
     const auto& json = resp.value();
 
@@ -510,7 +512,8 @@ AnalysisApi::analyzeDrums(const std::string& file_path)
     juce::DynamicObject::Ptr reqObj = new juce::DynamicObject();
     reqObj->setProperty(apif::DrumAnalysisRequest::file_path, juce::String(file_path));
 
-    const auto resp = postJson("/analyze/drums", juce::var(reqObj.get()), objectResponse());
+    const auto resp = postJson("/analyze/drums", juce::var(reqObj.get()),
+                                 objectResponse(heavyTimeoutMs(heavy_timeout::kMainPipelineScanMs, timeout_ms_)));
     if (resp.is_err()) return forwardError<khensu::AnalysisResult::DrumData>(resp);
     auto* obj = resp.value().getDynamicObject();
     if (!obj) return shapeError<khensu::AnalysisResult::DrumData>("Invalid JSON from /analyze/drums");
@@ -626,6 +629,8 @@ AnalysisApi::analyzeSubBassPhase(const std::string& kick_path, const std::string
     r.correlation = static_cast<float>(obj->getProperty(apif::SubBassPhaseResponse::correlation));
     r.phase_degrees = static_cast<float>(obj->getProperty(apif::SubBassPhaseResponse::phase_degrees));
     r.verdict = obj->getProperty(apif::SubBassPhaseResponse::verdict).toString().toStdString();
+    r.best_rotation_degrees = static_cast<float>(obj->getProperty(apif::SubBassPhaseResponse::best_rotation_degrees));
+    r.rotation_gain_db = static_cast<float>(obj->getProperty(apif::SubBassPhaseResponse::rotation_gain_db));
     if (auto* arr = obj->getProperty(apif::SubBassPhaseResponse::correlation_over_time).getArray())
         for (const auto& v : *arr)
             if (auto* p = v.getDynamicObject()) {
@@ -650,7 +655,8 @@ khensu::Result<khensu::ChordAnalysis, BridgeError> AnalysisApi::analyzeChords(co
     juce::DynamicObject::Ptr reqObj = new juce::DynamicObject();
     reqObj->setProperty(apif::ChordsRequest::file_path, juce::String(file_path));
 
-    const auto resp = postJson("/analyze/chords", juce::var(reqObj.get()), objectResponse());
+    const auto resp = postJson("/analyze/chords", juce::var(reqObj.get()),
+                                 objectResponse(heavyTimeoutMs(heavy_timeout::kMainPipelineScanMs, timeout_ms_)));
     if (resp.is_err()) return forwardError<khensu::ChordAnalysis>(resp);
     auto parsed = DeepAnalysisResponse::chords_from_json(resp.value());
     if (!parsed) return shapeError<khensu::ChordAnalysis>("Invalid JSON from /analyze/chords");
@@ -727,6 +733,7 @@ int AnalysisApi::timeoutForEndpoint(const std::string& endpoint) noexcept
         {"/analyze/album/normalization", heavy_timeout::kAlbumMs},
         {"/analyze/sound_recreation", heavy_timeout::kPitchModelMs},
         {"/analyze/vocal", heavy_timeout::kStemAnalysisMs},
+        {"/analyze/measurement_quality", heavy_timeout::kMainPipelineScanMs},
     };
     for (const auto& e : kHeavy)
         if (endpoint == e.route) return e.timeoutMs;

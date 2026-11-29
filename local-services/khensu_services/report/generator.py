@@ -5,15 +5,22 @@ import pathlib
 import re
 from typing import Any
 
-from jinja2 import Environment, FileSystemLoader
-
 from khensu_services.recommendations.narrative import enrich_report_recommendation
 
 from ._report_common import estimate_caveat, follow_up_rows
 from .models import ReportRequest
 
 _TEMPLATES = pathlib.Path(__file__).parent / "templates"
-_env = Environment(loader=FileSystemLoader(str(_TEMPLATES)), autoescape=True)
+_env_cache: list = []
+
+
+def _env():
+    """The template environment, built on first use: importing jinja2 at the
+    top cost ~30 ms of the service's start-up budget (PERF-4)."""
+    if not _env_cache:
+        from jinja2 import Environment, FileSystemLoader
+        _env_cache.append(Environment(loader=FileSystemLoader(str(_TEMPLATES)), autoescape=True))
+    return _env_cache[0]
 
 # C0/C1 controls, DEL and the Unicode line/paragraph separators (AUDIT-023):
 # caller-supplied text must not be able to inject line structure into a file
@@ -90,7 +97,7 @@ def generate_html_report(req: ReportRequest) -> str:
         "theme": req.theme,
         "follow_up_scans": follow_up_rows(req.follow_up_scans),
     }
-    html = _env.get_template("report.html.j2").render(**strip_control_chars(context))
+    html = _env().get_template("report.html.j2").render(**strip_control_chars(context))
     output = pathlib.Path(req.output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(html, encoding="utf-8")

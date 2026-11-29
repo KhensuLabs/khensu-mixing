@@ -89,6 +89,13 @@ class KhensuKnob : public juce::Slider {
     /// Arc drawn from the centre of the range (gain, pan) instead of the start.
     void setBipolar(bool bipolar);
     bool isBipolar() const noexcept { return bipolar_; }
+    /// T3-C: a translucent band along the dial's track over [lo, hi] (value
+    /// units, either order; clipped to the range) - the settings that would
+    /// land a target, shown after analysis and never applied. Rotary knobs.
+    void setRecommendedRange(double lo, double hi);
+    void clearRecommendedRange();
+    bool hasRecommendedRange() const noexcept { return hasRecommended_; }
+    juce::Range<double> getRecommendedRange() const noexcept { return recommended_; }
     /// How many times slower a Shift-drag moves (default 8).
     void setFineFactor(double factor) { fineFactor_ = juce::jmax(1.0, factor); }
     /// Pixels of vertical travel for the full range in a normal drag.
@@ -114,6 +121,8 @@ class KhensuKnob : public juce::Slider {
     juce::SharedResourcePointer<KhensuKnobLookAndFeel> lookAndFeel_;
     juce::String label_;
     bool bipolar_ = false;
+    bool hasRecommended_ = false;
+    juce::Range<double> recommended_;
     double fineFactor_ = 8.0;
     double dragPixels_ = 220.0;
     juce::Point<float> lastDragPos_;

@@ -196,6 +196,10 @@ class KhensuCopilotEditor final : public juce::AudioProcessorEditor,
     // ENH-10: in the footer beside the A/B - hear the reference (matched),
     // and the monitoring solo (Mono / Side / Sub / bands).
     juce::TextButton refButton_, soloButton_;
+    // Continuous A/B blend (ab_blend) beside the switch: what B plays,
+    // from A (level-matched original) to B (processed).
+    juce::Slider abBlendSlider_;
+    std::unique_ptr<juce::SliderParameterAttachment> abBlendAttachment_;
     void showSoloMenu();
     void updateMonitorButtons();
     void layoutFooter(juce::Rectangle<int> footer);

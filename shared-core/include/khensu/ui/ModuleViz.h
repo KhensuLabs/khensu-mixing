@@ -2,7 +2,7 @@
 // VIZ-6: what each signal-chain module does, drawn beside its knobs - one
 // set of drawings for the desktop's Mix / Master rack and the plugin's DSP
 // tab (so both read the same):
-//   EQ / filters - the module's own magnitude response (the RBJ biquads the
+//   EQ / filters - the module's own magnitude response (the biquads the
 //                  render applies, EqCurveComponent::bandMagnitudeDb);
 //   compressor   - the static transfer curve (input -> output level) with the
 //                  threshold, ratio and knee, the current input level as a

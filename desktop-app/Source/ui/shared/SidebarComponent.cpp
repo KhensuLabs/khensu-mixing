@@ -293,19 +293,17 @@ void SidebarComponent::paint(juce::Graphics& g)
     // Session block (UX2-4): the track, its genre and its readiness, with a
     // status dot - what is loaded, at a glance, from every screen.
     {
-        const auto card = sessionBlockBounds().toFloat();
-        constexpr float cardR = 10.0f;
-        g.setColour(KhensuTheme::bgSurface.withAlpha(0.68f));
-        g.fillRoundedRectangle(card, cardR);
-        juce::ColourGradient cardSheen(KhensuTheme::highlight.withMultipliedAlpha(1.6f), card.getCentreX(),
-                                       card.getY(), KhensuTheme::highlight.withAlpha(0.0f), card.getCentreX(),
-                                       card.getY() + card.getHeight() * 0.5f, false);
-        g.setGradientFill(cardSheen);
-        g.fillRoundedRectangle(card, cardR);
-        juce::ColourGradient cardRim(KhensuTheme::borderActive.brighter(0.25f), card.getTopLeft(),
-                                     KhensuTheme::borderSubtle, card.getBottomRight(), false);
-        g.setGradientFill(cardRim);
-        g.drawRoundedRectangle(card.reduced(0.5f), cardR, 1.0f);
+        // LG-10: frosted glass, the same material as the cards, refracting
+        // the smoke through the rail instead of a flat fill.
+        const auto cardBounds = sessionBlockBounds();
+        auto* blockRoot = getTopLevelComponent();
+        if (blockRoot != nullptr && blockRoot != this)
+            KhensuLookAndFeel::drawGlassPanel(
+                g, cardBounds, GlassPanelVariant::Default,
+                KhensuLookAndFeel::glassBackdrop(blockRoot->getLocalBounds(), GlassPanelVariant::Default),
+                blockRoot->getLocalArea(this, cardBounds));
+        else
+            KhensuLookAndFeel::drawGlassPanel(g, cardBounds, GlassPanelVariant::Default);
 
         auto inner = sessionBlockBounds().reduced(KhensuTheme::sp3, KhensuTheme::sp3);
         if (sessionName_.isEmpty()) {

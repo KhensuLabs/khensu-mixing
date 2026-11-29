@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <khensu/analysis/LoudnessAnalyzer.h>
 #include <khensu/analysis/NativeMeters.h>
@@ -706,4 +707,42 @@ TEST_CASE("MEAS-5: silence reads the same true-peak floor as the service", "[lou
     std::vector<float> silence(48000, 0.0f);
     CHECK_THAT(analyzerTruePeak(silence, 48000.0), Catch::Matchers::WithinAbs(-240.0, 0.01));
     CHECK_THAT(nativeTruePeakDb(silence), Catch::Matchers::WithinAbs(-240.0, 0.01));
+}
+
+namespace {
+double kWeightedGainDb(double freq, double rate)
+{
+    khensu::analysis::KWeightingFilter f;
+    f.setCoefficients(khensu::analysis::kWeightingCoefficients(rate));
+    const int n = static_cast<int>(rate * 2.0);
+    double in = 0.0, out = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double x = std::sin(2.0 * kPi * freq * i / rate);
+        const double y = f.process(x);
+        if (i >= n / 2) { // skip the settling half
+            in += x * x;
+            out += y * y;
+        }
+    }
+    return 10.0 * std::log10(out / in);
+}
+} // namespace
+
+TEST_CASE("KWeightingFilter follows the BS.1770 curve", "[loudness][kweighting]")
+{
+    for (double rate : {44100.0, 48000.0, 96000.0}) {
+        // ~+0.7 dB at 1 kHz: a 0 dBFS 997 Hz sine reads -3.01 LUFS.
+        CHECK(kWeightedGainDb(997.0, rate) == Catch::Approx(0.69).margin(0.05));
+        // The RLB high-pass takes the deep lows out (~-8 dB at 30 Hz).
+        CHECK(kWeightedGainDb(30.0, rate) < -6.0);
+        // The shelf: about +4 dB in the top octaves.
+        CHECK(kWeightedGainDb(8000.0, rate) == Catch::Approx(4.0).margin(0.3));
+    }
+}
+
+TEST_CASE("Default KWeightingFilter passes audio through", "[loudness][kweighting]")
+{
+    khensu::analysis::KWeightingFilter f;
+    CHECK(f.process(0.5) == 0.5);
+    CHECK(f.process(-0.25) == -0.25);
 }

@@ -156,6 +156,7 @@ def route_url(path: str) -> str:
 _STATUS_URLS = {
     "/analyze/start": "/analyze/status/{}",
     "/separate/start": "/separate/status/{}",
+    "/copilot/stem_rebalance/suggest/start": "/copilot/stem_rebalance/suggest/status/{}",
     # /analyze/full_intake/start is deliberately absent: its job is an asyncio
     # task on the request's event loop, which a non-context-manager
     # TestClient tears down after each call (the job reads "cancelled").

@@ -293,9 +293,12 @@ TEST_CASE("UIX-12: platform playback gain never turns up where the platform does
 
     // Loud mixes are turned down everywhere.
     CHECK(platformPlaybackGainDb(youtube, -8.0f, -0.3f) == Catch::Approx(-6.0f));
-    // A quiet -20 LUFS mix: YouTube / Apple never turn up.
+    // A quiet -20 LUFS mix: YouTube never turns up; Apple's Sound Check does
+    // (to -16 LUFS, inside its -1 dBTP headroom - DT-1 took the service's
+    // AUDIT-036 policy as the one table).
     CHECK(platformPlaybackGainDb(youtube, -20.0f, -6.0f) == 0.0f);
-    CHECK(platformPlaybackGainDb(apple, -20.0f, -6.0f) == 0.0f);
+    CHECK(platformPlaybackGainDb(apple, -20.0f, -6.0f) == Catch::Approx(4.0f));
+    CHECK(platformPlaybackGainDb(apple, -20.0f, -2.0f) == Catch::Approx(1.0f));
     // Spotify turns up, but only within its peak headroom (-1 dBTP).
     CHECK(platformPlaybackGainDb(spotify, -20.0f, -6.0f) == Catch::Approx(5.0f));
     CHECK(platformPlaybackGainDb(spotify, -20.0f, -10.0f) == Catch::Approx(6.0f));

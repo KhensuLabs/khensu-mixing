@@ -19,6 +19,8 @@ def _apply_deesser(audio: np.ndarray, sr: int,
                    frequency_hz: float = 6500.0) -> np.ndarray:
     from scipy.signal import butter, sosfiltfilt, lfilter
 
+    if ratio <= 1.0:
+        return audio  # never reduces: an exact bypass ((x - band) + band is not x)
     nyq = sr * 0.5
     lo = max(2000.0, frequency_hz / 1.6)
     hi = min(nyq * 0.95, frequency_hz * 1.6)
@@ -486,6 +488,10 @@ def _apply_multiband_compressor(audio: np.ndarray, sr: int,
                                 high_threshold_db: float = -18.0, high_ratio: float = 2.0,
                                 attack_ms: float = 10.0, release_ms: float = 120.0,
                                 makeup_db: float = 0.0) -> np.ndarray:
+    if max(low_ratio, mid_ratio, high_ratio) <= 1.0 and makeup_db == 0.0:
+        # Neutral: the band sum is not x to the last bit, so an exact bypass
+        # (the native MultibandCompressorStage does the same).
+        return audio
     was_1d = audio.ndim == 1
     x = audio[np.newaxis, :] if was_1d else audio
 
@@ -549,6 +555,8 @@ def _apply_dynamic_eq(audio: np.ndarray, sr: int,
                       key: np.ndarray | None = None) -> np.ndarray:
     from scipy.signal import butter, sosfiltfilt
 
+    if ratio <= 1.0 or max_reduction_db <= 0.0:
+        return audio  # never moves the band: an exact bypass
     nyq = sr * 0.5
     shape_i = int(round(float(shape)))
     if shape_i in (1, 2):
@@ -709,6 +717,8 @@ def _apply_spectral_denoise(audio: np.ndarray, sr: int, reduction_db: float = 12
                             sensitivity: float = 3.0) -> np.ndarray:
     from numpy.lib.stride_tricks import sliding_window_view
 
+    if float(reduction_db) == 0.0:
+        return audio  # a floor of 1 would still smooth and resynthesise: an exact bypass
     was_1d = audio.ndim == 1
     x = audio[np.newaxis, :] if was_1d else audio
     n_fft, hop = _DENOISE_N_FFT, _DENOISE_HOP
@@ -751,4 +761,69 @@ def _apply_spectral_denoise(audio: np.ndarray, sr: int, reduction_db: float = 12
                 acc[s0:s0 + n_fft] += y[i]
                 norm[s0:s0 + n_fft] += window ** 2
         out[c] = (acc / np.maximum(norm, 1e-9))[n_fft:n_fft + n]
+    return out[0] if was_1d else out
+
+
+# ---------------------------------------------------------------------------
+# Upward expander (T3-A) - the over-compression finding's fix (behind a gate
+# until the MEAS-4 fix check clears it). Only downward expansion existed; a
+# crushed master needs the opposite: the loud moments (the transients a
+# limiter flattened) pushed back up over the body.
+#
+# Detector: the loudest channel's |x| (linked, as _linked_detector), through
+# an optional 2nd-order causal Butterworth high-pass (so the bass does not
+# drive it), then the _ar_follower attack/release envelope. Static curve, in
+# dB of the envelope level L against the threshold T, knee W, ratio R > 1:
+#   gain = 0                              L - T <= -W/2
+#        = (R-1) (L - T + W/2)^2 / (2W)   inside the knee
+#        = (R-1) (L - T)                  L - T >= W/2
+# (output level T + R (L - T) above the knee), capped at max_gain_db. With
+# auto_gain 1 the output is scaled to the input's whole-signal power, so the
+# fix is never heard as "louder". Ratio 1 (or no gain range) is an exact
+# bypass. The native UpwardExpanderStage (shared-core ExtendedChainStages.cpp,
+# core in khensu/dsp/UpwardExpanderCore.h) is the same law sample for sample.
+# ---------------------------------------------------------------------------
+def _upward_gain_db(over_db: np.ndarray, ratio: float, knee_db: float) -> np.ndarray:
+    half = max(0.0, knee_db) * 0.5
+    slope = ratio - 1.0
+    gain = np.zeros_like(over_db)
+    above = over_db >= half
+    gain[above] = over_db[above] * slope
+    if half > 0.0:
+        knee = (over_db > -half) & ~above
+        gain[knee] = slope * (over_db[knee] + half) ** 2 / (2.0 * knee_db)
+    return gain
+
+
+def _apply_upward_expander(audio: np.ndarray, sr: int,
+                           threshold_db: float = -24.0,
+                           ratio: float = 1.3,
+                           knee_db: float = 6.0,
+                           attack_ms: float = 1.0,
+                           release_ms: float = 100.0,
+                           max_gain_db: float = 6.0,
+                           detector_highpass_frequency_hz: float = 0.0,
+                           auto_gain: float = 1.0) -> np.ndarray:
+    if ratio <= 1.0 or max_gain_db <= 0.0:
+        return audio
+    was_1d = audio.ndim == 1
+    x = np.asarray(audio[np.newaxis, :] if was_1d else audio, dtype=np.float64)
+    det_in = x
+    if detector_highpass_frequency_hz > 20.0:
+        from scipy.signal import butter, sosfilt
+        cutoff = min(float(detector_highpass_frequency_hz), sr * 0.45)
+        sos = butter(2, cutoff / (sr * 0.5), btype="high", output="sos")
+        det_in = sosfilt(sos, x, axis=-1)
+    detector = np.abs(det_in).max(axis=0)
+    atk = float(np.exp(-1.0 / (max(0.01, attack_ms) * 0.001 * sr)))
+    rel = float(np.exp(-1.0 / (max(0.01, release_ms) * 0.001 * sr)))
+    env = _ar_follower(detector, atk, rel)
+    level_db = 20.0 * np.log10(np.maximum(env, 1e-10))
+    gain_db = np.minimum(_upward_gain_db(level_db - threshold_db, ratio, knee_db), max_gain_db)
+    out = x * (10.0 ** (gain_db / 20.0))[np.newaxis, :]
+    if auto_gain >= 0.5:
+        in_sq = float(np.sum(x * x))
+        out_sq = float(np.sum(out * out))
+        if in_sq > 0.0 and out_sq > 0.0:
+            out = out * np.sqrt(in_sq / out_sq)
     return out[0] if was_1d else out

@@ -47,8 +47,7 @@ void MeterSection::pullTelemetry()
 
 void MeterSection::paint(juce::Graphics& g)
 {
-    g.setColour(PluginLookAndFeel::bgPanel);
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), ui::studio::kRadius);
+    PluginLookAndFeel::drawGlassPanel(g, getLocalBounds().toFloat(), ui::studio::kRadius); // LG-16
     // Hairline dividers between the meters.
     g.setColour(PluginLookAndFeel::textPrimary.withAlpha(0.10f));
     for (auto* c : {static_cast<juce::Component*>(&truePeak_), static_cast<juce::Component*>(&correlation_)})

@@ -5,6 +5,8 @@
 #include <khensu/ipc/HttpServiceBridge.h>
 #include <algorithm>
 #include "../shared/PanelRunState.h"
+#include "../shared/RenderPaths.h"
+#include <khensu/recommendations/MaskingChain.h>
 #include <cmath>
 
 namespace khensu {
@@ -30,6 +32,9 @@ SubBassPhasePanel::SubBassPhasePanel(IAppController& c) : PanelCard(c, "Sub-Bass
 
     analyzeButton_.onClick = [this] { runAnalysis(); };
     addAndMakeVisible(analyzeButton_);
+    rotateButton_.onClick = [this] { renderRotatedBass(); };
+    rotateButton_.setTitle(TRANS("Rotate bass phase"));
+    addChildComponent(rotateButton_); // shown once a rotation is worth rendering
     run_.onRetry([this] { runAnalysis(); });
     run_.setIdle(TRANS("Requires separated stems (auto-runs once they exist)."));
 }
@@ -69,8 +74,57 @@ void SubBassPhasePanel::runAnalysis()
             self.history_.reserve(v.correlation_over_time.size());
             for (const auto& p : v.correlation_over_time)
                 self.history_.push_back({p.time_sec, p.correlation});
+            // T3-B: offer the bass-stem rotation when it wins back low end.
+            self.rotationDeg_ = v.best_rotation_degrees;
+            self.rotationGainDb_ = v.rotation_gain_db;
+            const bool offer = kickBassPhaseRotation(self.rotationDeg_, self.rotationGainDb_).has_value();
+            self.rotateButton_.setVisible(offer);
+            if (offer)
+                self.rotateButton_.setTooltip(
+                    TRANS("Render the bass stem rotated by %a degrees: the kick and bass low end sums %g dB louder.")
+                        .replace("%a", juce::String(juce::roundToInt(self.rotationDeg_)))
+                        .replace("%g", juce::String(self.rotationGainDb_, 1)));
+            self.resized();
             return TRANS("corr ") + juce::String(self.correlation_, 2) + "   phase " +
                    juce::String((int)std::lround(self.phaseDeg_)) + juce::String(juce::CharPointer_UTF8("\xc2\xb0"));
+        });
+}
+
+void SubBassPhasePanel::renderRotatedBass()
+{
+    const auto fix = kickBassPhaseRotation(rotationDeg_, rotationGainDb_);
+    const juce::File bass = controller_.getStemFile(juce::String(fix ? fix->targetStem : std::string("bass")));
+    if (!fix || !bass.existsAsFile()) {
+        rotateButton_.setVisible(false);
+        return;
+    }
+    IRenders::ChainRender render;
+    render.description = TRANS("Bass phase rotation");
+    ipc::HttpServiceBridge::EffectSpec stage;
+    stage.effect = juce::String(fix->stage.effect);
+    for (const auto& [name, value] : fix->stage.parameters) stage.parameters[juce::String(name)] = value;
+    render.chain.push_back(std::move(stage));
+    const juce::String outPath = uniqueRenderFile(bass, "_phase_rotated").getFullPathName();
+
+    rotateButton_.setEnabled(false);
+    const juce::String busy = TRANS("Rotating the bass stem...");
+    run_.label().setText(busy, juce::dontSendNotification);
+    juce::Component::SafePointer<SubBassPhasePanel> self(this);
+    controller_.renders().renderPreview(
+        render, bass.getFullPathName(), outPath,
+        [self, generation = rotateGeneration_](IRenders::RenderOutcome outcome, const juce::String& pathOrError,
+                                               const juce::var&) {
+            if (self == nullptr) return;
+            self->rotateButton_.setEnabled(true); // the busy state first
+            if (generation != self->rotateGeneration_ || outcome == IRenders::RenderOutcome::SessionChanged) return;
+            juce::String status;
+            if (outcome == IRenders::RenderOutcome::Rendered)
+                status = TRANS("Rotated bass stem written: %f").replace("%f", juce::File(pathOrError).getFileName());
+            else if (outcome == IRenders::RenderOutcome::Cancelled)
+                status = TRANS("Bass rotation cancelled.");
+            else
+                status = TRANS("Bass rotation failed: %e").replace("%e", pathOrError);
+            self->run_.label().setText(status, juce::dontSendNotification);
         });
 }
 
@@ -176,6 +230,10 @@ void SubBassPhasePanel::resized()
     auto controls = b.removeFromTop(24);
     analyzeButton_.setBounds(controls.removeFromLeft(150));
     controls.removeFromLeft(8);
+    if (rotateButton_.isVisible()) {
+        rotateButton_.setBounds(controls.removeFromLeft(150));
+        controls.removeFromLeft(8);
+    }
     run_.label().setBounds(controls);
 
     auto errArea = bodyArea();

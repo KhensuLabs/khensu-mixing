@@ -52,6 +52,9 @@ TEST_CASE("ResonancePeak has three separate fields", "[analysis][sp16c]")
     CHECK(p.hz == 0.0f);
     CHECK(p.db == 0.0f);
     CHECK(p.prominence == 0.0f);
+    CHECK_FALSE(p.q.has_value()); // RES-1: unmeasured until the service sends them
+    CHECK_FALSE(p.level_db.has_value());
+    CHECK_FALSE(p.z_score.has_value());
 }
 
 TEST_CASE("SectionData default construction is safe", "[analysis][sp16d]")

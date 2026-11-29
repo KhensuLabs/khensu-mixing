@@ -68,6 +68,11 @@ inline constexpr int kStemAnalysisMs = 5 * 60 * 1000;     ///< multi-file / stem
 /// A whole-track pitch track (CREPE / pyin): ~8 s alone, but it queues behind
 /// the DSP pool's other scans, and 30 s failed it while it waited (RUN-13).
 inline constexpr int kPitchTrackMs = 3 * 60 * 1000;
+/// The main pipeline's whole-track scans (sections, drums, reference, chords,
+/// measurement trust): seconds when warm, but on a cold first run they queue
+/// behind the deep job in the same DSP pool, and the 30 s default lost the
+/// drums scan of a fixed version that way.
+inline constexpr int kMainPipelineScanMs = 3 * 60 * 1000;
 } // namespace heavy_timeout
 
 // --- Small helpers for the per-endpoint wrappers ---------------------------

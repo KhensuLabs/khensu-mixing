@@ -4,10 +4,13 @@
 // difference x 8 dB, centroid difference x 0.0015 dB/Hz) that had no relation
 // to the measured spectrum: on released tracks with a +10 dB low shelf added,
 // the app's own fix cut 0.5 dB and cleared nothing. Here the shelf's response
-// (RBJ, Q 0.707 - what the renderer's Low/HighShelfFilter is) is applied to
+// (Q 0.707, the renderer's Low/HighShelfFilter: the matched design since
+// MH-1, which keeps the analogue shelf up to Nyquist) is applied to
 // the track's own ten octave bands and the gain that lands the metric on its
 // aim is solved for.
 #pragma once
+#include <khensu/dsp/IirDesign.h>
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -21,36 +24,16 @@ inline constexpr double kBandCentersHz[10] = {31.5, 63.0, 125.0, 250.0, 500.0, 1
 inline constexpr int kLowBands = 3;
 inline constexpr double kRefSampleRate = 48000.0;
 
-/// Power gain (linear) of an RBJ shelf (Q 0.707) at `hz`.
+/// Power gain (linear) at `hz` of the shelf the renderer applies (Q 0.707,
+/// the matched design - IirDesign.h eqBand, MH-1).
 inline double shelfPowerGain(double hz, double cornerHz, double gainDb, bool high,
                              double sampleRate = kRefSampleRate)
 {
     if (hz >= sampleRate * 0.5) hz = sampleRate * 0.499;
-    const double A = std::pow(10.0, gainDb / 40.0);
-    const double w0 = 2.0 * 3.141592653589793 * cornerHz / sampleRate;
-    const double cw = std::cos(w0), sw = std::sin(w0);
-    const double alpha = sw / (2.0 * 0.7071067811865476);
-    const double sq = 2.0 * std::sqrt(A) * alpha;
-    double b0, b1, b2, a0, a1, a2;
-    if (!high) {
-        b0 = A * ((A + 1) - (A - 1) * cw + sq);
-        b1 = 2 * A * ((A - 1) - (A + 1) * cw);
-        b2 = A * ((A + 1) - (A - 1) * cw - sq);
-        a0 = (A + 1) + (A - 1) * cw + sq;
-        a1 = -2 * ((A - 1) + (A + 1) * cw);
-        a2 = (A + 1) + (A - 1) * cw - sq;
-    } else {
-        b0 = A * ((A + 1) + (A - 1) * cw + sq);
-        b1 = -2 * A * ((A - 1) + (A + 1) * cw);
-        b2 = A * ((A + 1) + (A - 1) * cw - sq);
-        a0 = (A + 1) - (A - 1) * cw + sq;
-        a1 = 2 * ((A - 1) - (A + 1) * cw);
-        a2 = (A + 1) - (A - 1) * cw - sq;
-    }
-    const double w = 2.0 * 3.141592653589793 * hz / sampleRate;
-    const std::complex<double> z1 = std::polar(1.0, -w), z2 = std::polar(1.0, -2.0 * w);
-    const auto h = (b0 + b1 * z1 + b2 * z2) / (a0 + a1 * z1 + a2 * z2);
-    return std::norm(h);
+    const auto c = dsp::eqBand(high ? dsp::EqShape::HighShelf : dsp::EqShape::LowShelf, dsp::EqDesign::Matched,
+                               sampleRate, cornerHz, 0.7071067811865476, gainDb);
+    const double m = dsp::magnitudeAt(c, hz, sampleRate);
+    return m * m;
 }
 
 /// Band powers (linear) from the octave levels; empty when the spectrum was

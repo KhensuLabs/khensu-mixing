@@ -9,6 +9,8 @@
 #include "../services/IAnalysisHub.h"
 #include "../services/IStems.h"
 #include "../ui/shared/BackgroundStop.h"
+#include "AbAlignment.h"
+#include <khensu/ipc/generated/ApiSchema.h>
 #include <khensu/analysis/AudioAnalyzer.h>
 #include <khensu/analysis/LoudnessAnalyzer.h>
 #include <khensu/feedback/FeedbackManager.h>
@@ -227,7 +229,38 @@ bool PlaybackService::loadAbPair()
     if (processed.isEmpty() || engine_.loadAlternate(juce::File(processed)) <= 0.0) return false;
     pairA_ = original;
     pairB_ = processed;
+    alignAbPair();
     return true;
+}
+
+void PlaybackService::alignAbPair()
+{
+    const juce::String a = pairA_, b = pairB_;
+    if (a.isEmpty() || b.isEmpty() || a == b) return;
+    juce::WeakReference<PlaybackService> self(this);
+    auto fetch = alignFetcher_ ? alignFetcher_ : AlignFetcher([](const juce::var& body) -> std::optional<juce::var> {
+        auto res = ipc::HttpServiceBridge{}.postAnalyzeJson("/analyze/align", body);
+        if (res.is_err()) return std::nullopt;
+        return res.value();
+    });
+    work_.runInBackground([self, a, b, fetch]() {
+        juce::DynamicObject::Ptr body = new juce::DynamicObject();
+        body->setProperty(api::fields::AlignRequest::reference_path, a);
+        body->setProperty(api::fields::AlignRequest::target_path, b);
+        body->setProperty(api::fields::AlignRequest::max_lag_ms, ab_alignment::kSearchMs);
+        const auto res = fetch(juce::var(body.get()));
+        if (!res) return; // no service: the pair stays sample-locked
+        const juce::var& v = *res;
+        const double offset = ab_alignment::offsetSeconds((bool)v[api::fields::AlignResponse::same_material],
+                                                          (double)v[api::fields::AlignResponse::lag_samples],
+                                                          (double)v[api::fields::AlignResponse::sample_rate_reference]);
+        juce::MessageManager::callAsync([self, a, b, offset]() {
+            auto* service = self.get();
+            // Dropped when the pair moved on (another B, a new session).
+            if (service == nullptr || service->pairA_ != a || service->pairB_ != b || !service->abPairLoaded()) return;
+            service->engine_.setAlternateOffsetSeconds(offset);
+        });
+    });
 }
 
 void PlaybackService::setStreamingPreviewGainDb(float offsetDb) noexcept

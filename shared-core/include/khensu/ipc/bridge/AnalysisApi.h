@@ -52,6 +52,10 @@ class AnalysisApi : public virtual BridgeTransport {
         float correlation = 0.0f;   ///< -1..1 whole-track low-band correlation
         float phase_degrees = 0.0f; ///< dominant kick↔bass phase; 0 = in phase
         std::string verdict;
+        /// T3-B: the PhaseRotation angle for the bass that makes the 40-150 Hz
+        /// kick + bass sum loudest, and that sum's gain (dB) with it.
+        float best_rotation_degrees = 0.0f;
+        float rotation_gain_db = 0.0f;
         std::vector<PhaseCorrPoint> correlation_over_time;
         std::vector<std::pair<float, float>> goniometer; ///< (kick, bass) points, -1..1
     };

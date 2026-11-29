@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "description": "THE delivery / platform target table (one source of truth). The service loads it (analysis/delivery_targets.py); scripts/gen_delivery_targets.py writes the C++ copy (shared-core/include/khensu/targets/DeliveryTargetsTable.h) and check_doc_drift.py fails when that copy is stale. Fields: lufs_integrated / integrated_tolerance_lu (null tolerance = advisory, normalised on playback); true_peak_dbtp (BS.1770-4, 4x); lra_max (advisory, EBU Tech 3342 LU); short_term_max_lufs (advisory, 3 s window); plr_min_db (advisory minimum peak-to-loudness ratio, judged on the short-term series with hysteresis); low_end_correlation_floor (advisory minimum L/R correlation below low_end_cutoff_hz, judged per window with hysteresis); measurement as_delivered | mono; playback = the platform's normalisation turn-up policy (null for non-playback targets). A value is null unless it has a source, named in the *_source field beside it.",
+  "hysteresis_seconds": 30.0,
+  "hysteresis_source": "Mastering The Mix LEVELS behaviour: a short-term condition (e.g. a low dynamic range) is reported only when it holds for more than 30 s, so one dense chorus is not a warning. Applied to the short-term PLR and low-end correlation checks; whole-track integrated checks are unaffected.",
+  "low_end_cutoff_hz": 200.0,
+  "categories": ["streaming", "broadcast", "podcast", "club", "physical"],
+  "aliases": {"apple": "apple_music", "amazon": "amazon_music"},
+  "targets": [
+    {
+      "id": "spotify", "name": "Spotify", "category": "streaming",
+      "lufs_integrated": -14.0, "integrated_tolerance_lu": null,
+      "true_peak_dbtp": -1.0, "lra_max": null, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "as_delivered", "standard": "Spotify for Artists loudness normalization",
+      "notes": "Normalises to -14 LUFS: louder tracks are turned down; quieter ones are turned up only as far as the true peak stays under -1 dBTP. The listener's Loud mode (-11 LUFS) turns up through a limiter.",
+      "playback": {"turns_up": true, "peak_capped": true, "limited": false}
+    },
+    {
+      "id": "apple_music", "name": "Apple Music", "category": "streaming",
+      "lufs_integrated": -16.0, "integrated_tolerance_lu": null,
+      "true_peak_dbtp": -1.0, "lra_max": null, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "as_delivered", "standard": "Apple Digital Masters / Sound Check",
+      "notes": "Sound Check normalises to -16 LUFS both ways: louder masters are turned down, quieter ones up as far as peak headroom allows.",
+      "playback": {"turns_up": true, "peak_capped": true, "limited": false}
+    },
+    {
+      "id": "youtube", "name": "YouTube", "category": "streaming",
+      "lufs_integrated": -14.0, "integrated_tolerance_lu": null,
+      "true_peak_dbtp": -1.0, "lra_max": null, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "as_delivered", "standard": "YouTube loudness normalization",
+      "notes": "Auto-normalises louder content to -14 LUFS. Quieter content is not boosted.",
+      "playback": {"turns_up": false, "peak_capped": false, "limited": false}
+    },
+    {
+      "id": "tidal", "name": "Tidal", "category": "streaming",
+      "lufs_integrated": -14.0, "integrated_tolerance_lu": null,
+      "true_peak_dbtp": -1.0, "lra_max": null, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "as_delivered", "standard": "TIDAL loudness normalization",
+      "notes": "Normalises playback to -14 LUFS; louder tracks are turned down, quieter ones are not turned up.",
+      "playback": {"turns_up": false, "peak_capped": false, "limited": false}
+    },
+    {
+      "id": "amazon_music", "name": "Amazon Music", "category": "streaming",
+      "lufs_integrated": -14.0, "integrated_tolerance_lu": null,
+      "true_peak_dbtp": -2.0, "lra_max": null, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "as_delivered", "standard": "Amazon Music loudness normalization",
+      "notes": "Amazon normalises to -14 LUFS; deliver at -2 dBTP for extra codec headroom (quieter tracks are turned up only within that peak headroom).",
+      "playback": {"turns_up": true, "peak_capped": true, "limited": false}
+    },
+    {
+      "id": "deezer", "name": "Deezer", "category": "streaming",
+      "lufs_integrated": -15.0, "integrated_tolerance_lu": null,
+      "true_peak_dbtp": -1.0, "lra_max": null, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "as_delivered", "standard": "Deezer loudness normalization",
+      "notes": "Normalises to -15 LUFS; louder tracks are turned down, quieter ones up only within the true-peak headroom.",
+      "playback": {"turns_up": true, "peak_capped": true, "limited": false}
+    },
+    {
+      "id": "ebu_r128", "name": "Broadcast - EBU R128", "category": "broadcast",
+      "lufs_integrated": -23.0, "integrated_tolerance_lu": 0.5,
+      "true_peak_dbtp": -1.0, "lra_max": 20.0, "short_term_max_lufs": -18.0,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "as_delivered", "standard": "EBU R128 / Tech 3343 / R128 s1",
+      "notes": "European broadcast: -23 LUFS +/-0.5 LU, true peak at most -1 dBTP. The LRA and short-term maximum are R128 s1 / Tech 3343 guidance (the -18 LUFS short-term cap applies to ads and promos).",
+      "playback": null
+    },
+    {
+      "id": "atsc_a85", "name": "Broadcast - ATSC A/85 (US)", "category": "broadcast",
+      "lufs_integrated": -24.0, "integrated_tolerance_lu": 2.0,
+      "true_peak_dbtp": -2.0, "lra_max": null, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "as_delivered", "standard": "ATSC A/85 (CALM Act)",
+      "notes": "US broadcast: -24 LKFS +/-2 LU, true peak at most -2 dBTP.",
+      "playback": null
+    },
+    {
+      "id": "podcast_stereo", "name": "Podcast - stereo", "category": "podcast",
+      "lufs_integrated": -16.0, "integrated_tolerance_lu": 1.0,
+      "true_peak_dbtp": -1.0, "lra_max": null, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "as_delivered", "standard": "Apple Podcasts / Spotify podcast guidance",
+      "notes": "Stereo podcast: -16 LUFS +/-1 LU, true peak at most -1 dBTP.",
+      "playback": null
+    },
+    {
+      "id": "podcast_mono", "name": "Podcast - mono", "category": "podcast",
+      "lufs_integrated": -19.0, "integrated_tolerance_lu": 1.0,
+      "true_peak_dbtp": -1.0, "lra_max": null, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "mono", "standard": "Apple Podcasts / Spotify podcast guidance",
+      "notes": "Mono podcast: -19 LUFS +/-1 LU measured on the single mono channel (plays back as loud as -16 LUFS stereo), true peak at most -1 dBTP.",
+      "playback": null
+    },
+    {
+      "id": "club", "name": "Club / PA System", "category": "club",
+      "lufs_integrated": -9.0, "integrated_tolerance_lu": null,
+      "true_peak_dbtp": -0.3, "lra_max": 6.0, "short_term_max_lufs": null,
+      "plr_min_db": 5.0,
+      "plr_min_source": "Engineering practice, advisory: the LEVELS-style club / EDM preset floor for short-term peak-to-loudness ratio (about 5 dB). Not a published standard.",
+      "low_end_correlation_floor": 0.0,
+      "low_end_correlation_source": "Engineering practice, advisory: club PA subwoofers are commonly summed to mono, and a correlation meter reading below 0 (anti-phase) means the low end cancels in that sum.",
+      "measurement": "as_delivered", "standard": "Engineering practice",
+      "notes": "Hot competitive master for high-SPL playback. Narrow dynamic range expected.",
+      "playback": null
+    },
+    {
+      "id": "vinyl", "name": "Vinyl Pre-master", "category": "physical",
+      "lufs_integrated": -12.0, "integrated_tolerance_lu": null,
+      "true_peak_dbtp": -3.0, "lra_max": 12.0, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": 0.0,
+      "low_end_correlation_source": "Cutting practice, advisory: anti-phase (negative-correlation) low frequencies cut as vertical groove modulation, which risks stylus lift and forces the cutting engineer to mono or elliptic-EQ the bass.",
+      "measurement": "as_delivered", "standard": "Engineering practice",
+      "notes": "Conservative levels for cutting room. Avoid excessive low-end stereo and peak limiting.",
+      "playback": null
+    },
+    {
+      "id": "cd", "name": "CD (Red Book)", "category": "physical",
+      "lufs_integrated": -10.0, "integrated_tolerance_lu": null,
+      "true_peak_dbtp": -0.1, "lra_max": null, "short_term_max_lufs": null,
+      "plr_min_db": null, "plr_min_source": null,
+      "low_end_correlation_floor": null, "low_end_correlation_source": null,
+      "measurement": "as_delivered", "standard": "Engineering practice",
+      "notes": "Traditional loud master for physical CD. Peak headroom of -0.1 dBFS is recommended.",
+      "playback": null
+    }
+  ],
+  "playback_variants": [
+    {
+      "of": "spotify", "id": "spotify_loud", "name": "Spotify (Loud)", "target_lufs": -11.0,
+      "turns_up": true, "peak_capped": false, "limited": true,
+      "notes": "Spotify premium Loud mode: -11 LUFS regardless of true peak, through a limiter at -1 dB (5 ms attack, 100 ms decay)."
+    }
+  ]
+}

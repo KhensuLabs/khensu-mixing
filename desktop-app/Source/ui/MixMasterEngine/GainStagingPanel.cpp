@@ -194,7 +194,7 @@ void GainStagingPanel::paintGauge(juce::Graphics& g, const Gauge& gauge, juce::R
 {
     auto a = area.toFloat();
     g.setColour(KhensuTheme::bgRaised.withAlpha(0.45f));
-    g.fillRoundedRectangle(a, 6.0f);
+    g.fillRoundedRectangle(a, KhensuTheme::radiusInset);
     a = a.reduced(10.0f, 8.0f);
 
     g.setColour(KhensuTheme::textTertiary);

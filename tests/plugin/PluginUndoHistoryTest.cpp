@@ -295,7 +295,7 @@ TEST_CASE("The knob shows its value with a unit, types a value and Alt-click res
     REQUIRE(knob != nullptr);
     CHECK(knob->getTextFromValue(knob->getValue()) == "1 kHz");
     CHECK(knob->getTooltip().contains("Alt/Option-click"));
-    CHECK(grid.getNumKnobsForTest() == 26);
+    CHECK(grid.getNumKnobsForTest() == 27); // limiter: ceiling + stereo link
 
     // Double-click (or Enter) opens the inline editor; it never resets.
     automate(f.proc, P::eqFreq, 2500.0f);

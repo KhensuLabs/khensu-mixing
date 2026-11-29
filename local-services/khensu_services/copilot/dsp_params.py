@@ -70,16 +70,22 @@ _PARAM_CLAMPS: dict[str, dict[str, tuple[float, float]]] = {
         "cutoff_frequency_hz": (20.0, 20000.0),
         "gain_db": (-24.0, 24.0),
         "q": (0.1, 18.0),
+        # MH-1: 1 = the RBJ cookbook biquad (pedalboard's), 0 = matched.
+        "vintage": (0.0, 1.0),
     },
     "HighShelfFilter": {
         "cutoff_frequency_hz": (20.0, 20000.0),
         "gain_db": (-24.0, 24.0),
         "q": (0.1, 2.0),
+        # MH-1: 1 = the RBJ cookbook biquad (pedalboard's), 0 = matched.
+        "vintage": (0.0, 1.0),
     },
     "LowShelfFilter": {
         "cutoff_frequency_hz": (20.0, 20000.0),
         "gain_db": (-24.0, 24.0),
         "q": (0.1, 2.0),
+        # MH-1: 1 = the RBJ cookbook biquad (pedalboard's), 0 = matched.
+        "vintage": (0.0, 1.0),
     },
     "Compressor": {
         "threshold_db": (-60.0, 0.0),
@@ -103,8 +109,14 @@ _PARAM_CLAMPS: dict[str, dict[str, tuple[float, float]]] = {
         "warmth": (0.0, 1.0),
         "mix": (0.0, 1.0),
         "output_trim_db": (-24.0, 6.0),
+        # Saturation curve library (dsp_color): 0 classic, 1 pure 2nd,
+        # 2 2nd-dominant, 3 balanced 2nd+3rd, 4 odd only; soft_clip 0/1;
+        # auto_gain 1 = unity small-signal gain at any drive.
+        "curve": (0.0, 4.0),
+        "soft_clip": (0.0, 1.0),
+        "auto_gain": (0.0, 1.0),
     },
-    "StereoWidener": {"width": (0.0, 2.0)},
+    "StereoWidener": {"width": (0.0, 5.0)},  # = kMaxStereoWidth (STU-16)
     "BassMonoMaker": {"crossover_hz": (40.0, 300.0)},
     "TransientShaper": {
         "attack_gain_db": (-24.0, 24.0),
@@ -171,6 +183,25 @@ _PARAM_CLAMPS: dict[str, dict[str, tuple[float, float]]] = {
     "PhaseRotator": {
         "intensity": (0.0, 1.0),
     },
+    # T3-A: upward expansion (dsp_dynamics._apply_upward_expander); ratio is
+    # the output slope above the threshold (> 1 expands), 0 Hz = no
+    # detector high-pass, auto_gain 1 = whole-signal power match.
+    "UpwardExpander": {
+        "threshold_db": (-60.0, 0.0),
+        "ratio": (1.0, 2.0),
+        "knee_db": (0.0, 24.0),
+        "attack_ms": (0.1, 50.0),
+        "release_ms": (10.0, 1000.0),
+        "max_gain_db": (0.0, 12.0),
+        "detector_highpass_frequency_hz": (0.0, 2000.0),
+        "auto_gain": (0.0, 1.0),
+    },
+    # T3-B: constant phase rotation (dsp_spatial._apply_phase_rotation);
+    # 0 Hz = the whole band.
+    "PhaseRotation": {
+        "angle_deg": (-180.0, 180.0),
+        "band_frequency_hz": (0.0, 1000.0),
+    },
     "MultibandCompressor": {
         "low_crossover_hz": (40.0, 800.0),
         "high_crossover_hz": (800.0, 12000.0),
@@ -209,6 +240,8 @@ _PARAM_CLAMPS: dict[str, dict[str, tuple[float, float]]] = {
         "drive": (0.5, 10.0),
         "even_harmonics": (0.0, 1.0),
         "mix": (0.0, 1.0),
+        "curve": (0.0, 4.0),       # the TapeSaturation curve library
+        "auto_gain": (0.0, 1.0),   # 1 = RMS-match the excited band (level-compensated)
     },
     "SpectralDenoise": {"reduction_db": (0.0, 24.0), "sensitivity": (0.5, 4.0)},
     "Clipper": {

@@ -59,6 +59,13 @@ constexpr std::array<const char*, kNumV5DspParams> makeV5DspParamIds()
     return ids;
 }
 
+/// State v6: the saturation character the AI chain can set (not the
+/// oversampling, a quality choice).
+inline constexpr int kNumV6DspParams = 3;
+inline constexpr std::array<const char*, kNumV6DspParams> kV6DspParamIds{
+    {mixerchain::DspParamIdsV6::satCurve, mixerchain::DspParamIdsV6::satSoftClip,
+     mixerchain::DspParamIdsV6::satAutoGain}};
+
 template <size_t A, size_t B>
 constexpr std::array<const char*, A + B> concatIds(const std::array<const char*, A>& a,
                                                    const std::array<const char*, B>& b)
@@ -274,6 +281,11 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// empty = guessed. Persisted in the plugin state.
     juce::String getMixHubRoleOverride() const { return mixHubTap_.getRoleOverride(); }
     void setMixHubRoleOverride(const juce::String& role);
+    /// EQ-FIT: what this instance's fixes are applied to. Master when its
+    /// Mix-hub role is "Mix bus" - chosen in the Mix tab, or guessed from the
+    /// host track's name (Master / Mix Bus / 2-Bus / Stereo Out) - so a fix
+    /// keeps the master guard rails (EQ within +/-4 dB, Q at most 1.5).
+    mixerchain::FixTarget fixTarget() const;
 
     /// Stable per-instance id (a GUID) that keys every /transport route
     /// (PLG-04). Persisted in the plugin state so it survives a project
@@ -291,6 +303,8 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// saved with the plugin state.
     void setBoundSessionId(const std::string& id) { analysisController_.setBoundSessionId(id); }
     std::string boundSessionId() const { return analysisController_.boundSessionId(); }
+    /// T3-C: the loaded session's loudness window (-14 +/- 1 LUFS until one loads).
+    CopilotAnalysisController::LoudnessTarget loudnessTarget() const { return analysisController_.loudnessTarget(); }
 
     /// A finding's issue-queue state, shared with the desktop (CON-1).
     void setIssueState(const std::string& recId, issue_state::State state);
@@ -423,6 +437,23 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
         static constexpr const char* bassMonoFreq = mixerchain::DspParamIdsV5::bassMonoFreq;
         static constexpr const char* widthOn = mixerchain::DspParamIdsV5::widthOn;
         static constexpr const char* widthAmount = mixerchain::DspParamIdsV5::widthAmount;
+        static constexpr const char* eqVintage = "eq_vintage"; ///< MH-1: 1 = the RBJ cookbook bands
+        // State v6: the saturation character (SaturationCurves.h) and the
+        // live stage's oversampling.
+        static constexpr const char* satCurve = mixerchain::DspParamIdsV6::satCurve;
+        static constexpr const char* satSoftClip = mixerchain::DspParamIdsV6::satSoftClip;
+        static constexpr const char* satAutoGain = mixerchain::DspParamIdsV6::satAutoGain;
+        static constexpr const char* satOversampling = mixerchain::DspParamIdsV6::satOversampling;
+        /// Continuous A/B blend at the B position, 0 = A (level-matched
+        /// original) .. 1 = B (processed, the default). Monitoring only:
+        /// appended to the layout, never in presets/snapshots, and offline
+        /// renders always hear 1 (CopilotOutputStage). State v6.
+        static constexpr const char* abBlend = "ab_blend";
+        /// The output limiter's stereo link, 0..1 (1 = fully linked, the
+        /// default and how every earlier state sounded). Appended to the
+        /// layout after the v6 saturation parameters; a state without it
+        /// loads 1. Not an AI-written DSP parameter.
+        static constexpr const char* limLink = "lim_link";
     };
 
     // The built-in DSP-chain params that the AI mixer-chain generator or
@@ -468,9 +499,11 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
                                                                           ParamIDs::deessFreq,
                                                                           ParamIDs::deessThreshDb,
                                                                           ParamIDs::deessRangeDb}};
-    static constexpr int kNumDspParams = kNumLegacyDspParams + copilot_params::kNumV5DspParams;
-    static constexpr std::array<const char*, kNumDspParams> kDspParamIds =
-        copilot_params::concatIds(kLegacyDspParamIds, copilot_params::makeV5DspParamIds());
+    static constexpr int kNumDspParams =
+        kNumLegacyDspParams + copilot_params::kNumV5DspParams + copilot_params::kNumV6DspParams;
+    static constexpr std::array<const char*, kNumDspParams> kDspParamIds = copilot_params::concatIds(
+        copilot_params::concatIds(kLegacyDspParamIds, copilot_params::makeV5DspParamIds()),
+        copilot_params::kV6DspParamIds);
 
     // ---- OVH-8: the live top fix ------------------------------------------------
     struct LiveFixResult {
@@ -640,7 +673,12 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// 5 = STU-10: six EQ bands with kinds, channels and dynamics, and the
     /// transient shaper, saturation, bass mono and width stages - appended
     /// parameters only; a v4 state loads them at their defaults (off).
-    static constexpr int kStateVersion = 5;
+    /// 6 = MH-1 and the Metric Halo follow-ups: eq_vintage (a v5 state is
+    /// migrated to 1, the curve it was mixed with), the A/B blend and the
+    /// saturation curve / auto gain / oversampling - appended parameters;
+    /// then the limiter's stereo link (lim_link, appended, default 1 = the
+    /// fully linked limiter every earlier state ran).
+    static constexpr int kStateVersion = 6;
     /// Version of the embedded hosted-chain node.
     static constexpr int kHostedChainVersion = 1;
     /// Upgrades a state tree saved by an older version, in place. The single
@@ -708,6 +746,8 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     std::atomic<float>* pDeessThreshDb_ = nullptr;
     std::atomic<float>* pDeessRangeDb_ = nullptr;
     std::atomic<float>* pFixAmount_ = nullptr;
+    std::atomic<float>* pAbBlend_ = nullptr;
+    std::atomic<float>* pLimLink_ = nullptr;
     int fixAmountParamIndex_ = -1;
 
     // ---- OVH-8 live fix (message thread, except the flags) ----
@@ -833,6 +873,7 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     juce::ThreadPool backgroundPool_{2};
     juce::ThreadPool shortJobPool_{1};
     std::atomic<int> reportedHostedLatency_{0}; ///< hosted latency included in getLatencySamples()
+    std::atomic<int> reportedChainLatency_{0};  ///< corrective chain (saturation oversampling) latency in it
     std::atomic<double> hostedTailSeconds_{0.0};
     /// Last flag passed to setNonRealtime (early-out; the VST3 wrapper calls it every block).
     std::atomic<bool> nonRealtimeFlag_{false};

@@ -369,8 +369,9 @@ TEST_CASE("Any manual value change clears the AI dot; the Chain tab covers every
 
     khensu::DspControlGridPanel grid(f.proc);
     // HPF, LPF, 3 x EQ (3), comp (4), multiband (5), de-esser (3, OVH-8),
-    // out gain + chain mix, limiter; one shape selector per EQ band.
-    CHECK(grid.getNumKnobsForTest() == 26);
+    // out gain + chain mix, limiter (ceiling + stereo link); one shape
+    // selector per EQ band.
+    CHECK(grid.getNumKnobsForTest() == 27);
     CHECK(grid.getNumTogglesForTest() == 9);
     CHECK(grid.getNumShapeSelectorsForTest() == 3);
 

@@ -303,7 +303,7 @@ void TargetSetupPanel::setIntentTargets(float hookEmphasis, float chorusPayoff, 
 void TargetSetupPanel::paint(juce::Graphics& g)
 {
     g.setColour(KhensuTheme::bgSurface.withAlpha(0.4f));
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 6.0f);
+    g.fillRoundedRectangle(getLocalBounds().toFloat(), KhensuTheme::radiusInset);
 }
 
 void TargetSetupPanel::resized()

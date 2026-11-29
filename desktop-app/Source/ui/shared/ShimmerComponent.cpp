@@ -31,7 +31,7 @@ void ShimmerComponent::paint(juce::Graphics& g)
 {
     // Base fill
     g.setColour(KhensuTheme::bgRaised);
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 6.0f);
+    g.fillRoundedRectangle(getLocalBounds().toFloat(), KhensuTheme::radiusInset);
 
     // Diagonal sweep gradient. The slope falls out of the component's own
     // aspect ratio (top-left to centre), so it is NOT a fixed 60 degrees as
@@ -46,7 +46,7 @@ void ShimmerComponent::paint(juce::Graphics& g)
                                (x0 + x1) * 0.5f, b.getCentreY(), false);
     sweep.addColour(1.0, juce::Colours::transparentBlack);
     g.setGradientFill(sweep);
-    g.fillRoundedRectangle(b, 6.0f);
+    g.fillRoundedRectangle(b, KhensuTheme::radiusInset);
 }
 
 } // namespace khensu

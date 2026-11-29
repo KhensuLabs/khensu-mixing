@@ -132,9 +132,9 @@ void FeedbackDecoderPanel::Card::paint(juce::Graphics& g)
 {
     auto b = getLocalBounds().reduced(2);
     g.setColour(KhensuTheme::bgRaised);
-    g.fillRoundedRectangle(b.toFloat(), 6.0f);
+    g.fillRoundedRectangle(b.toFloat(), KhensuTheme::radiusInset);
     g.setColour(KhensuTheme::accentTeal.withAlpha(0.25f));
-    g.drawRoundedRectangle(b.toFloat(), 6.0f, 1.0f);
+    g.drawRoundedRectangle(b.toFloat(), KhensuTheme::radiusInset, 1.0f);
 
     auto inner = b.reduced(10, 6);
     auto top = inner.removeFromTop(16);

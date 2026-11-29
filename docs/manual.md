@@ -211,7 +211,11 @@ track...** until one is open.
   re-runs by itself once the engine is).
 - Cards grouped with tabs: **Stereo & mono**, **Tone**, **Loudness &
   delivery**, **Provenance & source**, **Stems**, plus Spectral Balance,
-  Dynamics, Genre Fit, Sections, Chords, Hooks, Emotional Arc and more.
+  Dynamics, Genre Fit (with four words for how the mix sounds against
+  released music - e.g. Bright, Wide, Dense, Loud; hover for the numbers),
+  Reference by Band (tone, width, punch and mono safety per octave against
+  your reference, with a match %), Sections, Chords, Hooks, Emotional Arc and
+  more.
   One row picks the view: **Essentials** (the core set, and the default),
   **All cards**, and **More views...** (Loudness, Spectrum, Spatial, Song &
   structure, Song insights, Stems, Quality, Advanced). The view you choose
@@ -271,7 +275,13 @@ Six views along the top: **Loudness**, **EQ editor**, **Versions**,
   **B** buttons (also in its right-click menu): **Pin as A** / **Pin as B**
   compares any two versions, loudness-matched; **Reset A/B** goes back to the
   original against the current version. Pinning changes only what you hear,
-  never which version is current.
+  never which version is current. When B turns out to be a shifted copy of A
+  (an earlier mix with a different start, a render through a plugin with
+  latency), the A/B lines the two up automatically, so switching does not
+  jump in time; unrelated material is left as it is. From the keyboard, Tab reaches the
+  versions, Up / Down move between them, Enter restores one and Shift+F10
+  opens its menu; a screen reader reads each as its name, whether it is the
+  current version and whether it plays as A or B.
 - Recommendations show their whole text, wrapped.
 
 ### 🎤 Vocal - *pitch, timing, gain rides and takes*
@@ -283,7 +293,10 @@ Six views along the top: **Loudness**, **EQ editor**, **Versions**,
   MIDI and lyric intelligibility.
 - **Stem rebalance**: turn stems up or down (or accept Khensu's suggestion
   from the genre's stem balance) and render the re-summed mix as a new
-  version - how vocal edits reach the mix.
+  version - how vocal edits reach the mix. With a session reference,
+  **Target: session reference** aims the suggestion at the reference's own
+  stem balance instead (it is separated once with Demucs - a few minutes -
+  and remembered; experimental).
 - One row picks the stem to work on (**Full mix**, Vocals, ...). The tone
   tab is called **Vocal tone**. The Stems card keeps the mix map; stem
   energy and masking between stems are in Analysis > Stems (a link card
@@ -417,8 +430,20 @@ Six sections in one segmented row (`Ctrl+1` ... `Ctrl+6`):
   Signal Flow Rack): six EQ bands - each a bell / shelf, notch, high- or
   low-pass, on stereo, mid or side, optionally dynamic - a compressor,
   de-esser and limiter, plus transient shaper, saturation, bass mono and
-  stereo width (**More stages**). Projects saved with an older version load
-  unchanged. **Load into DSP chain** from a generated recipe fills the six
+  stereo width (**More stages**). Saturation has a **curve** (Classic - the
+  tape/tube blend Warmth sets; Pure 2nd; 2nd-dominant; Balanced 2nd+3rd; Odd
+  only), a **Soft clip** that rounds peaks near 0 dBFS, **Auto gain** (on:
+  Drive adds harmonics without making it louder, so the A/B compares tone;
+  projects from older versions load with it off and sound as they did) and
+  **Oversampling** (Off adds no latency; 2x / 4x alias less and add a few
+  samples of latency, which the plugin reports to the host). Changing the
+  curve fades the saturation to dry and back (10 ms each way), and changing
+  the oversampling briefly fades the output while the latency moves, so
+  neither clicks during playback. Bells and shelves keep their analogue
+  shape up to 20 kHz, so an "air" boost at 44.1 or 48 kHz delivers what it
+  says; **Vintage EQ** (More stages) switches every band to the classic
+  cookbook curve, which narrows near the top. Projects saved with an older
+  version load unchanged (with Vintage EQ on). **Load into DSP chain** from a generated recipe fills the six
   bands with its biggest moves and sets the matching stages; the strip lists
   anything it could not load (reverb, denoise, multiband compression, moves
   past six bands), and **Undo** puts the chain back.
@@ -502,7 +527,10 @@ components, Audio and MIDI / OSC, Content credentials, Data and diagnostics.
 - 🖥️ **Display** - **Theme** (Dark, High Contrast, Light; applied at once
   and kept in `display.json` - `Ctrl+K` "Cycle theme" saves it too),
   **Reduce motion** (no fades, morphs or sweeps; it follows Windows' "Show
-  animations" until you set it), GPU rendering.
+  animations" until you set it), **Ambient background motion** (the slow
+  smoke behind the glass panels, which follows the music's loudness while it
+  plays; it holds still when the app isn't the active window, with Reduce
+  motion, or when you turn it off), GPU rendering.
 - 🧯 **Data and diagnostics** - export a diagnostics bundle (logs, crash
   reports, your genre examples); it stays on your computer until you share
   it. **Clear analysis cache** shows the cache's size and the model registry;
@@ -620,11 +648,13 @@ recalibrate / cut rule fixed before any answer is read.
 | Spatial Audio / Atmos Readiness (`spatial_audio`) | Results against a Dolby renderer |
 | Structural Flow (`structural`) | Section boundaries against hand-marked songs |
 | Section Readiness (`section_readiness`) | Same as Structural Flow |
+| Reference by Band (`ref_bands`) | The per-band tone, width, punch and correlation lines and the match % on real mix and reference pairs (checked so far on synthetic signals only) |
 | Listening room (`listening_room`) | A test from a second device |
 | Similar references (`similar_references`) | Partly checked on 209 released tracks: with CLAP the nearest track shares the genre family 59% of the time (chance 23%); the hand-built fallback, used when CLAP is not installed, is near chance (30%). Still open: a user's own library |
 | Local LLM (`local_llm`) | Partly checked with Ollama and a 7B GGUF model (qwen2.5-coder): every structured reply valid, 0.8 s median, 85% of mixing commands read as the rule parser reads them. Still open: the in-process GGUF path (llama-cpp-python) |
 | Voice commands (`voice_commands`) | Partly checked with synthetic voices: 95% of spoken commands parse as typed (94% with room noise); "de-ess" is the usual miss. Still open: real voices in a control room |
 | Reference profiles (`reference_profiles`) | A hosted shared index |
+| Stem Rebalance toward a reference (`stem_rebalance_reference`) | The suggested stem gains on real mix and reference pairs (checked so far with stand-in separations only) |
 
 ---
 

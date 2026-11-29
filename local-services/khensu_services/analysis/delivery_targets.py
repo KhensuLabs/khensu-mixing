@@ -1,9 +1,13 @@
 # local-services/khensu_services/analysis/delivery_targets.py
 """Delivery loudness targets and per-target compliance.
 
-THE platform table (DSP-08 / CPL-18 / S6): one table for every loudness
-delivery target the app offers - streaming platforms, broadcast (EBU R128,
-ATSC A/85), podcast (stereo / mono), club, vinyl and CD. Everything else
+THE platform table (DSP-08 / CPL-18 / S6 / DT-1): one table for every
+loudness delivery target the app offers - streaming platforms, broadcast (EBU
+R128, ATSC A/85), podcast (stereo / mono), club, vinyl and CD. The rows live in
+``resources/targets/delivery_targets.json``; this module loads them, and
+``scripts/gen_delivery_targets.py`` writes the C++ copy
+(``khensu/targets/DeliveryTargetsTable.h``, behind ``PlatformTargets.h``) from
+the same file, with a doc-drift gate when it is stale. Everything else
 derives from it:
 
 * ``GET /analyze/export-targets`` serves ``DELIVERY_TARGETS`` as-is;
@@ -24,6 +28,14 @@ Per target:
   true_peak_dbtp      the maximum true peak (BS.1770-4, 4x oversampled).
   lra_max             advisory loudness-range ceiling (EBU Tech 3342 LU).
   short_term_max_lufs advisory maximum short-term (3 s) loudness.
+  plr_min_db          advisory minimum peak-to-loudness ratio. Flagged only
+                      when the short-term PLR (window sample peak minus
+                      short-term loudness) stays under it for longer than
+                      ``hysteresis_seconds`` (30 s, LEVELS-style).
+  low_end_correlation_floor
+                      advisory minimum L/R correlation below
+                      ``low_end_cutoff_hz``; flagged only when windows under
+                      the floor persist for longer than ``hysteresis_seconds``.
   measurement         "as_delivered" (the file's own channels) or "mono": the
                       file is folded to ONE channel ((L+R)/2) and metered as
                       one channel (BS.1770 G = 1) - never duplicated to two
@@ -38,126 +50,68 @@ podcast guidance - -16 LUFS stereo (-19 LUFS mono), true peak -1 dBTP,
 """
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
 
-# Category order is the order the desktop groups them in.
-CATEGORIES = ("streaming", "broadcast", "podcast", "club", "physical")
+#: THE data file (DT-1): every row lives in resources/targets/delivery_targets.json;
+#: scripts/gen_delivery_targets.py writes the C++ copy from the same file.
+DATA_PATH = Path(__file__).resolve().parents[3] / "resources" / "targets" / "delivery_targets.json"
 
-DELIVERY_TARGETS: list[dict[str, Any]] = [
-    {
-        "id": "spotify", "name": "Spotify", "category": "streaming",
-        "lufs_integrated": -14.0, "integrated_tolerance_lu": None,
-        "true_peak_dbtp": -1.0, "lra_max": None, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "Spotify for Artists loudness normalization",
-        "notes": ("Normalises to -14 LUFS: louder tracks are turned down; quieter ones are turned "
-                  "up only as far as the true peak stays under -1 dBTP. The listener's Loud mode "
-                  "(-11 LUFS) turns up through a limiter."),
-    },
-    {
-        "id": "apple_music", "name": "Apple Music", "category": "streaming",
-        "lufs_integrated": -16.0, "integrated_tolerance_lu": None,
-        "true_peak_dbtp": -1.0, "lra_max": None, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "Apple Digital Masters / Sound Check",
-        "notes": ("Sound Check normalises to -16 LUFS both ways: louder masters are turned down, "
-                  "quieter ones up as far as peak headroom allows."),
-    },
-    {
-        "id": "youtube", "name": "YouTube", "category": "streaming",
-        "lufs_integrated": -14.0, "integrated_tolerance_lu": None,
-        "true_peak_dbtp": -1.0, "lra_max": None, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "YouTube loudness normalization",
-        "notes": "Auto-normalises louder content to -14 LUFS. Quieter content is not boosted.",
-    },
-    {
-        "id": "tidal", "name": "Tidal", "category": "streaming",
-        "lufs_integrated": -14.0, "integrated_tolerance_lu": None,
-        "true_peak_dbtp": -1.0, "lra_max": None, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "TIDAL loudness normalization",
-        "notes": ("Normalises playback to -14 LUFS; louder tracks are turned down, quieter ones "
-                  "are not turned up."),
-    },
-    {
-        "id": "amazon_music", "name": "Amazon Music", "category": "streaming",
-        "lufs_integrated": -14.0, "integrated_tolerance_lu": None,
-        "true_peak_dbtp": -2.0, "lra_max": None, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "Amazon Music loudness normalization",
-        "notes": ("Amazon normalises to -14 LUFS; deliver at -2 dBTP for extra codec headroom "
-                  "(quieter tracks are turned up only within that peak headroom)."),
-    },
-    {
-        "id": "deezer", "name": "Deezer", "category": "streaming",
-        "lufs_integrated": -15.0, "integrated_tolerance_lu": None,
-        "true_peak_dbtp": -1.0, "lra_max": None, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "Deezer loudness normalization",
-        "notes": ("Normalises to -15 LUFS; louder tracks are turned down, quieter ones up only "
-                  "within the true-peak headroom."),
-    },
-    {
-        "id": "ebu_r128", "name": "Broadcast - EBU R128", "category": "broadcast",
-        "lufs_integrated": -23.0, "integrated_tolerance_lu": 0.5,
-        "true_peak_dbtp": -1.0, "lra_max": 20.0, "short_term_max_lufs": -18.0,
-        "measurement": "as_delivered", "standard": "EBU R128 / Tech 3343 / R128 s1",
-        "notes": ("European broadcast: -23 LUFS +/-0.5 LU, true peak at most -1 dBTP. "
-                  "The LRA and short-term maximum are R128 s1 / Tech 3343 guidance "
-                  "(the -18 LUFS short-term cap applies to ads and promos)."),
-    },
-    {
-        "id": "atsc_a85", "name": "Broadcast - ATSC A/85 (US)", "category": "broadcast",
-        "lufs_integrated": -24.0, "integrated_tolerance_lu": 2.0,
-        "true_peak_dbtp": -2.0, "lra_max": None, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "ATSC A/85 (CALM Act)",
-        "notes": "US broadcast: -24 LKFS +/-2 LU, true peak at most -2 dBTP.",
-    },
-    {
-        "id": "podcast_stereo", "name": "Podcast - stereo", "category": "podcast",
-        "lufs_integrated": -16.0, "integrated_tolerance_lu": 1.0,
-        "true_peak_dbtp": -1.0, "lra_max": None, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "Apple Podcasts / Spotify podcast guidance",
-        "notes": "Stereo podcast: -16 LUFS +/-1 LU, true peak at most -1 dBTP.",
-    },
-    {
-        "id": "podcast_mono", "name": "Podcast - mono", "category": "podcast",
-        "lufs_integrated": -19.0, "integrated_tolerance_lu": 1.0,
-        "true_peak_dbtp": -1.0, "lra_max": None, "short_term_max_lufs": None,
-        "measurement": "mono", "standard": "Apple Podcasts / Spotify podcast guidance",
-        "notes": ("Mono podcast: -19 LUFS +/-1 LU measured on the single mono channel "
-                  "(plays back as loud as -16 LUFS stereo), true peak at most -1 dBTP."),
-    },
-    {
-        "id": "club", "name": "Club / PA System", "category": "club",
-        "lufs_integrated": -9.0, "integrated_tolerance_lu": None,
-        "true_peak_dbtp": -0.3, "lra_max": 6.0, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "Engineering practice",
-        "notes": "Hot competitive master for high-SPL playback. Narrow dynamic range expected.",
-    },
-    {
-        "id": "vinyl", "name": "Vinyl Pre-master", "category": "physical",
-        "lufs_integrated": -12.0, "integrated_tolerance_lu": None,
-        "true_peak_dbtp": -3.0, "lra_max": 12.0, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "Engineering practice",
-        "notes": "Conservative levels for cutting room. Avoid excessive low-end stereo and peak limiting.",
-    },
-    {
-        "id": "cd", "name": "CD (Red Book)", "category": "physical",
-        "lufs_integrated": -10.0, "integrated_tolerance_lu": None,
-        "true_peak_dbtp": -0.1, "lra_max": None, "short_term_max_lufs": None,
-        "measurement": "as_delivered", "standard": "Engineering practice",
-        "notes": "Traditional loud master for physical CD. Peak headroom of -0.1 dBFS is recommended.",
-    },
-]
+# Keys a row exposes (GET /analyze/export-targets serves exactly these).
+_ROW_KEYS = ("id", "name", "category", "lufs_integrated", "integrated_tolerance_lu", "true_peak_dbtp",
+             "lra_max", "short_term_max_lufs", "plr_min_db", "plr_min_source",
+             "low_end_correlation_floor", "low_end_correlation_source", "measurement", "standard", "notes")
+
+
+def load_table(path: Path = DATA_PATH) -> dict[str, Any]:
+    """The raw JSON document (validated: unique ids, known categories,
+    every row carries every key, a sourced value beside each optional
+    PLR / correlation number)."""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    cats = tuple(doc["categories"])
+    seen: set[str] = set()
+    for row in doc["targets"]:
+        missing = [k for k in (*_ROW_KEYS, "playback") if k not in row]
+        if missing:
+            raise ValueError(f"delivery target {row.get('id')!r} lacks {missing}")
+        if row["id"] in seen:
+            raise ValueError(f"duplicate delivery target id {row['id']!r}")
+        seen.add(row["id"])
+        if row["category"] not in cats:
+            raise ValueError(f"delivery target {row['id']!r}: unknown category {row['category']!r}")
+        if row["measurement"] not in ("as_delivered", "mono"):
+            raise ValueError(f"delivery target {row['id']!r}: unknown measurement {row['measurement']!r}")
+        for value, source in (("plr_min_db", "plr_min_source"),
+                              ("low_end_correlation_floor", "low_end_correlation_source")):
+            if row[value] is not None and not row[source]:
+                raise ValueError(f"delivery target {row['id']!r}: {value} has no {source}")
+    return doc
+
+
+_DOC = load_table()
+
+# Category order is the order the desktop groups them in.
+CATEGORIES: tuple[str, ...] = tuple(_DOC["categories"])
+#: A short-term condition must hold this long before it is flagged (LEVELS-style).
+HYSTERESIS_SECONDS: float = float(_DOC["hysteresis_seconds"])
+#: The low-end correlation checks look below this frequency.
+LOW_END_CUTOFF_HZ: float = float(_DOC["low_end_cutoff_hz"])
+
+DELIVERY_TARGETS: list[dict[str, Any]] = [{k: row[k] for k in _ROW_KEYS} for row in _DOC["targets"]]
 
 _BY_ID = {t["id"]: t for t in DELIVERY_TARGETS}
 
 # Legacy / short platform ids still sent by older callers (platform masters
 # used ``apple``, streaming normalisation used ``apple`` and ``amazon``).
-PLATFORM_ALIASES: dict[str, str] = {"apple": "apple_music", "amazon": "amazon_music"}
+PLATFORM_ALIASES: dict[str, str] = dict(_DOC["aliases"])
 
-# Playback normalisation per streaming target (AUDIT-036). The target level
-# and true-peak ceiling come from DELIVERY_TARGETS; this only adds what the
-# platform does to a track that is quieter than its target:
+# Playback normalisation per streaming target (AUDIT-036), the ``playback``
+# block of each row. The target level and true-peak ceiling come from the row;
+# this only adds what the platform does to a track quieter than its target:
 #   turns_up    - quieter-than-target tracks are turned UP at all;
 #   peak_capped - positive gain stops where the true peak would reach the
 #                 ceiling (no limiter: the track just stays quieter);
@@ -165,26 +119,16 @@ PLATFORM_ALIASES: dict[str, str] = {"apple": "apple_music", "amazon": "amazon_mu
 #                 limiter (only Spotify's Loud mode).
 # Users can still disable normalisation in-app; these are the defaults.
 _PLAYBACK: dict[str, dict[str, bool]] = {
-    # Spotify for Artists: loud masters down, quiet ones up only as far as the
-    # peak stays at -1 dBTP ("we take headroom into account").
-    "spotify":      {"turns_up": True,  "peak_capped": True,  "limited": False},
-    # Apple Music Sound Check: both ways, positive gain limited by headroom.
-    "apple_music":  {"turns_up": True,  "peak_capped": True,  "limited": False},
-    # YouTube loudness normalisation: turn-down only.
-    "youtube":      {"turns_up": False, "peak_capped": False, "limited": False},
-    # TIDAL loudness normalisation: turn-down only.
-    "tidal":        {"turns_up": False, "peak_capped": False, "limited": False},
-    # Amazon Music / Deezer: no published limiter, so any positive gain is
-    # modelled as peak-capped.
-    "amazon_music": {"turns_up": True,  "peak_capped": True,  "limited": False},
-    "deezer":       {"turns_up": True,  "peak_capped": True,  "limited": False},
+    row["id"]: {k: bool(row["playback"][k]) for k in ("turns_up", "peak_capped", "limited")}
+    for row in _DOC["targets"] if row["playback"] is not None
 }
-# Listener-side playback modes that are not delivery targets of their own:
-# Spotify's premium "Loud" mode plays at -11 LUFS regardless of true peak,
-# with a limiter engaging at -1 dB (5 ms attack, 100 ms decay).
+# Listener-side playback modes that are not delivery targets of their own
+# (Spotify's premium "Loud" mode).
 _PLAYBACK_VARIANTS: dict[str, dict[str, Any]] = {
-    "spotify": {"id": "spotify_loud", "name": "Spotify (Loud)", "target_lufs": -11.0,
-                "turns_up": True, "peak_capped": False, "limited": True},
+    v["of"]: {"id": v["id"], "name": v["name"], "target_lufs": float(v["target_lufs"]),
+              "turns_up": bool(v["turns_up"]), "peak_capped": bool(v["peak_capped"]),
+              "limited": bool(v["limited"])}
+    for v in _DOC["playback_variants"]
 }
 
 
@@ -244,40 +188,173 @@ def _finite(v: Optional[float]) -> Optional[float]:
     return float(v) if v is not None and math.isfinite(float(v)) else None
 
 
+# Short-term grid of the series the hysteresis checks read: the 3 s
+# short-term loudness window at a 0.1 s hop (the same grid as
+# loudness.short_term_loudness_series), and 3 s / 0.5 s for the low-band
+# correlation windows.
+ST_BLOCK_SEC, ST_HOP_SEC = 3.0, 0.1
+CORR_BLOCK_SEC, CORR_HOP_SEC = 3.0, 0.5
+_NEGLIGIBLE_LOW_POWER = 10.0 ** (-30.0 / 10.0)   # low band under -30 dB of the full mix: no bass to cancel
+
+
+def longest_run_seconds(mask: Any, hop_sec: float, block_sec: float) -> float:
+    """Seconds of audio covered by the longest run of consecutive flagged
+    windows (window k spans ``[k*hop, k*hop + block)``): ``(n - 1) * hop +
+    block`` for a run of n windows, 0 when nothing is flagged."""
+    m = np.asarray(mask, dtype=bool).ravel()
+    if not m.any():
+        return 0.0
+    edges = np.diff(np.concatenate(([0], m.astype(np.int8), [0])))
+    longest = int((np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)).max())
+    return float((longest - 1) * hop_sec + block_sec)
+
+
+def persists(mask: Any, hop_sec: float, block_sec: float,
+             min_seconds: float = HYSTERESIS_SECONDS) -> bool:
+    """True when the flagged windows hold for longer than ``min_seconds``
+    without a break - the LEVELS-style hysteresis the short-term checks use,
+    so one dense chorus or one wide pad entry is not a warning."""
+    return longest_run_seconds(mask, hop_sec, block_sec) > min_seconds
+
+
+def _window_peak_db(x: np.ndarray, sr: int, block_sec: float = ST_BLOCK_SEC,
+                    hop_sec: float = ST_HOP_SEC) -> np.ndarray:
+    """Sample peak (dBFS, max over channels) per window, on the grid of
+    ``short_term_loudness_series`` (window k = ``[k*hop, k*hop + block)``).
+    Sample peak reads at most a fraction of a dB under true peak, so the
+    short-term PLR built from it errs towards flagging."""
+    n = x.shape[1]
+    if n == 0 or sr <= 0:
+        return np.array([], dtype=np.float64)
+    block = max(1, int(round(block_sec * sr)))
+    hop = max(1, int(round(hop_sec * sr)))
+    with np.errstate(divide="ignore"):
+        if n < block:
+            return np.array([20.0 * np.log10(max(float(np.max(x)), -float(np.min(x))))])
+        starts = np.arange(0, n - block + 1, hop)
+        if block % hop == 0:
+            # Per-hop chunk maxima (a reshape view, no |x| temporary), then a
+            # sliding max over the block's chunks.
+            chunks = n // hop
+            view = x[:, :chunks * hop].reshape(x.shape[0], chunks, hop)
+            chunk_peak = np.maximum(view.max(axis=2), -view.min(axis=2)).max(axis=0)
+            per = block // hop
+            peaks = np.lib.stride_tricks.sliding_window_view(chunk_peak, per).max(axis=1)[:starts.size]
+        else:
+            peaks = np.array([max(float(np.max(x[:, s:s + block])), -float(np.min(x[:, s:s + block])))
+                              for s in starts])
+        return 20.0 * np.log10(peaks)
+
+
+def _low_end_correlation(x: np.ndarray, sr: int, cutoff_hz: float = LOW_END_CUTOFF_HZ,
+                         block_sec: float = CORR_BLOCK_SEC,
+                         hop_sec: float = CORR_HOP_SEC) -> tuple[Optional[float], np.ndarray]:
+    """L/R correlation below ``cutoff_hz`` for the whole track and per window.
+
+    The low band is a 4th-order Butterworth low-pass, filtered in chunks with
+    carried state (bounded memory). A track or window whose low band is under
+    -30 dB of its full-band mono power has no bass to cancel: the whole-track
+    value is then None and the window NaN (never flagged)."""
+    import scipy.signal as sig
+
+    n = x.shape[1]
+    if x.shape[0] < 2 or n == 0 or sr <= 0 or cutoff_hz >= sr / 2.0:
+        return None, np.array([], dtype=np.float64)
+    hop = max(1, int(round(hop_sec * sr)))
+    block = max(1, int(round(block_sec * sr)))
+    sos = sig.butter(4, cutoff_hz, btype="low", fs=sr, output="sos")
+    zi_l = np.zeros((sos.shape[0], 2))
+    zi_r = np.zeros((sos.shape[0], 2))
+    n_chunks = -(-n // hop)
+    sums = np.zeros((4, n_chunks))   # ll, rr, lr, full-band mono power, per hop chunk
+    step = hop * max(1, (1 << 18) // hop)
+    for s in range(0, n, step):
+        e = min(n, s + step)
+        left = np.asarray(x[0, s:e], dtype=np.float64)
+        right = np.asarray(x[1, s:e], dtype=np.float64)
+        lo_l, zi_l = sig.sosfilt(sos, left, zi=zi_l)
+        lo_r, zi_r = sig.sosfilt(sos, right, zi=zi_r)
+        full = 0.5 * (left + right)
+        idx = np.arange(s, e) // hop
+        for row, v in enumerate((lo_l * lo_l, lo_r * lo_r, lo_l * lo_r, full * full)):
+            sums[row] += np.bincount(idx, weights=v, minlength=n_chunks)
+
+    def _corr(ll: np.ndarray, rr: np.ndarray, lr: np.ndarray, full: np.ndarray) -> np.ndarray:
+        low_mono = 0.25 * (ll + rr + 2.0 * lr)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            c = lr / np.sqrt(ll * rr)
+        c = np.clip(c, -1.0, 1.0)
+        c[~np.isfinite(c) | (low_mono < _NEGLIGIBLE_LOW_POWER * full)] = np.nan
+        return c
+
+    tot = sums.sum(axis=1)
+    whole = float(_corr(*[np.array([v]) for v in tot])[0])
+    whole_val = whole if math.isfinite(whole) else None
+    if n < block or block % hop:
+        return whole_val, np.array([whole])
+    per = block // hop
+    csum = np.concatenate([np.zeros((4, 1)), np.cumsum(sums, axis=1)], axis=1)
+    starts = np.arange(0, (n - block) // hop + 1)
+    win = csum[:, starts + per] - csum[:, starts]
+    return whole_val, _corr(win[0], win[1], win[2], win[3])
+
+
 def measure(y: np.ndarray, sr: int) -> dict[str, Any]:
     """Every number a target is graded on, for ``y`` as ``(channels, samples)``.
 
     Returns the as-delivered measurements plus a ``mono`` block metered on the
     (L+R)/2 fold as ONE channel. A file that is already mono reads the same in
-    both blocks.
+    both blocks. ``series`` holds the short-term series the hysteresis checks
+    read (not served on the wire).
     """
     from khensu_services.analysis.loudness import (
         as_channels, integrated_lufs, loudness_range, short_term_loudness_series, true_peak_dbtp)
 
     x = as_channels(y)
 
-    def _block(sig: np.ndarray) -> dict[str, Optional[float]]:
-        st = short_term_loudness_series(sig, sr)
-        st = np.asarray(st, dtype=float)
-        st = st[np.isfinite(st)]
-        return {
-            "integrated_lufs": _finite(integrated_lufs(sig, sr)),
-            "true_peak_dbtp": _finite(true_peak_dbtp(sig)) if sig.size else None,
+    def _block(sig: np.ndarray) -> tuple[dict[str, Optional[float]], dict[str, np.ndarray]]:
+        st = np.asarray(short_term_loudness_series(sig, sr, ST_BLOCK_SEC, ST_HOP_SEC), dtype=float)
+        finite = st[np.isfinite(st)]
+        lufs = _finite(integrated_lufs(sig, sr))
+        tp = _finite(true_peak_dbtp(sig)) if sig.size else None
+        peaks = _window_peak_db(sig, sr)
+        k = min(st.size, peaks.size)
+        values = {
+            "integrated_lufs": lufs,
+            "true_peak_dbtp": tp,
             "lra_lu": _finite(loudness_range(sig, sr)),
-            "short_term_max_lufs": float(st.max()) if st.size else None,
+            "short_term_max_lufs": float(finite.max()) if finite.size else None,
+            # Whole-track peak-to-loudness ratio (true peak - integrated).
+            "plr_db": round(tp - lufs, 2) if tp is not None and lufs is not None else None,
         }
+        # Short-term PLR per window; NaN where the window is silent.
+        return values, {"short_term_plr_db": peaks[:k] - st[:k]}
 
-    as_delivered = _block(x)
-    mono = as_delivered if x.shape[0] == 1 else _block(np.mean(x, axis=0, keepdims=True))
-    return {"channels": int(x.shape[0]), "as_delivered": as_delivered, "mono": mono}
+    as_delivered, st_series = _block(x)
+    corr, corr_series = _low_end_correlation(x, sr)
+    as_delivered["low_end_correlation"] = round(corr, 3) if corr is not None else None
+    if x.shape[0] == 1:
+        mono, mono_series = as_delivered, st_series
+    else:
+        mono, mono_series = _block(np.mean(x, axis=0, keepdims=True))
+        mono["low_end_correlation"] = None     # one channel: nothing to correlate
+    return {"channels": int(x.shape[0]), "as_delivered": as_delivered, "mono": mono,
+            "series": {"as_delivered": st_series, "mono": mono_series,
+                       "low_end_correlation": corr_series}}
 
 
 def _check(check_id: str, status: str, measured: Optional[float], target: Optional[float],
-           note: str, fix: str = "") -> dict[str, Any]:
+           note: str, fix: str = "", *, advisory: Optional[bool] = None,
+           sustained_sec: Optional[float] = None) -> dict[str, Any]:
     delta = round(measured - target, 2) if measured is not None and target is not None else None
-    return {"id": check_id, "status": status,
-            "measured": round(measured, 2) if measured is not None else None,
-            "target": target, "delta": delta, "note": note, "fix": fix}
+    out = {"id": check_id, "status": status,
+           "measured": round(measured, 2) if measured is not None else None,
+           "target": target, "delta": delta, "note": note, "fix": fix}
+    if advisory is not None:
+        out["advisory"] = advisory
+    if sustained_sec is not None:
+        out["sustained_sec"] = round(sustained_sec, 1)
+    return out
 
 
 def evaluate(measurements: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
@@ -356,6 +433,51 @@ def evaluate(measurements: dict[str, Any], target: dict[str, Any]) -> dict[str, 
         else:
             checks.append(_check("short_term_max", "pass", st, st_max,
                                  f"Loudest 3 s window is within the {st_max:g} LUFS short-form cap."))
+
+    series = measurements.get("series") or {}
+    hold = HYSTERESIS_SECONDS
+    plr_min = target.get("plr_min_db")
+    if plr_min is not None:
+        plr = m.get("plr_db")
+        psr = np.asarray((series.get("mono" if mono_target else "as_delivered") or {})
+                         .get("short_term_plr_db", []), dtype=float)
+        with np.errstate(invalid="ignore"):
+            low = psr < float(plr_min)                       # NaN (silent window) is never low
+        run = longest_run_seconds(low, ST_HOP_SEC, ST_BLOCK_SEC)
+        whole = f" (whole track {plr:.1f} dB)" if plr is not None else ""
+        if run > hold:
+            checks.append(_check("plr", "warn", plr, plr_min,
+                                 f"Short-term peak-to-loudness ratio stays under {plr_min:g} dB for "
+                                 f"{run:.0f} s{whole}: the master is squashed for a long stretch. "
+                                 "Advisory guidance, not a delivery limit.",
+                                 "Ease the limiter / bus compression on that section, or let the "
+                                 "peaks come back up.", advisory=True, sustained_sec=run))
+        else:
+            checks.append(_check("plr", "pass", plr, plr_min,
+                                 f"Short-term peak-to-loudness ratio never stays under {plr_min:g} dB "
+                                 f"for more than {hold:g} s{whole}.", advisory=True, sustained_sec=run))
+
+    floor = target.get("low_end_correlation_floor")
+    if floor is not None and not mono_target and measurements["channels"] > 1:
+        corr = measurements["as_delivered"].get("low_end_correlation")
+        windows = np.asarray(series.get("low_end_correlation", []), dtype=float)
+        with np.errstate(invalid="ignore"):
+            low = windows < float(floor)                     # NaN (no bass) is never low
+        run = longest_run_seconds(low, CORR_HOP_SEC, CORR_BLOCK_SEC)
+        whole = f" (whole track {corr:.2f})" if corr is not None else ""
+        if run > hold:
+            checks.append(_check("low_end_correlation", "warn", corr, floor,
+                                 f"Below {LOW_END_CUTOFF_HZ:g} Hz the left/right correlation stays under "
+                                 f"{floor:g} for {run:.0f} s{whole}: that low end cancels when summed to "
+                                 "mono. Advisory guidance, not a delivery limit.",
+                                 "Make the bass mono below the cutoff (a bass-mono or elliptic EQ) or "
+                                 "fix the polarity of the out-of-phase source.",
+                                 advisory=True, sustained_sec=run))
+        else:
+            checks.append(_check("low_end_correlation", "pass", corr, floor,
+                                 f"Below {LOW_END_CUTOFF_HZ:g} Hz the left/right correlation never stays "
+                                 f"under {floor:g} for more than {hold:g} s{whole}.",
+                                 advisory=True, sustained_sec=run))
 
     if mono_target and measurements["channels"] > 1:
         checks.append(_check("channels", "warn", float(measurements["channels"]), 1.0,

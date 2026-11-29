@@ -37,6 +37,11 @@ class SubBassPhasePanel final : public PanelCard, public juce::SettableTooltipCl
         verdict_.clear();
         gonio_.clear();
         history_.clear();
+        rotationDeg_ = 0.0f;
+        rotationGainDb_ = 0.0f;
+        ++rotateGeneration_;
+        rotateButton_.setVisible(false);
+        rotateButton_.setEnabled(true);
         run_.reset();
         resized();
         repaint();
@@ -44,6 +49,9 @@ class SubBassPhasePanel final : public PanelCard, public juce::SettableTooltipCl
 
   private:
     void runAnalysis();
+    /// T3-B: renders the bass stem rotated by the best angle (PhaseRotation)
+    /// beside it - a stem preview, not a new version of the mix.
+    void renderRotatedBass();
     void drawGoniometer(juce::Graphics& g, juce::Rectangle<int> area);
     void drawHistory(juce::Graphics& g, juce::Rectangle<int> area);
     static juce::Colour phaseColour(float correlation);
@@ -51,6 +59,12 @@ class SubBassPhasePanel final : public PanelCard, public juce::SettableTooltipCl
     juce::TextButton analyzeButton_{TRANS("Analyze Phase")};
     /// Status line, error state, the run button's busy state (UX-8).
     PanelRunState run_{this, &analyzeButton_};
+
+    /// T3-B: shown only when the analysis found a rotation worth rendering.
+    juce::TextButton rotateButton_{TRANS("Rotate bass phase")};
+    float rotationDeg_ = 0.0f;    ///< best_rotation_degrees
+    float rotationGainDb_ = 0.0f; ///< the low-band sum's gain with it
+    int rotateGeneration_ = 0;    ///< bumped on reset: a late render is dropped
 
     float correlation_ = 0.0f;
     float phaseDeg_ = 0.0f;

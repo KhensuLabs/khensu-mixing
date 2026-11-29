@@ -154,6 +154,19 @@ TEST_CASE("DynamicsRecommender", "[dynamics]")
         CHECK_THAT(findings[0].confidence, WithinAbs(0.80f, 0.001f));
     }
 
+    SECTION("over_compressed carries the (gated) upward expansion plan (T3-A)")
+    {
+        auto result = makeResult();
+        result.dynamics.crest_factor_db = 4.0f;
+        result.loudness.true_peak_dbtp = -1.0f;
+        auto findings = rec.recommend(result, genre, CreativeTarget{});
+        REQUIRE(findings.size() == 1);
+        const auto& p = findings[0].suggested_parameters;
+        REQUIRE(p.count("upexp_threshold_db") == 1);
+        CHECK_THAT(p.at("upexp_threshold_db"), WithinAbs(-3.0f, 0.001f)); // halfway from peak to RMS
+        CHECK_THAT(p.at("upexp_ratio"), WithinAbs(DynamicsRecommender::kUpwardExpansionRatio, 1e-6f));
+    }
+
     SECTION("an on-target hyperpop master is not over_compressed (AUDIT-070)")
     {
         GenreEntry hyperpop = genre;

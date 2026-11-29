@@ -5,6 +5,7 @@
 #include <catch2/catch_approx.hpp>
 #include "../../desktop-app/Source/session/RecommendationChain.h"
 #include "../../desktop-app/Source/ui/shared/ChangedRegions.h"
+#include <algorithm>
 
 using namespace khensu;
 using Catch::Approx;
@@ -137,4 +138,31 @@ TEST_CASE("Finding evidence words alarms, spec checks and per-finding counts (EV
     CHECK(t.at("resonance_hotspot").corpusTracks == 200);
     // Every firing an alarm: no "minor notes" clause.
     CHECK_FALSE(khensu::finding_evidence::describe(t.at("resonance_hotspot")).contains("minor"));
+}
+
+TEST_CASE("EQ-FIT: a tonal fix renders its make-up gain; a master keeps the guard rails", "[issues][eq_fit]")
+{
+    Recommendation rec;
+    rec.suggested_parameters = {{"eq_type", 1.0f}, {"eq_freq_hz", 4000.0f}, {"eq_gain_db", -8.0f},
+                                {"eq_q", 0.707f},  {"eq_makeup_gain_db", 2.0f}};
+    const auto find = [](const std::vector<ipc::HttpServiceBridge::EffectSpec>& chain, const char* effect) {
+        return std::find_if(chain.begin(), chain.end(),
+                            [effect](const ipc::HttpServiceBridge::EffectSpec& e) { return e.effect == effect; });
+    };
+    const auto mix = buildRecommendationChain(rec);
+    REQUIRE(find(mix, "HighShelfFilter") != mix.end());
+    CHECK(find(mix, "HighShelfFilter")->parameters.at("gain_db") == Approx(-8.0f));
+    REQUIRE(find(mix, "Gain") != mix.end());
+    CHECK(find(mix, "Gain")->parameters.at("gain_db") == Approx(2.0f));
+
+    const auto master = buildRecommendationChain(rec, mixerchain::FixTarget::Master);
+    CHECK(find(master, "HighShelfFilter")->parameters.at("gain_db") == Approx(-mixerchain::kMasterEqMaxGainDb));
+    CHECK(find(master, "Gain")->parameters.at("gain_db") == Approx(1.0f)); // the make-up halves with the EQ
+
+    Recommendation notch;
+    notch.suggested_parameters = {{"eq_center_hz", 2500.0f}, {"eq_cut_db", 6.0f}, {"eq_q", 6.0f}};
+    // A static resonance notch is skipped on a master (too broad under the rails).
+    const auto onMaster = buildRecommendationChain(notch, mixerchain::FixTarget::Master);
+    CHECK(find(onMaster, "PeakFilter") == onMaster.end());
+    CHECK(find(buildRecommendationChain(notch), "PeakFilter")->parameters.at("q") == Approx(6.0f));
 }

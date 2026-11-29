@@ -12,10 +12,15 @@
 //   KHENSU_MEASURE_OUT=<JSONL output, appended>
 //   KhensuTests.exe "[.measurefull]"
 //
+// KHENSU_MEASURE_CHAINS=1 also writes, per finding, the chain the app's Fix
+// would render (buildRecommendationChain), for `measure_genre_norms.py
+// fullfix` - the fix check of the findings built from the deep pass (STU-18).
+//
 // The service must be running (scripts/measure_genre_norms.py full starts
 // it). The bridge proves the service's identity itself, as the plugin does.
 #include <catch2/catch_test_macros.hpp>
 #include "analysis/AnalysisController.h"
+#include "session/RecommendationChain.h"
 #include <khensu/analysis/AnalysisInputs.h>
 #include <khensu/ipc/HttpServiceBridge.h>
 #include <khensu/recommendations/RecommendationType.h>
@@ -66,6 +71,7 @@ TEST_CASE("Full-pipeline corpus measurement", "[.measurefull]")
     AnalysisController controller(genres, nullptr, AnalysisServiceCalls::localService());
     auto* mm = juce::MessageManager::getInstance();
 
+    const bool withChains = juce::SystemStats::getEnvironmentVariable("KHENSU_MEASURE_CHAINS", {}) == "1";
     std::string line;
     int index = 0;
     while (std::getline(list, line)) {
@@ -121,6 +127,25 @@ TEST_CASE("Full-pipeline corpus measurement", "[.measurefull]")
                 severity->setProperty(code, juce::jmax(prev, static_cast<double>(rec.severity)));
             }
             o->setProperty("findings", codes);
+            if (withChains) {
+                juce::DynamicObject::Ptr chains = new juce::DynamicObject();
+                for (const auto& rec : r.recommendations) {
+                    if (rec.type == RecommendationType::Strength || !rec.abstained_reason.empty()) continue;
+                    const juce::String code(issueCodeOf(rec, r.file_id));
+                    if (chains->hasProperty(code)) continue;
+                    juce::Array<juce::var> chain;
+                    for (const auto& e : buildRecommendationChain(rec)) {
+                        juce::DynamicObject::Ptr spec = new juce::DynamicObject();
+                        spec->setProperty("effect", e.effect);
+                        juce::DynamicObject::Ptr params = new juce::DynamicObject();
+                        for (const auto& [k, v] : e.parameters) params->setProperty(k, v);
+                        spec->setProperty("parameters", juce::var(params.get()));
+                        chain.add(juce::var(spec.get()));
+                    }
+                    chains->setProperty(code, chain);
+                }
+                o->setProperty("chains", juce::var(chains.get()));
+            }
             o->setProperty("severity", juce::var(severity.get()));
             o->setProperty("abstained", abstained);
             // The raw measures the service-backed findings are graded on, so

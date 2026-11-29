@@ -25,9 +25,15 @@
 //                                       in `unmappedKeys`. eq_freq_hz /
 //                                       eq_gain_db of the same finding are the
 //                                       static fallback and are not placed too.
+//                                       A resonance's dynamic notch (RES-1,
+//                                       ResonanceRecommender) is the same plan
+//                                       with eq_center_hz + eq_q: the band
+//                                       takes eq_q (a bell Q; dyneq_q is the
+//                                       offline stage's 1/octaves width).
 //   comp_threshold_db / comp_ratio / comp_attack_ms / comp_release_ms
 //                                    -> comp_on + the compressor
-//   comp_makeup_gain_db, reduce_gain_db, increase_gain_db, limiter_gain_db
+//   comp_makeup_gain_db, reduce_gain_db, increase_gain_db, limiter_gain_db,
+//   eq_makeup_gain_db (EQ-FIT: minus a tonal EQ's predicted loudness change)
 //                                    -> out_gain_db, RELATIVE to base
 //   true_peak_ceiling_dbtp           -> lim_on, lim_thresh_db
 //   deess_threshold_db / deess_freq_hz -> deess_on, deess_thresh_db, deess_freq,
@@ -123,6 +129,10 @@ inline constexpr EqBandParamIds kEqBandParamIds[kNumEqBands] = {
      "eq6_dyn_thresh_db", "eq6_dyn_range_db", "eq6_dyn_attack_ms", "eq6_dyn_release_ms"},
 };
 
+/// The widest side gain the width stage applies (STU-16): undoing a side cut
+/// to a fifth needs up to x5. The service's StereoWidener takes the same range.
+inline constexpr float kMaxStereoWidth = 5.0f;
+
 /// The stages the plugin added in state v5 (STU-10), after the EQ bands.
 struct DspParamIdsV5 {
     static constexpr const char* tsOn = "ts_on";                 ///< transient shaper
@@ -138,7 +148,19 @@ struct DspParamIdsV5 {
     static constexpr const char* bassMonoOn = "bassmono_on";     ///< mono below the crossover
     static constexpr const char* bassMonoFreq = "bassmono_freq"; ///< 40..300 Hz
     static constexpr const char* widthOn = "width_on";           ///< stereo width
-    static constexpr const char* widthAmount = "width_amount";   ///< 0..2, 1 = unchanged
+    static constexpr const char* widthAmount = "width_amount";   ///< 0..kMaxStereoWidth, 1 = unchanged
+};
+
+/// The saturation character the plugin added in state v6 (the curve library,
+/// khensu/dsp/SaturationCurves.h; TapeSaturation's curve / soft_clip /
+/// auto_gain). A v5 state loads auto gain off, so it sounds as it did.
+struct DspParamIdsV6 {
+    static constexpr const char* satCurve = "sat_curve";          ///< choice 0..4 (SaturationCurves.h)
+    static constexpr const char* satSoftClip = "sat_soft_clip";   ///< 0/1
+    static constexpr const char* satAutoGain = "sat_auto_gain";   ///< 0/1, 1 = unity small-signal gain
+    /// Not a chain parameter: the live stage's oversampling (0 off = ADAA,
+    /// 1 = 2x, 2 = 4x), a quality choice that adds latency.
+    static constexpr const char* satOversampling = "sat_oversampling";
 };
 
 /// How far inside the genre's width window a width fix aims (width units).
@@ -171,12 +193,29 @@ struct MappedFix {
 /// same rules as the desktop's scaledRecommendation().
 Recommendation scaledForAmount(const Recommendation& rec, float amount);
 
+/// What a fix is applied to (EQ-FIT). Nothing in a session says whether the
+/// audio is a mix or a master, so the caller that knows passes it: the plugin
+/// on a track whose Mix-hub role is "Mix bus" (named Master / Mix Bus / 2-Bus,
+/// or chosen in the Mix tab) passes Master.
+enum class FixTarget { Mix, Master };
+
+/// Master guard rails: on a master an EQ move stays within +/- this many dB...
+inline constexpr float kMasterEqMaxGainDb = 4.0f;
+/// ...and no band is narrower than this Q (RBJ / matched-design Q: centre
+/// frequency over the bandwidth between the half-gain points, so a LARGER Q
+/// is NARROWER; Q is clamped to at most this). The service's copilot/eq_fit.py
+/// uses the same two numbers.
+inline constexpr float kMasterEqMaxQ = 1.5f;
+
 /// Maps `rec` at `amount` onto the plugin's parameters. `base` reads a
 /// parameter's plain value BEFORE the fix (to pick a free EQ band and to
 /// move the output gain relatively); an unknown id should return 0.
-/// Values are clamped to the plugin's parameter ranges.
+/// Values are clamped to the plugin's parameter ranges, and for a Master
+/// `target` every static EQ band's gain to +/-kMasterEqMaxGainDb and its Q to
+/// at most kMasterEqMaxQ.
 MappedFix mapRecommendationToDsp(const Recommendation& rec, float amount,
-                                 const std::function<float(const std::string&)>& base);
+                                 const std::function<float(const std::string&)>& base,
+                                 FixTarget target = FixTarget::Mix);
 
 /// The plugin's plain range of a mapped parameter id (false if unknown).
 bool dspParamRange(const std::string& paramId, float& lo, float& hi);
