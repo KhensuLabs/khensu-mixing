@@ -24,7 +24,7 @@
 
 <!-- Verification (local runs of scripts/verify_all.ps1) -->
 ![pytest](https://img.shields.io/badge/pytest-5%2C764%20passed-2ea44f)
-![Catch2](https://img.shields.io/badge/Catch2-1%2C551%20cases%20passed-2ea44f)
+![Catch2](https://img.shields.io/badge/Catch2-1%2C552%20cases%20passed-2ea44f)
 ![MSVC](https://img.shields.io/badge/MSVC-%2FW4%20%2FWX%20clean-2ea44f)
 ![pluginval](https://img.shields.io/badge/pluginval-strictness%2010-2ea44f)
 ![Soak](https://img.shields.io/badge/soak-8%20h%2C%20786%20cycles%2C%200%20failed-2ea44f)
@@ -37,7 +37,7 @@
 <!-- Project -->
 ![Python deps](https://img.shields.io/badge/python%20deps-16%20base%20%2F%2039%20with%20extras-4299e1)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20in%20v1.1-555555)
-![Status](https://img.shields.io/badge/release-v1.0.5-2ea44f)
+![Status](https://img.shields.io/badge/release-v1.0.6-2ea44f)
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)
 
 <p align="center">
@@ -51,7 +51,7 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 
 🔒 **Local-first.** All audio processing happens on your computer. The few online features (song identification, a cloud chat model, model downloads, update checks) can each be switched off in Settings, and one master switch turns them all off.
 
-> 🚀 **v1.0.5, Windows first.** Download it from the public [releases page](https://github.com/KhensuLabs/khensu-mixing/releases/latest). macOS has an installer build (`packaging/macos/`, `release-macos.yml`) that becomes a verified release in v1.1.
+> 🚀 **v1.0.6, Windows first.** Download it from the public [releases page](https://github.com/KhensuLabs/khensu-mixing/releases/latest). macOS has an installer build (`packaging/macos/`, `release-macos.yml`) that becomes a verified release in v1.1.
 >
 > **How this is verified.** Every number in the badges comes from local runs of `scripts/verify_all.ps1`. It builds everything and runs the three Catch2 suites, the full pytest suite with the analyzer golden gate, pluginval in fixed and random order, a Debug run with its debug output captured, an installer smoke test (silent install, version and secret checks, uninstall) and the doc-drift, lint and string-template gates. Last full pass: 2026-11-22, for v1.0.2. An 8-hour soak (786 analyse / fix / delete cycles) kept memory, handles and GUI objects flat.
 

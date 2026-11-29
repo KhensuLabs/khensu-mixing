@@ -3,6 +3,29 @@
 Notable changes, newest first. The service API version (`SERVICE_VERSION`)
 moves separately.
 
+## 1.0.6 - 2026-11-29 - fairer A/B, reference by band, measured fixes
+
+- Every level match (app, live chain, plugin) is K-weighted (BS.1770), so a
+  brighter version is no longer heard as louder; A/B pairs are time-aligned
+  by GCC-PHAT before you switch.
+- Reference by Band (experimental): tone, width, correlation and punch per
+  octave against a reference, a ±3 dB tolerance and one match score. The
+  Genre Fit card names the mix in four words from the released corpus.
+- Resonances are found statistically (two standard deviations, at least
+  3 dB, refined between FFT bins, Q from the width) and fixed with a dynamic
+  notch, never on a master: fires on 9 % of released tracks (was 14 %), the
+  fix clears 91 % of injected resonances.
+- Match EQ by least squares with its loudness change predicted and made up
+  (fewer "too quiet" side effects), guard rails on a master (±4 dB, Q 1.5).
+- Limiter two-stage auto release and a stereo link suggested from the
+  correlation; delivery targets in one file (Deezer added, Apple Music and
+  Amazon turn quiet tracks up, 30 s hysteresis).
+- Stem balance can target a reference (experimental); kick/bass phase
+  rotation; recommended ranges on knobs.
+- The deep analysis is no longer abandoned on a slow first start: the
+  engine loads its libraries in the background and the app waits for them.
+- Dependency updates (annotated-types, tzdata, wandb; sentry-sdk dropped).
+
 ## 1.0.5 - 2026-11-26 - studio feel, plugin parity and live preview
 
 - Hear before you render: the EQ editor's **Preview live** plays the chain

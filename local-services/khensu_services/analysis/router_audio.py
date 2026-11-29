@@ -272,6 +272,11 @@ async def analyze_start(req: AnalyzeRequest) -> dict:
         def cb(stage: str, idx: int, _total: int) -> None:
             job_update(_analyze_jobs, job_id, stage=stage, stage_index=idx, total_stages=total)
 
+        # Stage 0 while the analysis libraries load: on a cold disk the first
+        # import can take minutes, and the app gives a job that has not
+        # reached stage 1 a longer allowance than its stall deadline (TD-15).
+        cb("loading_analyzers", 0, total)
+
         from khensu_services.common.perf_trace import span as _span
         try:
             with _span("analyze.job", mode=req.mode):    # opt-in perf trace (CE-ENG-4)

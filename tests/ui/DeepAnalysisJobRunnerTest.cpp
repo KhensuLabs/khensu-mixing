@@ -373,3 +373,46 @@ TEST_CASE("runDeepAnalysisJob gives a job that keeps progressing more than the s
         CHECK(bridge.cancelCount == 1);
     }
 }
+
+TEST_CASE("runDeepAnalysisJob gives a job loading its libraries the start-up allowance", "[deepjob][cold-start][td15]")
+{
+    // TD-15: on a cold disk the service can take minutes to import its
+    // analysis libraries before the first stage; that is not a stall.
+    auto at = [](int i) {
+        AnalysisJobStatus st;
+        st.status = "running";
+        st.stage = i == 0 ? "loading_analyzers" : "stage";
+        st.stage_index = i;
+        return Result<AnalysisJobStatus, BridgeError>::ok(st);
+    };
+    unsigned int fakeNow = 0;
+    DeepAnalysisJobHooks hooks = silentHooks();
+    hooks.now = [&fakeNow] {
+        const unsigned int t = fakeNow;
+        fakeNow += 10'000; // +10 s per read
+        return t;
+    };
+    DeepAnalysisPollConfig cfg;
+    cfg.deadlineMs = 120'000;
+    cfg.startupDeadlineMs = 300'000;
+    cfg.maxTotalMs = 600'000;
+
+    SECTION("200 s loading, then stages: completes")
+    {
+        FakeBridge bridge;
+        for (int i = 0; i < 10; ++i) bridge.polls.push_back(at(0)); // ~200 s of clock reads
+        bridge.polls.push_back(at(1));
+        bridge.polls.push_back(statusOk("completed", /*hasResult=*/true));
+        const auto r = runDeepAnalysisJob(bridge, "in.wav", hooks, cfg);
+        CHECK(r.outcome == DeepAnalysisOutcome::Completed);
+        CHECK(bridge.cancelCount == 0);
+    }
+    SECTION("once a stage has started, the stall deadline applies again")
+    {
+        FakeBridge bridge;
+        for (int i = 0; i < 30; ++i) bridge.polls.push_back(at(1)); // stuck at stage 1
+        const auto r = runDeepAnalysisJob(bridge, "in.wav", hooks, cfg);
+        CHECK(r.outcome == DeepAnalysisOutcome::TimedOutOrError);
+        CHECK(fakeNow < 300'000); // gave up on the 120 s stall, not later
+    }
+}

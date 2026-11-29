@@ -46,6 +46,10 @@ struct DeepAnalysisPollConfig {
     /// alone takes ~45 s, and beside stem separation and the follow-up scans
     /// the job passed 120 s while still moving.
     int deadlineMs = 120000;
+    /// Stall deadline before the job reaches its first stage (stage index 1):
+    /// it is queued or loading the analysis libraries, which a cold disk or
+    /// an on-access virus scan can stretch to minutes (TD-15).
+    int startupDeadlineMs = 300000;
     /// Hard ceiling on the whole job, however it is progressing.
     int maxTotalMs = 600000;
     int maxConsecutiveErrors = 20;

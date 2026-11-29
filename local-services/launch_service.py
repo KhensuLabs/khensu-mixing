@@ -244,6 +244,7 @@ def run_service(host: str = "127.0.0.1", port: int = 47239) -> None:
     lifecycle.set_server(server)
     lifecycle.start_exit_watchdog(server)
     lifecycle.start_parent_watch()  # macOS / Linux: leave with the app (MAC-1)
+    lifecycle.start_import_prewarm()  # the first deep analysis skips the cold imports (TD-15)
     server.run()
     _exit_after_serve(server)
 

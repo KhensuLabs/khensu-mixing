@@ -148,6 +148,40 @@ def start_exit_watchdog(server: Any, deadline_sec: float = HARD_EXIT_DEADLINE_SE
     return t
 
 
+#: Modules the first deep analysis imports (scikit-learn, scipy, librosa
+#: behind them). On a cold disk, or with an on-access virus scan, importing
+#: them took from seconds to minutes (TD-15); importing them once the
+#: service is up means the first analysis does not pay for it.
+PREWARM_MODULES = (
+    "khensu_services.analysis.advanced_analyzer",
+)
+
+
+def start_import_prewarm(modules: tuple[str, ...] = PREWARM_MODULES, delay_sec: float = 2.0,
+                         import_fn: Any = None) -> threading.Thread:
+    """Import ``modules`` on a daemon thread after ``delay_sec``, so /health
+    answers first. A failure is logged, never raised: the analysis that needs
+    the module imports it again and reports the error itself."""
+    import importlib
+
+    do_import = import_fn if import_fn is not None else importlib.import_module
+
+    def _warm() -> None:
+        time.sleep(max(0.0, delay_sec))
+        for name in modules:
+            started = time.monotonic()
+            try:
+                do_import(name)
+            except Exception:  # noqa: BLE001 - best effort
+                _log.warning("Import prewarm of %s failed", name, exc_info=True)
+                continue
+            _log.info("Prewarmed %s in %.1f s", name, time.monotonic() - started)
+
+    t = threading.Thread(target=_warm, name="khensu-import-prewarm", daemon=True)
+    t.start()
+    return t
+
+
 #: The desktop app's process id (MAC-1). macOS and Linux have no job object
 #: that kills the service with the app (Windows: ServiceProcessJob), so a
 #: crashed app left the service on its port. The app sets this before it

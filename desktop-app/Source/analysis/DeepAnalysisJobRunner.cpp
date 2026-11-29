@@ -2,6 +2,7 @@
 #include "DeepAnalysisJobRunner.h"
 #include <khensu/ipc/generated/ApiJobStatus.h>
 #include <juce_core/juce_core.h>
+#include <algorithm>
 
 namespace khensu {
 
@@ -46,7 +47,12 @@ DeepAnalysisJobResult runDeepAnalysisJob(ipc::ILocalServiceBridge& bridge, const
         // slow polls blow past the intended ceiling (CQ-04). The job is given
         // up when it stops moving, or at the hard ceiling.
         const unsigned int nowMs = hooks.now();
-        if (nowMs - lastProgressMs > static_cast<unsigned int>(cfg.deadlineMs) ||
+        // Before the first analysis stage the job is queued or loading the
+        // analysis libraries, which can take minutes on a cold disk (TD-15):
+        // it gets the longer start-up allowance, not the stall deadline.
+        const bool started = lastStageIndex >= 1;
+        const int stallMs = started ? cfg.deadlineMs : std::max(cfg.deadlineMs, cfg.startupDeadlineMs);
+        if (nowMs - lastProgressMs > static_cast<unsigned int>(stallMs) ||
             nowMs - startMs > static_cast<unsigned int>(cfg.maxTotalMs)) {
             timedOutOrErrored = true;
             break;

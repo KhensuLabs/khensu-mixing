@@ -661,9 +661,16 @@ re-run of 2026-11-29 (`bench-results/corpus_2026-11-29/`).
       bar 70%). Stays behind `KHENSU_UPWARD_EXPANSION_FIX` and out of Fix all
       safe; rows kept in `fixcheck_extra.with-upexp.jsonl`, not in the evidence.
 - [ ] TD-14 sub_wide fix leaves stereo_too_narrow on 11.4% of tracks.
-- [ ] TD-15 Deep analysis of `scratch_audio/sample.wav` did not finish in a
-      `--screenshot-audio` run on 2026-11-29 ("the engine did not answer"
-      while the job was still being polled). Reproduce with the service up.
+- [x] TD-15 Deep analysis abandoned on a cold disk: importing the analysis
+      libraries (scikit-learn first) took 2 s to several minutes on the
+      Drive-synced venv, the job showed no stage meanwhile, and the app
+      gives a job up after 120 s without progress. Fixed: the service
+      prewarms the imports after start-up (`lifecycle.start_import_prewarm`,
+      from launch_service.py only), the job reports `loading_analyzers` as
+      stage 0, and a job before stage 1 gets a 300 s allowance
+      (`DeepAnalysisPollConfig::startupDeadlineMs`). Also seen: a service
+      started with plain uvicorn has no exit watchdog and lingered for
+      hours after /shutdown - start corpus services through launch_service.
 - [ ] TD-16 Archived agent WIP branches (`archive/agent-*-wip-2026-10`)
       conflict with main in 18-94 files; review by hand or delete.
 - [ ] TD-17 Dependabot `nvidia-cuda-cupti` 13.5: taking it re-resolves the
