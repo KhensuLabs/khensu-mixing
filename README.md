@@ -97,6 +97,9 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 
 ### 🔁 The core loop
 
+<p align="center"><img src="resources/readme/sections/01-core-loop.jpg" width="80%" alt="After Fix: the fix check marks each finding resolved, improved, unchanged or worse."></p>
+<p align="center"><sub>After Fix: the fix check marks each finding resolved, improved, unchanged or worse.</sub></p>
+
 1. **Load a track** (Intake, `Ctrl+O`, or drop it on any screen). Drop a file and Khensu shows what it detected - genre, key, tempo - with one **Confirm genre**, or change the target yourself (185 genres). Then **Create Session**. Pipeline options sit under Advanced.
 2. **Read the analysis** (Analysis). The loudness, true peak and clipping readings show within seconds, marked provisional; findings and grades appear as soon as everything a grade is built from has finished, and the remaining scans fill in their panels after. Related views share one card with tabs - Stereo & mono, Tone, Loudness & delivery, Provenance & source, Stems - instead of a wall of separate cards. Each finding follows **Detected → Cause → Fix → Trade-off → Verify**, and one click opens the full "why this?" trace, written in plain words.
 3. **Work the issue queue** (**Issues**, or `F` for the top one). Every finding is in one list with **Fix**, **Mark done**, **Dismiss** (with a reason Khensu learns from, and an Undo notice) and **Why?**. A fix renders through the safety gates from the *current* version, so fixes stack, and becomes the B side. **Fix all safe** (`Shift+F`) renders every fix proven on released music (cleared on at least 70% of at least 10 tracks) as one version.
@@ -105,6 +108,9 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 6. **Deliver** (Export, `Ctrl+E`). Export exactly what you're hearing, make platform masters, run the compliance sheet, build a delivery package.
 
 ### 🔍 Analysis and explanation
+
+<p align="center"><img src="resources/readme/sections/02-analysis.jpg" width="80%" alt="Each finding with its cause, its fix, and how often that fix cleared it on released tracks."></p>
+<p align="center"><sub>Each finding with its cause, its fix, and how often that fix cleared it on released tracks.</sub></p>
 
 - **Loudness, dynamics, tone, stereo, artifacts.** LUFS / LRA / true peak, crest and compression behaviour, spectral balance and tilt, stereo width and mono compatibility, clipping and codec artifacts.
 - **Music.** Key with a calibrated confidence (key profiles chosen by genre), time signature (4/4, 3/4, 6/8) with the downbeat, beat-synchronous chords with Roman numerals and a real "no chord", Camelot codes, **song structure** (intro, verse, pre-chorus, chorus, bridge, outro and their repeats, found from the audio's self-similarity), hooks, memorability, heaviness, arrangement, and pitch accuracy against the track's own tuning.
@@ -121,6 +127,9 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 
 ### 📈 Seeing it
 
+<p align="center"><img src="resources/readme/sections/03-seeing-it.jpg" width="80%" alt="The spectrogram: 256 log bands, the song's sections across the top, one colour map everywhere."></p>
+<p align="center"><sub>The spectrogram: 256 log bands, the song's sections across the top, one colour map everywhere.</sub></p>
+
 - **Against released tracks, not one target line.** The tonal-balance chart draws where released tracks of the genre sit - their middle 50 % and 80 %, measured with the app's own analyzer - and colours your curve where it leaves them (orange: more energy, blue: less), each problem band labelled on the chart. Every measurement tile has a strip of dots, one per released track, with "Louder than 92 % of released Glitch Hop"; the readiness categories sit against the same spread.
 - **A detailed spectrogram.** The whole song in 256 log bands from a 4096-point FFT, with a smooth low end (a 60 Hz tone peaks at 60 Hz, not on an FFT bin), a perceptual colour map shared by every spectrogram, the sections across the top and each finding's frequency range at the edge. Beside it, the spectrum at the cursor or playhead against the song's average. Hover for time, frequency, musical note and level; scroll to zoom, drag to pan, click to play from there; the playhead follows playback.
 - **Where in the song.** One time axis for the sections, waveform, short-term and momentary loudness (true-peak overs marked where they happen), the spectrogram and every finding that happens at a moment, with **Play this moment**. Click to seek, scroll to zoom.
@@ -134,6 +143,9 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 - **One chart toolkit and palette**: every chart reads out the exact value under the pointer, timeline charts play from where you click, one frequency axis and one set of dB ranges everywhere, one spectrogram map and one blue - grey - orange difference map; colours are colour-blind checked, severity keeps its own, verdicts are written in words, and a screen reader hears a one-line summary of each chart. **Reduce motion** (Settings > Display) turns off fades and morphs. A shareable **visual report** puts the key charts in one HTML page, and a built-in demo song fills the screens on first run.
 
 ### 💿 Mastering and delivery
+
+<p align="center"><img src="resources/readme/sections/04-mastering.jpg" width="80%" alt="Export > Finish: the Master Assistant, a style and a strength, from the session's own target."></p>
+<p align="center"><sub>Export > Finish: the Master Assistant, a style and a strength, from the session's own target.</sub></p>
 
 - **Master Assistant** (Export > Finish): mastering on one card from the session's own target, in a **style** - Warm, Balanced, Open or Loud - at a strength you set. The mastering agent works on the current version toward the session's genre and its master goes into the loudness-matched A/B; save the settings as a macro set and apply it to every track of a project; five macros (loudness, tone, width, punch, ceiling) re-render it; Accept makes it the current version and shows the check against the original's findings; then the platform masters.
 - **Platform masters** (Spotify, Apple Music, YouTube, club and more), true-peak-safe and checked by the post-render guardrail.
@@ -153,6 +165,9 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 
 ### 🎤 Vocals, assistant and forensics
 
+<p align="center"><img src="resources/readme/sections/05-vocals.jpg" width="80%" alt="The Vocal screen."></p>
+<p align="center"><sub>The Vocal screen.</sub></p>
+
 - **Vocal workspace**: stem separation (Demucs, or RoFormer when installed; a multitrack session's own tracks fill the stems instead), one session Takes bin shared by comping, take alignment and preflight, edits that stack on one current vocal, vocal macros with live audition, gain riding, de-essing, comping and take alignment, pitch editing with snap-to-key (a learned pitch tracker, CREPE, refined by YIN), harmony MIDI and lyric intelligibility.
 - **Stem rebalance**: turn each stem up or down - or let Khensu suggest it from the genre's stem balance - and render the re-summed mix as a new version. It sums the edited vocal, so it is how vocal edits are committed to the mix.
 - **Copilot**: a chat assistant, a mixer-chain generator, and an **agentic mixing loop** that renders a step, re-measures it at matched loudness, and keeps or reverts it, with every step in the render tree. It understands typed or spoken instructions ("make the chorus 1 dB louder than the verse"): 95% of spoken commands parse the same as typed ones (94% with room noise). Every part works offline; a language model is optional. A local 7B model (Ollama) returns valid structured output in about 0.8 s.
@@ -162,11 +177,17 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 
 ### 🤝 Collaboration and versions
 
+<p align="center"><img src="resources/readme/sections/06-versions.jpg" width="80%" alt="Mix / Master on the analysed song: the chain, the loudness controls and the fix queue."></p>
+<p align="center"><sub>Mix / Master on the analysed song: the chain, the loudness controls and the fix queue.</sub></p>
+
 - A **branching render tree** with tags and named restore points; any two versions can be diffed per metric, including which notes were fixed or introduced.
 - **Comments pinned to a time or range**, `.khensu` session bundles for sharing, and a **revision report** ("what changed, what got fixed").
 - An opt-in **LAN listening room** for blind, loudness-matched votes from another device.
 
 ### 🎛️ In your DAW
+
+<p align="center"><img src="resources/readme/sections/07-plugin.jpg" width="80%" alt="The Khensu Copilot plug-in: meters, the issue timeline, the top fix and the suggestions."></p>
+<p align="center"><sub>The Khensu Copilot plug-in: meters, the issue timeline, the top fix and the suggestions.</sub></p>
 
 The **Copilot plugin** builds as **VST3**, **CLAP** and an **ARA2** VST3 (AU on macOS):
 - live meters and the current recommendations for the desktop session you choose, graded against that session's genre from the measurements the desktop stored (no second analysis), with an RMS-matched A/B and a Blind mode;
@@ -182,6 +203,9 @@ The **Copilot plugin** builds as **VST3**, **CLAP** and an **ARA2** VST3 (AU on 
 
 ### 🧰 Around the edges
 
+<p align="center"><img src="resources/readme/sections/08-references.jpg" width="80%" alt="References: a scanned folder of songs and samples, tagged and sorted."></p>
+<p align="center"><sub>References: a scanned folder of songs and samples, tagged and sorted.</sub></p>
+
 - **MCP server** (`khensu-mcp`) so Claude or another MCP client can analyse, explain, fit chains, run the agent, fix, master, make platform masters and delivery packages, master an album and separate stems.
 - **Headless CLI** (`khensu analyze | fix | master | deliver | album | batch`) for folders and catalogues, with CI-friendly exit codes; the app itself fixes (`--fix`, no engine needed) and masters (`--master`) without a window.
 - **Recurring issues**: Intake shows the findings that keep coming back across your last ten mixes.
@@ -195,6 +219,9 @@ The **Copilot plugin** builds as **VST3**, **CLAP** and an **ARA2** VST3 (AU on 
 ---
 
 ## How it decides
+
+<p align="center"><img src="resources/readme/sections/09-how-it-decides.jpg" width="80%" alt="The Dashboard: readiness, the top finding and every measurement against released tracks."></p>
+<p align="center"><sub>The Dashboard: readiness, the top finding and every measurement against released tracks.</sub></p>
 
 Khensu never says "this sounds bad". Every verdict traces back to a named measurement with a documented formula, compared against a genre-relative target.
 
@@ -223,6 +250,9 @@ The whole rule-based tier lives in the C++ `shared-core/`, which has no ML depen
 
 ## Genres
 
+<p align="center"><img src="resources/readme/sections/10-genres.jpg" width="80%" alt="Tonal balance against the genre's released-track band, with what falls outside it."></p>
+<p align="center"><sub>Tonal balance against the genre's released-track band, with what falls outside it.</sub></p>
+
 Each of the 185 genres has its own target profile in `resources/genre_norms/genre_targets.json` (loudness and LRA ranges, true-peak ceiling, tone, low-end weight, width, compression, heaviness and hook norms, notated tempo range, vocal presence). For the 113 genres with enough tracks in the on-disk corpus, the tone, tilt, crest, low-end and width targets are **measured** from released music by the app's own analyzer (`genre_corpus_stats.json`); loudness stays hand-set. Genre-relative recommendations run only after you confirm the genre; until then Khensu says it is abstaining and why. Each finding also says how often it fired on released tracks of their own genre, how often it alarmed (moderate or worse), how reliably it catches the defect it names, and how often the app's own Fix cleared that defect (`resources/calibration/finding_evidence.json`, measured by `scripts/measure_genre_norms.py`). The evidence covers 1,462 released tracks through the native pass and 209 lossless ones through the app's full pipeline, including the deep-pass findings (harshness, resonance, mid/side brightness, translation risk and the song-level notes). Defects are injected into those tracks: EQ bells, resonances, comb filtering, wide sub, bright sides, limiting, downward expansion, gain and side-gain changes, and bass-heavy or thin tonal balance. Those measurements set the LRA windows and the thresholds, grade a master that is quieter than its genre but at or above -16 LUFS as a minor note, and sized the tonal fixes: a fix's EQ is solved from your track's own spectrum, and the tonal fixes clear 75-80% of the defects they target.
 
 <details>
@@ -249,6 +279,9 @@ Each of the 185 genres has its own target profile in `resources/genre_norms/genr
 ---
 
 ## Machine learning, and where it isn't used
+
+<p align="center"><img src="resources/readme/sections/11-ml.jpg" width="80%" alt="Provenance & source: forensic checks of where a file came from."></p>
+<p align="center"><sub>Provenance & source: forensic checks of where a file came from.</sub></p>
 
 Three tiers, and the UI always says which one produced a number:
 
@@ -277,6 +310,9 @@ Calibrated per-finding confidence (CE-TRU-1) is built but needs a labelled corpu
 ---
 
 ## Architecture
+
+<p align="center"><img src="resources/readme/sections/12-architecture.jpg" width="80%" alt="The results gate: findings stay withheld until the native pass and the analysis engine have both answered."></p>
+<p align="center"><sub>The results gate: findings stay withheld until the native pass and the analysis engine have both answered.</sub></p>
 
 Four components talk over one authenticated localhost HTTP service, and share one SQLite store, `khensu.db` (WAL mode, one numbered migration chain in `storage/schema/`).
 
@@ -309,6 +345,9 @@ More: [`docs/architecture.md`](docs/architecture.md), [`docs/frontend.md`](docs/
 ---
 
 ## Install
+
+<p align="center"><img src="resources/readme/sections/13-install.jpg" width="80%" alt="Settings: online features, updates and optional components, each switchable."></p>
+<p align="center"><sub>Settings: online features, updates and optional components, each switchable.</sub></p>
 
 ### ⬇️ Download
 
@@ -423,6 +462,9 @@ py -3.11 -m venv .venv311
 
 ## Use it
 
+<p align="center"><img src="resources/readme/sections/14-use-it.jpg" width="80%" alt="Intake: drop a file, confirm the genre, create a session."></p>
+<p align="center"><sub>Intake: drop a file, confirm the genre, create a session.</sub></p>
+
 | Shortcut | Action |
 |---|---|
 | `Ctrl+O` | Open an audio file |
@@ -462,6 +504,9 @@ It runs the same measurements, compliance sheet and report writer as the app, in
 ---
 
 ## Test it
+
+<p align="center"><img src="resources/readme/sections/15-test-it.jpg" width="80%" alt="The last step of the analyse-fix loop that `--screenshot-audio` drives: a file dropped back on Intake."></p>
+<p align="center"><sub>The last step of the analyse-fix loop that `--screenshot-audio` drives: a file dropped back on Intake.</sub></p>
 
 ```bash
 # C++: KhensuCoreTests (shared-core), KhensuTests (desktop logic), KhensuPluginTests (plugin)
