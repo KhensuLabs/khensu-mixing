@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <unordered_map>
 
 namespace khensu {
 
@@ -30,6 +31,11 @@ struct AudioExportOptions {
     /// destroyed mid-export, so the raw pointers above never dangle.
     std::shared_ptr<std::atomic<bool>> cancelFlagOwner;
     std::shared_ptr<std::atomic<float>> progressOwner;
+    /// Tags written into the file, keyed by JUCE's writer metadata names
+    /// (WavAudioFormat::riffInfoTitle ..., LAME's "id3title" ...). Only the
+    /// WAV and MP3 writers store them; other formats ignore the map. Build it
+    /// with export_plan::metadataMap() (ExportPlan.h). Empty = no tags.
+    std::unordered_map<juce::String, juce::String> metadata;
 
     /// Whether `format` can be written at `depth` (AUDIT-041). JUCE's FLAC
     /// writer supports {16, 24} and its AIFF writer {8, 16, 24}, so 32-bit is

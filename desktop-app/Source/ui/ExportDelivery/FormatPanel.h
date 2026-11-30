@@ -17,6 +17,11 @@ struct FormatPanelState {
     AudioExportOptions::BitDepth bitDepth = AudioExportOptions::BitDepth::Bits24;
     AudioExportOptions::SampleRate sampleRate = AudioExportOptions::SampleRate::Source;
     AudioExportOptions::Mp3Bitrate mp3Bitrate = AudioExportOptions::Mp3Bitrate::kbps320;
+    // Tags written into WAV / MP3 exports (export_plan::metadataMap); empty
+    // fields write nothing. The ISRC is as typed (see FormatPanel::isrcValid).
+    juce::String title;
+    juce::String artist;
+    juce::String isrc;
 };
 
 class FormatPanel final : public PanelCard {
@@ -27,6 +32,10 @@ class FormatPanel final : public PanelCard {
     /// Clears the output path and remembers the session's name for the
     /// default file name. ExportScreen calls it whenever the session changes.
     void resetForSession(const juce::String& sessionName);
+    /// True when the ISRC field is empty or holds a valid code.
+    bool isrcValid() const;
+    /// Test seam: types into the tag editors.
+    void setTagsForTesting(const juce::String& title, const juce::String& artist, const juce::String& isrc);
 
     enum class FormatType { WAV, AIFF, FLAC, MP3, AAC };
 
@@ -89,6 +98,19 @@ class FormatPanel final : public PanelCard {
     juce::Label mp3WarningLabel_;
     juce::TextButton chooseOutputButton_{TRANS("Choose...")};
     juce::Label outputPathLabel_;
+
+    // Embedded tags: title (defaults to the session name), artist, ISRC.
+    juce::Label tagsLabel_;
+    juce::TextEditor titleEditor_, artistEditor_, isrcEditor_;
+    void updateIsrcValidity();
+
+    // The last output folder and format, remembered across launches in the
+    // preferences store (export_presets::kLastOutputPreferenceKey).
+    juce::String lastFolder_;
+    bool formatTouched_ = false; ///< the user picked a format before the stored one was read
+    void loadLastOutput();
+    void rememberOutput();
+    void setFormat(AudioExportOptions::Format format);
 
     juce::String outputPath_;
     juce::String sessionName_;

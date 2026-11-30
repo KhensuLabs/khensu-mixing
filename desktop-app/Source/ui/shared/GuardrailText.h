@@ -8,6 +8,7 @@
 
 #include <JuceHeader.h>
 #include <khensu/ipc/generated/ApiSchema.h>
+#include <cmath>
 
 namespace khensu::guardrail_text {
 
@@ -60,6 +61,56 @@ inline juce::String measurements(const juce::var& guardrail)
            metric(gm::true_peak_dbtp, 2) + " dBTP | low mono " + metric(gm::mono_low_corr, 3) + " | crest " +
            metric(gm::crest_db, 2) + " dB | clips " + metric(gm::clip_samples, 0) + " | presence " +
            metric(gm::vocal_presence_proxy, 4);
+}
+
+namespace detail {
+inline void appendReadable(juce::StringArray& lines, const juce::var& value, const juce::String& indent, int depth)
+{
+    constexpr int kMaxLines = 40;
+    if (lines.size() >= kMaxLines) return;
+    const auto scalar = [](const juce::var& v) -> juce::String {
+        if (v.isBool()) return static_cast<bool>(v) ? "yes" : "no";
+        if (v.isDouble()) {
+            const double d = static_cast<double>(v);
+            return std::abs(d) < 1e15 && std::abs(d - std::round(d)) < 1e-9 ? juce::String(static_cast<juce::int64>(std::llround(d)))
+                                                       : juce::String(d, 2);
+        }
+        return v.toString();
+    };
+    if (auto* obj = value.getDynamicObject()) {
+        for (const auto& prop : obj->getProperties()) {
+            if (lines.size() >= kMaxLines) return;
+            const juce::String name = prop.name.toString().replaceCharacter('_', ' ');
+            const auto& v = prop.value;
+            if (v.isVoid() || v.isUndefined()) continue;
+            if (v.getDynamicObject() != nullptr && depth < 3) {
+                lines.add(indent + name + ":");
+                appendReadable(lines, v, indent + "    ", depth + 1);
+            } else if (auto* arr = v.getArray()) {
+                juce::StringArray items;
+                for (const auto& item : *arr)
+                    items.add(item.getDynamicObject() != nullptr ? juce::JSON::toString(item, true) : scalar(item));
+                lines.add(indent + name + ": " + (items.isEmpty() ? juce::String("-") : items.joinIntoString(", ")));
+            } else if (v.getDynamicObject() != nullptr) {
+                lines.add(indent + name + ": " + juce::JSON::toString(v, true));
+            } else {
+                lines.add(indent + name + ": " + scalar(v));
+            }
+        }
+    } else if (!value.isVoid() && !value.isUndefined()) {
+        lines.add(indent + scalar(value));
+    }
+}
+} // namespace detail
+
+/// The guardrail prompt's measurements as "name: value" lines (nested
+/// objects indented, arrays joined, whole numbers without decimals, others
+/// at two) instead of a raw JSON dump. At most 40 lines.
+inline juce::String readableMeasurements(const juce::var& measurements)
+{
+    juce::StringArray lines;
+    detail::appendReadable(lines, measurements, "    ", 0);
+    return lines.joinIntoString("\n");
 }
 
 } // namespace khensu::guardrail_text

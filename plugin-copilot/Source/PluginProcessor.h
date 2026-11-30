@@ -121,12 +121,18 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// outlive the plugin DLL the way detached juce::Thread::launch threads
     /// could. Long jobs must poll ThreadPoolJob::shouldExit() between short
     /// requests (see CopilotServiceJobs).
-    void runInBackground(std::function<void()> job) { backgroundPool_.addJob(std::move(job)); }
+    void runInBackground(std::function<void()> job) { backgroundPool_->addJob(std::move(job)); }
     /// Fire-and-forget SHORT work (feedback writes, telemetry events) on its
     /// own pool (AUDIT-029), so it is never queued behind a minutes-long job.
     /// Jobs must bound every request by kShortJobTimeoutMs.
-    void runShortInBackground(std::function<void()> job) { shortJobPool_.addJob(std::move(job)); }
+    void runShortInBackground(std::function<void()> job) { shortJobPool_->addJob(std::move(job)); }
     static constexpr int kShortJobTimeoutMs = 2500;
+    /// HIGH-03: one deadline shared by every wait in the destructor (both
+    /// pools, then the transport worker). A pool whose job ignores
+    /// shouldExit() past it is leaked with the module pinned, never killed.
+    static constexpr int kUnloadBudgetMs = 8000;
+    /// Tests: a shorter unload budget (<= 0 restores kUnloadBudgetMs).
+    static void setUnloadBudgetMsForTesting(int ms) noexcept;
     void setAbMode(int mode) noexcept { abMode_.store(mode); }
     bool isServiceHealthy() const noexcept
     {
@@ -150,9 +156,11 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     /// The longest tail of the hosted plugins that carry signal (AUDIT-062),
-    /// so hosts that suspend silent plugins don't cut reverb/delay tails.
-    /// Published by the message thread; lock-free here.
-    double getTailLengthSeconds() const override { return hostedTailSeconds_.load(std::memory_order_relaxed); }
+    /// so hosts that suspend silent plugins don't cut reverb/delay tails,
+    /// plus this plugin's own: the samples its delay lines still hold (the
+    /// reported latency), the compressor's release when it is on, and a
+    /// small margin (LOW-01). Lock-free; any thread.
+    double getTailLengthSeconds() const override;
 #if JucePlugin_Enable_ARA
     juce::AudioProcessorARAExtension* getARAClientExtensions() override { return this; }
 #endif
@@ -161,8 +169,11 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     int getNumPrograms() override { return copilot::presets::numFactoryPresets(); }
     int getCurrentProgram() override { return currentProgram_.load(std::memory_order_relaxed); }
     /// Loads factory preset `index` into every DSP parameter (the ones it
-    /// does not name return to their defaults). No locks or allocation, so a
-    /// host may call it from any thread.
+    /// does not name return to their defaults). On the message thread it
+    /// applies at once; from any other thread (a host's program-change
+    /// parameter processed in its audio callback) it only records the
+    /// request, and the message thread applies it (LOW-21) - no parameter
+    /// listener or host notification ever runs on the caller's thread.
     void setCurrentProgram(int index) override;
     const juce::String getProgramName(int index) override;
     void changeProgramName(int, const juce::String&) override {}
@@ -209,9 +220,15 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
         bool compact = false;
         ViewSize size = ViewSize::Medium;
         int tab = 0;
+        /// LOW-16: the full view's free-resized window size (0 = none saved;
+        /// the editor then uses `size`'s preset). Optional state properties:
+        /// a state saved before them loads unchanged.
+        int width = 0;
+        int height = 0;
         bool operator==(const EditorViewState& o) const noexcept
         {
-            return compact == o.compact && size == o.size && tab == o.tab;
+            return compact == o.compact && size == o.size && tab == o.tab && width == o.width
+                   && height == o.height;
         }
     };
     EditorViewState getEditorViewState() const noexcept;
@@ -264,6 +281,32 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     bool isHostLooping() const noexcept { return realtimeTelemetry_.isLooping(); }
     /// FEAT-7: the capture to a desktop session.
     copilot::CaptureRecorder& capture() noexcept { return capture_; }
+    /// MED-16: the processor's own timer sends a finished capture to the
+    /// desktop (a WAV and manifest written on PluginWorkerPool), whether or
+    /// not the editor is open. `label` names the session ("8 bars", "loop");
+    /// set it when arming. THREAD_CONTEXT(UIThread).
+    void setCaptureLabel(const juce::String& label) { captureLabel_ = label; }
+    /// The last capture's progress for the editor ("Sending...", "Sent to
+    /// Khensu Mixing", "Capture failed"), and a serial that changes with it.
+    /// THREAD_CONTEXT(UIThread).
+    juce::String getCaptureStatus() const { return captureStatus_; }
+    int getCaptureStatusSerial() const noexcept { return captureStatusSerial_; }
+    /// Tests: replaces the capture writer (default: capture_to_desktop::write
+    /// into <data dir>/captures). Called on a PluginWorkerPool thread.
+    using CaptureWriter = std::function<juce::Result(const juce::AudioBuffer<float>& audio, juce::int64 samples,
+                                                     double sampleRate, double bpm, const juce::String& sessionId,
+                                                     const juce::String& label)>;
+    void setCaptureWriterForTesting(CaptureWriter writer) { captureWriter_ = std::move(writer); }
+    /// MED-16: turns a finished capture into a write job (the 500 ms timer
+    /// calls it; tests may call it directly). THREAD_CONTEXT(UIThread).
+    void sendFinishedCapture();
+
+    /// MED-02: blocks whose INPUT held a NaN/Inf (replaced by silence before
+    /// any processing, so they never reach the hosted plugins or a capture),
+    /// and blocks the chain itself turned non-finite (a hosted plugin's
+    /// output; silenced and every owned state reset). Any thread.
+    juce::uint64 getNonFiniteInputBlocks() const noexcept { return nonFiniteInputBlocks_.load(std::memory_order_relaxed); }
+    juce::uint64 getNonFiniteChainBlocks() const noexcept { return nonFiniteChainBlocks_.load(std::memory_order_relaxed); }
 
     // Expose ring buffer for real-time metering and visualizations
     int readRingBuffer(juce::AudioBuffer<float>& dest) { return realtimeTelemetry_.readRingBuffer(dest); }
@@ -354,6 +397,29 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// True from setStateInformation() until every saved hosted slot has
     /// been restored (or replaced by a placeholder).
     bool isHostedRestorePending() const;
+
+    // ---- CRIT-04: which restored hosted-plugin paths load by themselves ------
+    /// A restored slot loads its plugin only when the path is a plain local
+    /// path on a fixed drive inside a standard plugin folder, or one the user
+    /// has loaded (addPluginToChainAsync) or confirmed on this machine
+    /// (StatePathPolicy.h). Any other slot restores as a placeholder that
+    /// keeps its path and state; the editor offers to load it.
+    /// True for such a placeholder (a network / device path is never
+    /// offered: it stays a placeholder). THREAD_CONTEXT(UIThread).
+    bool isHostedSlotAwaitingApproval(int slotIndex) const;
+    /// The user confirmed the placeholder at `slotIndex`: its path is
+    /// remembered as approved and the plugin is loaded into the same position
+    /// with its saved state. False (and nothing loads) for a slot that is
+    /// not awaiting approval. `onComplete(ok)` runs on the message thread.
+    /// THREAD_CONTEXT(UIThread).
+    bool approveAndLoadHostedSlot(int slotIndex, std::function<void(bool)> onComplete = nullptr);
+    /// Remembers `path` as a plugin the user chose (process-wide, saved in
+    /// <data dir>/copilot_approved_plugins.txt). THREAD_CONTEXT(UIThread).
+    static void approveHostedPluginPath(const juce::String& path);
+    static bool isHostedPluginPathApproved(const juce::String& path);
+    /// Tests: keep the approved list in `file` instead of the data dir (and
+    /// forget what was loaded from the old one).
+    static void setApprovedPluginListFileForTesting(const juce::File& file);
 
     // Parameter IDs for the built-in corrective DSP chain. Exposed so the
     // editor and MixerChainMiniPanel can set them by name.
@@ -599,9 +665,13 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// Set a parameter by ID from the UI thread (normalises and notifies host).
     void setParamFromUi(const char* paramId, float plainValue);
 
-    /// Set a parameter from any thread. The DSP-facing APVTS atomic is updated
-    /// immediately; host notification is queued to the message thread with no
-    /// change gesture. Used by the sync worker applying desktop-pushed params.
+    /// Set a parameter from any thread. The value is written ONCE, on the
+    /// message thread, through setValueNotifyingHost (no change gesture), so
+    /// the host, the audio thread and the saved state all see every push
+    /// (HIGH-02: a raw write first made the APVTS adapter skip the state for
+    /// every push after the first). The audio thread hears it one message-
+    /// loop turn later. A non-finite value is ignored (LOW-09). Used by the
+    /// sync worker applying desktop-pushed params.
     void setParamThreadSafe(const char* paramId, float plainValue);
 
     /// Applies a complete AI-generated parameter set (Mixer Chain "Apply",
@@ -679,6 +749,15 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// then the limiter's stereo link (lim_link, appended, default 1 = the
     /// fully linked limiter every earlier state ran).
     static constexpr int kStateVersion = 6;
+    /// CRIT-02: a state's XML deeper than this, or with more elements, is
+    /// rejected before it is parsed (the parser recurses per level). The real
+    /// state is 3 deep: root -> PARAM / KhensuHostedChain -> slot.
+    static constexpr int kMaxStateXmlDepth = 16;
+    static constexpr int kMaxStateXmlElements = 1 << 16;
+    /// The newest state version this instance has loaded (never below
+    /// kStateVersion); getStateInformation stamps it, so a state from a newer
+    /// build re-saved here is not migrated again by that build (MED-05).
+    int getSavedStateVersion() const noexcept { return loadedStateVersion_.load(std::memory_order_relaxed); }
     /// Version of the embedded hosted-chain node.
     static constexpr int kHostedChainVersion = 1;
     /// Upgrades a state tree saved by an older version, in place. The single
@@ -789,6 +868,11 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     std::vector<std::vector<std::pair<juce::RangedAudioParameter*, float>>> programValues_;
     /// The parameters a preset or snapshot covers: every DSP id + chain mix.
     std::vector<juce::RangedAudioParameter*> snapshotParams_;
+    /// MED-06: index in snapshotParams_ of the first control added after the
+    /// snapshot string format existed (eq_vintage, sat_oversampling,
+    /// lim_link). A snapshot string saved before them keeps their live value
+    /// on load (snapshots never switched them then), not their default.
+    size_t firstLateSnapshotParam_ = 0;
     juce::String presetName_;
     mutable juce::CriticalSection presetLock_; ///< guards presetName_ and otherSnapshot_
     std::atomic<int> activeSnapshot_{0};
@@ -805,6 +889,8 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     std::atomic<bool> viewCompact_{false};
     std::atomic<int> viewSize_{1};
     std::atomic<int> viewTab_{0};
+    std::atomic<int> viewWidth_{0};  ///< LOW-16, 0 = not saved
+    std::atomic<int> viewHeight_{0}; ///< LOW-16, 0 = not saved
 
     // One flag per entry in kDspParamIds - true while that param's current
     // value was set by the AI (chain-gen or suggestion auto-apply) and has
@@ -820,6 +906,18 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// the constructor so the parameter listener never allocates.
     std::vector<int> parameterToDspIndex_;
     std::atomic<bool> pendingNonParameterChange_{false};
+    /// MED-01: work requested off the message thread (the audio thread, a
+    /// host's state thread). Never triggerAsyncUpdate() there - it takes
+    /// JUCE's message-queue lock and may allocate; this flag is polled by
+    /// asyncPollTimer_ on the message thread instead.
+    std::atomic<bool> asyncWorkPending_{false};
+    void requestAsyncWork() noexcept;
+    void pollAsyncWork();
+    /// LOW-21: a program change asked for off the message thread (-1 = none).
+    std::atomic<int> pendingProgram_{-1};
+    void applyProgramNow(int index);
+    /// MED-05: see getSavedStateVersion().
+    std::atomic<int> loadedStateVersion_{kStateVersion};
     juce::String lastStateRejection_; ///< see lastStateRejection(); guarded by stateRejectionLock_
     mutable juce::CriticalSection stateRejectionLock_;
     std::atomic<bool> restoringState_{false}; ///< inside setStateInformation: no dirty marking
@@ -870,8 +968,10 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// Hosted plugin editor windows by slot id (PLG-06). Message thread only.
     std::map<uint64_t, std::unique_ptr<HostedPluginEditorWindow>> hostedEditorWindows_;
     void closeAllHostedEditors();
-    juce::ThreadPool backgroundPool_{2};
-    juce::ThreadPool shortJobPool_{1};
+    /// Held by pointer so the destructor can leak (never kill) a pool whose
+    /// job overran the unload budget (HIGH-03).
+    std::unique_ptr<juce::ThreadPool> backgroundPool_ = std::make_unique<juce::ThreadPool>(2);
+    std::unique_ptr<juce::ThreadPool> shortJobPool_ = std::make_unique<juce::ThreadPool>(1);
     std::atomic<int> reportedHostedLatency_{0}; ///< hosted latency included in getLatencySamples()
     std::atomic<int> reportedChainLatency_{0};  ///< corrective chain (saturation oversampling) latency in it
     std::atomic<double> hostedTailSeconds_{0.0};
@@ -879,9 +979,25 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     std::atomic<bool> nonRealtimeFlag_{false};
     /// Prepared maximum block size; larger host blocks are split (AUDIT-027).
     int preparedBlockSize_ = 0;
-    void processBlockInternal(juce::AudioBuffer<float>& buffer, bool globalBypass);
+    /// `hostBypassed`: the host's own bypass (processBlockBypassed), which
+    /// must be transparent - no reference listening, no monitor solo
+    /// (MED-15). The bypass PARAMETER alone (an A/B tool) keeps them.
+    void processBlockInternal(juce::AudioBuffer<float>& buffer, bool globalBypass, bool hostBypassed = false);
     void processChunk(juce::AudioBuffer<float>& buffer, bool globalBypass,
-                      const CopilotRealtimeTelemetry::HostTransport& transport);
+                      const CopilotRealtimeTelemetry::HostTransport& transport, bool hostBypassed);
+    /// LOW-02: audio thread only - true while the corrective chain was
+    /// skipped (settled bypass); it is reset once when it runs again.
+    bool chainWasSkipped_ = false;
+    /// MED-02 counters (see getNonFiniteInputBlocks()).
+    std::atomic<juce::uint64> nonFiniteInputBlocks_{0};
+    std::atomic<juce::uint64> nonFiniteChainBlocks_{0};
+    /// LOW-04: the oversampling choice the corrective DSP reads. Follows
+    /// sat_oversampling on every realtime block; during an offline render a
+    /// change is held until the next prepare (or the render ends), so a
+    /// bounce never carries the switch's dropout or a latency change the host
+    /// cannot compensate mid-render.
+    std::atomic<float> satOversamplingForDsp_{0.0f};
+    std::atomic<float>* pSatOversampling_ = nullptr;
     void handleAsyncUpdate() override;
     static bool resolvePluginDescription(juce::AudioPluginFormatManager& formatManager,
                                          const juce::String& filePath, juce::PluginDescription& out);
@@ -898,6 +1014,15 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// getStateInformation() until the restore completes (audit M5).
     std::shared_ptr<const std::vector<PersistedHostedPluginSlot>> pendingHostedRestore_;
     juce::CriticalSection pendingHostedRestoreLock_;
+    /// CRIT-04: where a restored hosted slot may load from without asking.
+    static juce::StringArray standardPluginRoots();
+
+    // ---- MED-16: finished captures (message thread) ----
+    juce::String captureLabel_;
+    juce::String captureStatus_;
+    int captureStatusSerial_ = 0;
+    CaptureWriter captureWriter_;
+    void setCaptureStatus(const juce::String& status);
     CopilotAnalysisController analysisController_;
 
     // CE-DAW-3: the timeline outlives the live worker that writes it.
@@ -917,6 +1042,9 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     automation::FixAutomationWriter fixWriter_;
     juce::TimedCallback fixAutomationTimer_{[this] { tickFixAutomation(); }};
     void tickFixAutomation();
+    /// MED-01: polls asyncWorkPending_ at ~30 Hz on the message thread.
+    juce::TimedCallback asyncPollTimer_{[this] { pollAsyncWork(); }};
+    static constexpr int kAsyncPollHz = 30;
     /// Publishes this track's band/loudness frame to the in-process MixHub.
     /// Audio thread: FIFO write + atomics only (see mixhub/MixHub.h).
     mixhub::MixHubTap mixHubTap_;

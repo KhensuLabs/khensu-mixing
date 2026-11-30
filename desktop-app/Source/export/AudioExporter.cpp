@@ -166,7 +166,7 @@ juce::String AudioExporter::exportFile(const AudioExportOptions& opts)
         juce::WavAudioFormat wavFmt;
         std::unique_ptr<juce::OutputStream> stream = tmpOut.getFile().createOutputStream();
         if (!stream) return "Cannot create output file: " + opts.outputPath;
-        writer = wavFmt.createWriterFor(stream, writerOptions(outSR, nCh, bitD));
+        writer = wavFmt.createWriterFor(stream, writerOptions(outSR, nCh, bitD).withMetadataValues(opts.metadata));
     } else if (opts.format == AudioExportOptions::Format::AIFF) {
         juce::AiffAudioFormat aiffFmt;
         std::unique_ptr<juce::OutputStream> stream = tmpOut.getFile().createOutputStream();
@@ -183,7 +183,8 @@ juce::String AudioExporter::exportFile(const AudioExportOptions& opts)
         juce::LAMEEncoderAudioFormat lame(lameExe);
         std::unique_ptr<juce::OutputStream> stream = tmpOut.getFile().createOutputStream();
         if (!stream) return "Cannot create output file: " + opts.outputPath;
-        writer = lame.createWriterFor(stream, writerOptions(outSR, nCh, 16, lameQualityIndex(opts.mp3Bitrate)));
+        writer = lame.createWriterFor(
+            stream, writerOptions(outSR, nCh, 16, lameQualityIndex(opts.mp3Bitrate)).withMetadataValues(opts.metadata));
     } else // AAC
     {
 #if JUCE_WINDOWS

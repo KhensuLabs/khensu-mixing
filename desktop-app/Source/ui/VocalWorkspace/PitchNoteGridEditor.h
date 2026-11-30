@@ -31,7 +31,9 @@ class PitchNoteGridEditor final : public PanelCard {
 
   private:
     juce::String targetFilePath() const;
+    /// Detect Notes: confirms first when unrendered corrections would be lost.
     void analyze();
+    void detectNotes();
     void render();
     void updateStatus();
     /// Pulls the session's detected key into the model (note names, snap).

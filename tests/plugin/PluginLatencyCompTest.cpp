@@ -220,10 +220,14 @@ TEST_CASE("A hosted plugin's latency change after insert is re-reported to the h
 TEST_CASE("The processor reports the hosted chain's tail to the host", "[plugin][audit062]")
 {
     ProcessorFixture f;
-    CHECK(f.proc.getTailLengthSeconds() == Catch::Approx(0.0));
+    // LOW-01: the Copilot's own tail (its latency / sample rate + 0.05 s,
+    // plus the compressor's release when it is on) is always reported; the
+    // hosted chain's tail adds to it.
+    const double base = f.proc.getTailLengthSeconds();
+    CHECK(base >= 0.05);
     auto reverb = std::make_unique<FakeLatencyInstance>(0, 3.5);
     f.proc.addPluginInstanceToChain(std::move(reverb), "Reverb");
-    CHECK(f.proc.getTailLengthSeconds() == Catch::Approx(3.5));
+    CHECK(f.proc.getTailLengthSeconds() == Catch::Approx(base + 3.5));
     f.proc.setHostedPluginBypass(0, true);
-    CHECK(f.proc.getTailLengthSeconds() == Catch::Approx(0.0));
+    CHECK(f.proc.getTailLengthSeconds() == Catch::Approx(base));
 }

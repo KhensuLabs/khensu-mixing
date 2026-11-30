@@ -41,14 +41,18 @@ class HostedChainPanel final : public juce::Component, private juce::ListBoxMode
     void loadPluginFile(const juce::File& file);
     void browseForPlugin();
     void chooseMidi();
+    /// Asks before removing the selected plugin (its settings are lost).
     void removeSelected();
+    void removeRow(int row);
     void moveSelected(int delta);
     void toggleBypassSelected();
     void openEditor(int row);
     void closeEditorFor(juce::AudioPluginInstance* instance);
     void render();
     void saveChain();
+    /// Asks before the saved chain replaces a non-empty one.
     void restoreChain();
+    void restoreTree(const juce::ValueTree& tree);
     void refresh();
     void setBusy(bool busy, const juce::String& status);
 

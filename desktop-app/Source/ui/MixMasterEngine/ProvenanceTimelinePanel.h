@@ -35,13 +35,15 @@ class ProvenanceTimelinePanel final : public PanelCard {
   public:
   private:
     struct Row {
-        juce::String when; // HH:MM
+        juce::String when; // local date and time
         juce::String type; // human label
         juce::String summary;
         juce::String recId;
         juce::Colour accent;
     };
     void rebuild(std::vector<Row> rows);
+    /// The empty state's text: "nothing yet", or why the load failed.
+    void showEmptyMessage(const juce::String& loadError);
 
     juce::Viewport viewport_;
     juce::Component content_;

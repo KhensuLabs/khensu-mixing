@@ -11,6 +11,7 @@ namespace khensu {
 
 ChatConsoleMiniPanel::ChatConsoleMiniPanel(KhensuCopilotProcessor& processor) : processor_(processor)
 {
+    setOpaque(true); // LOW-12: paint() fills the whole bounds
     transcript_.setMultiLine(true);
     transcript_.setReadOnly(true);
     transcript_.setCaretVisible(false);

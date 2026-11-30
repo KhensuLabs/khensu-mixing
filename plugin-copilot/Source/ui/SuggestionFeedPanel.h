@@ -7,6 +7,23 @@
 
 namespace khensu {
 
+/// LOW-17: a finding's issue-state marker (open / done / dismissed on the
+/// desktop) as a real button: Tab reaches it, Return toggles it, and a screen
+/// reader names what pressing it does. It used to be a painted ellipse that
+/// only a mouse click could change.
+class IssueStateMarker final : public juce::Button {
+  public:
+    IssueStateMarker();
+    void setIssueState(issue_state::State state);
+    issue_state::State getIssueState() const noexcept { return state_; }
+    /// The spoken name / tooltip for `state` (what pressing the marker does).
+    static juce::String titleFor(issue_state::State state);
+    void paintButton(juce::Graphics& g, bool isMouseOver, bool isButtonDown) override;
+
+  private:
+    issue_state::State state_ = issue_state::State::Open;
+};
+
 class SuggestionRow final : public juce::Component {
   public:
     SuggestionRow();
@@ -16,9 +33,10 @@ class SuggestionRow final : public juce::Component {
     void mouseUp(const juce::MouseEvent& e) override;
 
     /// The finding's issue-queue state (CON-1): open, done or dismissed.
-    void setIssueState(issue_state::State state) noexcept
+    void setIssueState(issue_state::State state)
     {
         state_ = state;
+        stateMarker_.setIssueState(state);
         repaint();
     }
     issue_state::State getIssueState() const noexcept { return state_; }
@@ -30,13 +48,19 @@ class SuggestionRow final : public juce::Component {
     void setOnRowClicked(std::function<void()> cb) { on_row_clicked_ = std::move(cb); }
 
     static constexpr int kRowHeight = 72;
+    /// LOW-17: the issue-state marker (tests, keyboard access).
+    IssueStateMarker& stateMarker() noexcept { return stateMarker_; }
 
   private:
+    /// Where the chip / what / action text goes: clear of the buttons and marker.
+    juce::Rectangle<int> textArea() const;
+
     Recommendation rec_;
     juce::String typeLabel_;
     juce::String whatText_;
     juce::String actionText_;
     float severity_ = 0.0f;
+    bool isStrength_ = false;
 
     issue_state::State state_ = issue_state::State::Open;
     std::function<void(issue_state::State)> on_state_changed_;
@@ -45,6 +69,7 @@ class SuggestionRow final : public juce::Component {
     std::function<void()> on_row_clicked_;
     juce::TextButton automateButton;
     juce::TextButton copyEnvelopeButton;
+    IssueStateMarker stateMarker_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SuggestionRow)
 };

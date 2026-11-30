@@ -5,6 +5,11 @@ static_assert(khensu::copilot::ServiceClient::kShortRequestMs == khensu::KhensuC
 #include "PluginEditor.h"
 #include "PluginCrashHandler.h"
 #include "PluginWorkerPool.h"
+#include "ModuleLifetime.h"
+#include "StatePathPolicy.h"
+#include "CaptureToDesktop.h"
+#include "hosting/HostedLoadQuarantine.h"
+#include "hosting/SelfHostingGuard.h"
 #include <khensu/common/Version.h>
 #include <khensu/common/AppPaths.h>
 #if JucePlugin_Enable_ARA
@@ -25,12 +30,143 @@ namespace {
 // shared-core static workers while JUCE is still alive (audit L1).
 std::atomic<int> liveProcessorInstances{0};
 
-// Unload budget for the background pools (AUDIT-029). Long jobs poll
-// shouldExit() between requests of at most 3 s (CopilotServiceJobs), short
-// jobs bound each request by kShortJobTimeoutMs; both budgets cover that
-// worst case so ~ThreadPool never reaches its force-kill path in the host.
-constexpr int kLongJobUnloadBudgetMs = 8000;
-constexpr int kShortJobUnloadBudgetMs = 4000;
+// Unload budget (AUDIT-029, HIGH-03): long jobs poll shouldExit() between
+// requests of at most 3 s (CopilotServiceJobs), short jobs bound each request
+// by kShortJobTimeoutMs, so a cooperative job ends well inside it. One
+// deadline covers every wait; a pool still busy at the deadline is leaked
+// with the module pinned rather than force-killed inside the host.
+std::atomic<int> unloadBudgetOverrideMs{0};
+// MED-18: the version hint of every parameter in the layout (see
+// createParameterLayout). Not part of any id.
+constexpr int kParameterVersionHint = 1;
+
+// LOW-01: added to the plugin's own tail (latency + compressor release).
+constexpr double kOwnTailMarginSeconds = 0.05;
+
+// The transport worker's in-flight HTTP call has a 1 s timeout; it gets at
+// least this long even when the pools used up the shared budget.
+constexpr int kTransportMinStopMs = 1500;
+
+// CRIT-04: plugins the user loaded or confirmed (process-wide; persisted).
+struct ApprovedPluginStore {
+    std::mutex mutex;
+    juce::StringArray paths;
+    bool loaded = false;
+    juce::File fileOverride;
+};
+ApprovedPluginStore& approvedPluginStore()
+{
+    static ApprovedPluginStore store;
+    return store;
+}
+juce::File approvedPluginListFile(const ApprovedPluginStore& store)
+{
+    if (store.fileOverride != juce::File()) return store.fileOverride;
+    return juce::File(juce::String(juce::CharPointer_UTF8(khensu::AppPaths::dataDirectory().c_str())))
+        .getChildFile("copilot_approved_plugins.txt");
+}
+/// Caller holds store.mutex.
+void loadApprovedPluginsLocked(ApprovedPluginStore& store)
+{
+    if (store.loaded) return;
+    store.loaded = true;
+    const auto file = approvedPluginListFile(store);
+    if (!file.existsAsFile()) return;
+    juce::StringArray lines;
+    file.readLines(lines);
+    for (const auto& line : lines)
+        if (line.trim().isNotEmpty()) store.paths.addIfNotAlreadyThere(line.trim());
+}
+
+// CRIT-02: a linear pass over the state's XML text before the recursive
+// parser sees it: nesting depth and element count, ignoring comments, CDATA,
+// processing instructions, DOCTYPEs and quoted attribute values. "" when the
+// text is within bounds, else why it is not.
+juce::String checkStateXmlShape(const char* text, size_t length, int maxDepth, int maxElements)
+{
+    constexpr size_t npos = static_cast<size_t>(-1);
+    const auto startsWith = [text, length](size_t at, const char* s) {
+        const size_t n = std::strlen(s);
+        return at + n <= length && std::memcmp(text + at, s, n) == 0;
+    };
+    const auto find = [text, length](size_t from, const char* s) {
+        const size_t n = std::strlen(s);
+        for (size_t k = from; k + n <= length; ++k)
+            if (std::memcmp(text + k, s, n) == 0) return k;
+        return static_cast<size_t>(-1);
+    };
+    int depth = 0;
+    int elements = 0;
+    size_t i = 0;
+    while (i < length) {
+        const char c = text[i];
+        if (c == '\0') break; // copyXmlToBinary's terminator
+        if (c != '<') {
+            ++i;
+            continue;
+        }
+        if (startsWith(i, "<!--")) {
+            const auto end = find(i + 4, "-->");
+            if (end == npos) return "an unterminated comment";
+            i = end + 3;
+            continue;
+        }
+        if (startsWith(i, "<![CDATA[")) {
+            const auto end = find(i + 9, "]]>");
+            if (end == npos) return "an unterminated CDATA section";
+            i = end + 3;
+            continue;
+        }
+        if (startsWith(i, "<?")) {
+            const auto end = find(i + 2, "?>");
+            if (end == npos) return "an unterminated processing instruction";
+            i = end + 2;
+            continue;
+        }
+        if (startsWith(i, "<!")) { // DOCTYPE, possibly with an internal subset
+            int brackets = 0;
+            size_t k = i + 2;
+            for (; k < length; ++k) {
+                if (text[k] == '[')
+                    ++brackets;
+                else if (text[k] == ']')
+                    --brackets;
+                else if (text[k] == '>' && brackets <= 0)
+                    break;
+            }
+            if (k >= length) return "an unterminated declaration";
+            i = k + 1;
+            continue;
+        }
+        if (startsWith(i, "</")) {
+            if (--depth < 0) return "a closing tag without an opening one";
+            const auto end = find(i + 2, ">");
+            if (end == npos) return "an unterminated closing tag";
+            i = end + 1;
+            continue;
+        }
+        // An opening tag: count it, then skip to its '>' (quotes may hold '>').
+        ++elements;
+        if (++depth > maxDepth) return "XML nested deeper than " + juce::String(maxDepth) + " levels";
+        if (elements > maxElements) return "more than " + juce::String(maxElements) + " XML elements";
+        char quote = 0;
+        size_t k = i + 1;
+        for (; k < length; ++k) {
+            const char t = text[k];
+            if (quote != 0) {
+                if (t == quote) quote = 0;
+            } else if (t == '"' || t == '\'') {
+                quote = t;
+            } else if (t == '>') {
+                break;
+            }
+        }
+        if (k >= length) return "an unterminated tag";
+        if (text[k - 1] == '/') --depth; // <empty/>
+        i = k + 1;
+    }
+    return {};
+}
 
 // Instance ids live in this process (PLG-04). A restored id that another live
 // instance already uses (the host duplicated a track, copying its state) must
@@ -54,6 +190,9 @@ const juce::Identifier kBoundSessionProp{"khensuBoundSession"}; // WF-8
 const juce::Identifier kViewCompactProp{"khensuViewCompact"};
 const juce::Identifier kViewSizeProp{"khensuViewSize"};
 const juce::Identifier kViewTabProp{"khensuViewTab"};
+// LOW-16: the free-resized editor size (optional; absent in older states).
+const juce::Identifier kViewWidthProp{"khensuViewWidth"};
+const juce::Identifier kViewHeightProp{"khensuViewHeight"};
 const juce::Identifier kProgramProp{"khensuProgram"};
 const juce::Identifier kPresetNameProp{"khensuPresetName"};
 const juce::Identifier kSnapActiveProp{"khensuSnapActive"};
@@ -128,9 +267,10 @@ KhensuCopilotProcessor::KhensuCopilotProcessor()
     transportController_.setInstanceId(instanceId_);
 
     // A hosted plugin re-reporting its latency (possibly from its own audio
-    // callback) re-reports ours from the message thread (AUDIT-026).
-    // triggerAsyncUpdate posts a preallocated message - no allocation here.
-    hostedPlugins_.setLatencyChangedCallback([this] { triggerAsyncUpdate(); });
+    // callback) re-reports ours from the message thread (AUDIT-026). Off the
+    // message thread only a flag is set (MED-01): no message is posted from
+    // an audio callback.
+    hostedPlugins_.setLatencyChangedCallback([this] { requestAsyncWork(); });
 
     pHpfOn_ = apvts_.getRawParameterValue(ParamIDs::hpfOn);
     pHpfFreq_ = apvts_.getRawParameterValue(ParamIDs::hpfFreq);
@@ -174,6 +314,9 @@ KhensuCopilotProcessor::KhensuCopilotProcessor()
     pFixAmount_ = apvts_.getRawParameterValue(ParamIDs::fixAmount);
     pAbBlend_ = apvts_.getRawParameterValue(ParamIDs::abBlend);
     pLimLink_ = apvts_.getRawParameterValue(ParamIDs::limLink);
+    pSatOversampling_ = apvts_.getRawParameterValue(ParamIDs::satOversampling);
+    if (pSatOversampling_ != nullptr)
+        satOversamplingForDsp_.store(pSatOversampling_->load(std::memory_order_relaxed), std::memory_order_relaxed);
 
     // Any change to an AI-set parameter that did not come from setParamFromAI
     // clears its AI dot (PLG-20): typed values, arrow keys, host automation
@@ -198,6 +341,13 @@ KhensuCopilotProcessor::KhensuCopilotProcessor()
     for (const char* id : kDspParamIds)
         if (auto* parameter = apvts_.getParameter(id)) snapshotParams_.push_back(parameter);
     if (auto* mix = apvts_.getParameter(ParamIDs::chainMix)) snapshotParams_.push_back(mix);
+    // MED-06: user-facing controls outside kDspParamIds (which also drives
+    // the AI dots and Apply all), so a snapshot, a preset and a factory
+    // program carry them too. Appended last: a saved snapshot string or
+    // preset without them still parses.
+    firstLateSnapshotParam_ = snapshotParams_.size();
+    for (const char* id : {ParamIDs::eqVintage, ParamIDs::satOversampling, ParamIDs::limLink})
+        if (auto* parameter = apvts_.getParameter(id)) snapshotParams_.push_back(parameter);
     for (const auto& preset : copilot::presets::factoryPresets()) {
         std::vector<std::pair<juce::RangedAudioParameter*, float>> values;
         for (auto* parameter : snapshotParams_) {
@@ -283,7 +433,9 @@ KhensuCopilotProcessor::KhensuCopilotProcessor()
     dspParams.satCurve = apvts_.getRawParameterValue(ParamIDs::satCurve);
     dspParams.satSoftClip = apvts_.getRawParameterValue(ParamIDs::satSoftClip);
     dspParams.satAutoGain = apvts_.getRawParameterValue(ParamIDs::satAutoGain);
-    dspParams.satOversampling = apvts_.getRawParameterValue(ParamIDs::satOversampling);
+    // LOW-04: the DSP reads the processor's copy, which holds still during an
+    // offline render (see satOversamplingForDsp_).
+    dspParams.satOversampling = &satOversamplingForDsp_;
     correctiveDsp_.bindParameters(dspParams);
 
     // Transport sync: owned worker POSTs playhead + meter state at ~5 Hz so the
@@ -295,11 +447,13 @@ KhensuCopilotProcessor::KhensuCopilotProcessor()
     // Retirement reaper (audit ARCH-04): frees retired chain snapshots from
     // the message thread instead of waiting for the next chain mutation.
     startTimer(kReaperPeriodMs);
+    // MED-01: work requested off the message thread, polled here.
+    asyncPollTimer_.startTimerHz(kAsyncPollHz);
 }
 
 KhensuCopilotProcessor::~KhensuCopilotProcessor()
 {
-    plugincrash::release();
+    asyncPollTimer_.stopTimer();
     stopTimer();
     referenceCancel_->store(true, std::memory_order_release); // ENH-10: a decode in flight is dropped
     fixAutomationTimer_.stopTimer();
@@ -316,25 +470,50 @@ KhensuCopilotProcessor::~KhensuCopilotProcessor()
         instanceIdRegistry().erase(instanceId_);
     }
 
-    // Join editor background jobs before members go (audit H3, AUDIT-029).
-    // Signal BOTH pools first so long and short jobs wind down in parallel,
-    // then wait for each within its budget. Every long job polls
-    // ThreadPoolJob::shouldExit() between <= 3 s requests and cancels its
-    // service-side job; short jobs use <= 2.5 s requests - so the waits end
-    // well inside the budget instead of ~ThreadPool killing a host thread.
-    backgroundPool_.removeAllJobs(true, 0);
-    shortJobPool_.removeAllJobs(true, 0);
-    if (!backgroundPool_.removeAllJobs(true, kLongJobUnloadBudgetMs))
-        juce::Logger::writeToLog("Khensu Copilot: a long background job did not stop within the unload budget");
-    if (!shortJobPool_.removeAllJobs(true, kShortJobUnloadBudgetMs))
-        juce::Logger::writeToLog("Khensu Copilot: a short background job did not stop within the unload budget");
+    // Join editor background jobs before members go (audit H3, AUDIT-029,
+    // HIGH-03). Signal BOTH pools and the transport worker first so they all
+    // wind down in parallel, then wait for them against ONE deadline. Every
+    // long job polls ThreadPoolJob::shouldExit() between <= 3 s requests and
+    // cancels its service-side job; short jobs use <= 2.5 s requests - so a
+    // cooperative job ends well inside the budget. A pool whose job ignores
+    // shouldExit() past the deadline is leaked with the module pinned: its
+    // thread finishes the job and idles for the rest of the process, instead
+    // of ~ThreadPool force-killing a host thread that may hold a heap, WinINet
+    // or SQLite lock.
+    backgroundPool_->removeAllJobs(true, 0);
+    shortJobPool_->removeAllJobs(true, 0);
+    transportController_.signalThreadShouldExit();
+    transportController_.notify();
+    const int budgetMs = unloadBudgetOverrideMs.load(std::memory_order_relaxed) > 0
+                             ? unloadBudgetOverrideMs.load(std::memory_order_relaxed)
+                             : kUnloadBudgetMs;
+    const auto deadline = juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(budgetMs);
+    const auto remainingMs = [deadline] {
+        const auto now = juce::Time::getMillisecondCounter();
+        return now >= deadline ? 0 : static_cast<int>(deadline - now);
+    };
+    for (auto* pool : {&backgroundPool_, &shortJobPool_}) {
+        if ((*pool)->removeAllJobs(true, remainingMs())) {
+            pool->reset(); // idle threads stop at once
+            continue;
+        }
+        juce::Logger::writeToLog("Khensu Copilot: a background job did not stop within the unload budget; "
+                                 "leaving its thread to finish instead of killing it");
+        pinPluginModuleForProcessLifetime();
+        juce::ignoreUnused(pool->release()); // intentional leak: never ~ThreadPool's force-kill
+    }
 
-    // Join the sync worker before members are destroyed. The worker's wait()
-    // is interrupted by stopThread's notify; an in-flight HTTP call has a 1 s
-    // timeout, so 4 s covers the worst case.
-    transportController_.stopThread(4000);
+    // Join the sync worker before members are destroyed (it is a member, so
+    // it cannot be leaked). Its wait() was interrupted above; an in-flight
+    // HTTP call has a 1 s timeout.
+    transportController_.stopThread(juce::jmax(remainingMs(), kTransportMinStopMs));
 
     if (liveProcessorInstances.fetch_sub(1) == 1) ipc::HttpServiceBridge::shutdownBackgroundWorkers();
+
+    // LAST: the crash handler stays installed until every pool and thread
+    // above has stopped (or been leaked), so a crash during the teardown is
+    // still reported.
+    plugincrash::release();
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout KhensuCopilotProcessor::createParameterLayout()
@@ -350,77 +529,92 @@ juce::AudioProcessorValueTreeState::ParameterLayout KhensuCopilotProcessor::crea
     const auto logAttributes = juce::AudioParameterFloatAttributes()
                                    .withStringFromValueFunction([](float v, int) { return juce::String(v, 2); })
                                    .withValueFromStringFunction([](const juce::String& t) { return t.getFloatValue(); });
+    // LOW-22: units for host automation lanes and generic editors. A label
+    // is shown beside the value text; it changes no id, range or state.
+    // (Percent parameters already print "%" in their text.)
+    const auto hzAttributes = logAttributes.withLabel("Hz");
+    const auto msAttributes = logAttributes.withLabel("ms");
+    const auto dbAttributes = juce::AudioParameterFloatAttributes().withLabel("dB");
 
-    layout.add(std::make_unique<BoolParam>(ParamIDs::hpfOn, "HPF On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::hpfFreq, "HPF Freq", logRange(20.0f, 1000.0f), 80.0f, logAttributes));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::lpfOn, "LPF On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::lpfFreq, "LPF Freq", logRange(1000.0f, 20000.0f), 18000.0f, logAttributes));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::eqOn, "EQ On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::eqFreq, "EQ Freq", logRange(60.0f, 16000.0f), 1000.0f, logAttributes));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::eqGainDb, "EQ Gain",
-                                            juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f));
+    // MED-18: every parameter carries a version hint (AU requires one; JUCE
+    // asserts without it). The hint never enters a parameter's id: the VST3
+    // wrapper hashes the string id (VST3ClientExtensions::convertJuceParameterId),
+    // clap-juce-extensions hashes it too (generateClapIDForJuceParam), and the
+    // saved state keys PARAM nodes by it - so VST3/CLAP ids and old projects
+    // are unchanged. Every parameter that exists before the first AU release
+    // is 1; one appended after that release takes the next number.
+    const auto pid = [](const char* id) { return juce::ParameterID{id, kParameterVersionHint}; };
+
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::hpfOn), "HPF On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::hpfFreq), "HPF Freq", logRange(20.0f, 1000.0f), 80.0f, hzAttributes));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::lpfOn), "LPF On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::lpfFreq), "LPF Freq", logRange(1000.0f, 20000.0f), 18000.0f, hzAttributes));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::eqOn), "EQ On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::eqFreq), "EQ Freq", logRange(60.0f, 16000.0f), 1000.0f, hzAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::eqGainDb), "EQ Gain",
+                                            juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, dbAttributes));
     layout.add(
-        std::make_unique<FloatParam>(ParamIDs::eqQ, "EQ Q", juce::NormalisableRange<float>(0.3f, 8.0f, 0.01f), 1.0f));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::eq2On, "EQ2 On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::eq2Freq, "EQ2 Freq", logRange(60.0f, 16000.0f), 1000.0f, logAttributes));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::eq2GainDb, "EQ2 Gain",
-                                            juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f));
+        std::make_unique<FloatParam>(pid(ParamIDs::eqQ), "EQ Q", juce::NormalisableRange<float>(0.3f, 8.0f, 0.01f), 1.0f));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::eq2On), "EQ2 On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::eq2Freq), "EQ2 Freq", logRange(60.0f, 16000.0f), 1000.0f, hzAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::eq2GainDb), "EQ2 Gain",
+                                            juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, dbAttributes));
     layout.add(
-        std::make_unique<FloatParam>(ParamIDs::eq2Q, "EQ2 Q", juce::NormalisableRange<float>(0.3f, 8.0f, 0.01f), 1.0f));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::eq3On, "EQ3 On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::eq3Freq, "EQ3 Freq", logRange(60.0f, 16000.0f), 1000.0f, logAttributes));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::eq3GainDb, "EQ3 Gain",
-                                            juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f));
+        std::make_unique<FloatParam>(pid(ParamIDs::eq2Q), "EQ2 Q", juce::NormalisableRange<float>(0.3f, 8.0f, 0.01f), 1.0f));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::eq3On), "EQ3 On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::eq3Freq), "EQ3 Freq", logRange(60.0f, 16000.0f), 1000.0f, hzAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::eq3GainDb), "EQ3 Gain",
+                                            juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, dbAttributes));
     layout.add(
-        std::make_unique<FloatParam>(ParamIDs::eq3Q, "EQ3 Q", juce::NormalisableRange<float>(0.3f, 8.0f, 0.01f), 1.0f));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::compOn, "Comp On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::compThreshDb, "Comp Threshold",
-                                            juce::NormalisableRange<float>(-48.0f, 0.0f, 0.1f), -18.0f));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::compRatio, "Comp Ratio",
+        std::make_unique<FloatParam>(pid(ParamIDs::eq3Q), "EQ3 Q", juce::NormalisableRange<float>(0.3f, 8.0f, 0.01f), 1.0f));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::compOn), "Comp On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::compThreshDb), "Comp Threshold",
+                                            juce::NormalisableRange<float>(-48.0f, 0.0f, 0.1f), -18.0f, dbAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::compRatio), "Comp Ratio",
                                             juce::NormalisableRange<float>(1.0f, 20.0f, 0.1f), 4.0f));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::compAttackMs, "Comp Attack", logRange(0.1f, 200.0f), 5.0f, logAttributes));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::compReleaseMs, "Comp Release", logRange(5.0f, 1000.0f), 100.0f, logAttributes));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::compMultiband, "Comp Multiband", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::compLowThreshDb, "Comp Low Threshold",
-                                            juce::NormalisableRange<float>(-48.0f, 0.0f, 0.1f), -18.0f));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::compMidThreshDb, "Comp Mid Threshold",
-                                            juce::NormalisableRange<float>(-48.0f, 0.0f, 0.1f), -18.0f));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::compHighThreshDb, "Comp High Threshold",
-                                            juce::NormalisableRange<float>(-48.0f, 0.0f, 0.1f), -18.0f));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::crossoverLowFreq, "Crossover Low Freq", logRange(20.0f, 1000.0f),
-                                            200.0f, logAttributes));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::crossoverHighFreq, "Crossover High Freq",
-                                            logRange(1000.0f, 20000.0f), 2500.0f, logAttributes));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::outGainDb, "Output Gain",
-                                            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::limOn, "Limiter On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::limThreshDb, "Limiter Threshold",
-                                            juce::NormalisableRange<float>(-12.0f, 0.0f, 0.1f), -1.0f));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::compAttackMs), "Comp Attack", logRange(0.1f, 200.0f), 5.0f, msAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::compReleaseMs), "Comp Release", logRange(5.0f, 1000.0f), 100.0f, msAttributes));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::compMultiband), "Comp Multiband", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::compLowThreshDb), "Comp Low Threshold",
+                                            juce::NormalisableRange<float>(-48.0f, 0.0f, 0.1f), -18.0f, dbAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::compMidThreshDb), "Comp Mid Threshold",
+                                            juce::NormalisableRange<float>(-48.0f, 0.0f, 0.1f), -18.0f, dbAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::compHighThreshDb), "Comp High Threshold",
+                                            juce::NormalisableRange<float>(-48.0f, 0.0f, 0.1f), -18.0f, dbAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::crossoverLowFreq), "Crossover Low Freq", logRange(20.0f, 1000.0f),
+                                            200.0f, hzAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::crossoverHighFreq), "Crossover High Freq",
+                                            logRange(1000.0f, 20000.0f), 2500.0f, hzAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::outGainDb), "Output Gain",
+                                            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, dbAttributes));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::limOn), "Limiter On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::limThreshDb), "Limiter Threshold",
+                                            juce::NormalisableRange<float>(-12.0f, 0.0f, 0.1f), -1.0f, dbAttributes));
     // Chain-level dry/wet - 1.0 = fully processed. Lower values blend the
     // untouched input back in (true parallel processing: the chain is
     // zero-latency, so dry and wet stay sample-aligned).
-    layout.add(std::make_unique<FloatParam>(ParamIDs::chainMix, "Chain Mix",
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::chainMix), "Chain Mix",
                                             juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::bypass, "Global Bypass", false));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::bypass), "Global Bypass", false));
 
     // ---- State v3 (OVH-8): appended, so a v2 project loads them at defaults.
     const juce::StringArray shapes{"Bell", "Low shelf", "High shelf"};
-    layout.add(std::make_unique<juce::AudioParameterChoice>(ParamIDs::eqType, "EQ Shape", shapes, 0));
-    layout.add(std::make_unique<juce::AudioParameterChoice>(ParamIDs::eq2Type, "EQ2 Shape", shapes, 0));
-    layout.add(std::make_unique<juce::AudioParameterChoice>(ParamIDs::eq3Type, "EQ3 Shape", shapes, 0));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::deessOn, "De-esser On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::deessFreq, "De-esser Freq", logRange(2000.0f, 12000.0f), 6500.0f,
-                                            logAttributes));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::deessThreshDb, "De-esser Threshold",
-                                            juce::NormalisableRange<float>(-60.0f, 0.0f, 0.1f), -30.0f));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::deessRangeDb, "De-esser Range",
-                                            juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 6.0f));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(pid(ParamIDs::eqType), "EQ Shape", shapes, 0));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(pid(ParamIDs::eq2Type), "EQ2 Shape", shapes, 0));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(pid(ParamIDs::eq3Type), "EQ3 Shape", shapes, 0));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::deessOn), "De-esser On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::deessFreq), "De-esser Freq", logRange(2000.0f, 12000.0f), 6500.0f,
+                                            hzAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::deessThreshDb), "De-esser Threshold",
+                                            juce::NormalisableRange<float>(-60.0f, 0.0f, 0.1f), -30.0f, dbAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::deessRangeDb), "De-esser Range",
+                                            juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 6.0f, dbAttributes));
     // Percent text that round-trips exactly (clap-validator param-conversions).
     const auto percentAttributes =
         juce::AudioParameterFloatAttributes()
             .withStringFromValueFunction([](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + " %"; })
             .withValueFromStringFunction([](const juce::String& t) { return t.getFloatValue() / 100.0f; });
-    layout.add(std::make_unique<FloatParam>(ParamIDs::fixAmount, "Fix Amount",
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::fixAmount), "Fix Amount",
                                             juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f, percentAttributes));
 
     // ---- State v5 (STU-10): appended after fix_amount - no earlier id,
@@ -432,81 +626,81 @@ juce::AudioProcessorValueTreeState::ParameterLayout KhensuCopilotProcessor::crea
     };
     for (int b = 3; b < mixerchain::kNumEqBands; ++b) {
         const auto& ids = mixerchain::kEqBandParamIds[b];
-        layout.add(std::make_unique<BoolParam>(ids.on, bandName(ids.number, "On"), false));
-        layout.add(std::make_unique<FloatParam>(ids.freq, bandName(ids.number, "Freq"), logRange(60.0f, 16000.0f), 1000.0f,
-                                                logAttributes));
-        layout.add(std::make_unique<FloatParam>(ids.gain, bandName(ids.number, "Gain"),
-                                                juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f));
-        layout.add(std::make_unique<FloatParam>(ids.q, bandName(ids.number, "Q"),
+        layout.add(std::make_unique<BoolParam>(pid(ids.on), bandName(ids.number, "On"), false));
+        layout.add(std::make_unique<FloatParam>(pid(ids.freq), bandName(ids.number, "Freq"), logRange(60.0f, 16000.0f), 1000.0f,
+                                                hzAttributes));
+        layout.add(std::make_unique<FloatParam>(pid(ids.gain), bandName(ids.number, "Gain"),
+                                                juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, dbAttributes));
+        layout.add(std::make_unique<FloatParam>(pid(ids.q), bandName(ids.number, "Q"),
                                                 juce::NormalisableRange<float>(0.3f, 8.0f, 0.01f), 1.0f));
-        layout.add(std::make_unique<juce::AudioParameterChoice>(ids.type, bandName(ids.number, "Shape"), shapes, 0));
+        layout.add(std::make_unique<juce::AudioParameterChoice>(pid(ids.type), bandName(ids.number, "Shape"), shapes, 0));
     }
     const juce::StringArray kinds{"Shape", "Notch", "High-pass", "Low-pass"};
     const juce::StringArray channelModes{"Stereo", "Mid", "Side"};
     for (const auto& ids : mixerchain::kEqBandParamIds) {
-        layout.add(std::make_unique<juce::AudioParameterChoice>(ids.kind, bandName(ids.number, "Filter"), kinds, 0));
-        layout.add(std::make_unique<juce::AudioParameterChoice>(ids.mode, bandName(ids.number, "Channels"), channelModes, 0));
-        layout.add(std::make_unique<BoolParam>(ids.dynOn, bandName(ids.number, "Dynamic"), false));
-        layout.add(std::make_unique<FloatParam>(ids.dynThreshDb, bandName(ids.number, "Dyn Threshold"),
-                                                juce::NormalisableRange<float>(-60.0f, 0.0f, 0.1f), -30.0f));
-        layout.add(std::make_unique<FloatParam>(ids.dynRangeDb, bandName(ids.number, "Dyn Range"),
-                                                juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 6.0f));
-        layout.add(std::make_unique<FloatParam>(ids.dynAttackMs, bandName(ids.number, "Dyn Attack"), logRange(0.1f, 200.0f),
-                                                5.0f, logAttributes));
-        layout.add(std::make_unique<FloatParam>(ids.dynReleaseMs, bandName(ids.number, "Dyn Release"),
-                                                logRange(5.0f, 2000.0f), 120.0f, logAttributes));
+        layout.add(std::make_unique<juce::AudioParameterChoice>(pid(ids.kind), bandName(ids.number, "Filter"), kinds, 0));
+        layout.add(std::make_unique<juce::AudioParameterChoice>(pid(ids.mode), bandName(ids.number, "Channels"), channelModes, 0));
+        layout.add(std::make_unique<BoolParam>(pid(ids.dynOn), bandName(ids.number, "Dynamic"), false));
+        layout.add(std::make_unique<FloatParam>(pid(ids.dynThreshDb), bandName(ids.number, "Dyn Threshold"),
+                                                juce::NormalisableRange<float>(-60.0f, 0.0f, 0.1f), -30.0f, dbAttributes));
+        layout.add(std::make_unique<FloatParam>(pid(ids.dynRangeDb), bandName(ids.number, "Dyn Range"),
+                                                juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 6.0f, dbAttributes));
+        layout.add(std::make_unique<FloatParam>(pid(ids.dynAttackMs), bandName(ids.number, "Dyn Attack"), logRange(0.1f, 200.0f),
+                                                5.0f, msAttributes));
+        layout.add(std::make_unique<FloatParam>(pid(ids.dynReleaseMs), bandName(ids.number, "Dyn Release"),
+                                                logRange(5.0f, 2000.0f), 120.0f, msAttributes));
     }
-    layout.add(std::make_unique<BoolParam>(ParamIDs::tsOn, "Transient On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::tsAttackDb, "Transient Attack Gain",
-                                            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::tsSustainDb, "Transient Sustain Gain",
-                                            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::tsAttackMs, "Transient Attack", logRange(1.0f, 50.0f), 3.0f,
-                                            logAttributes));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::tsReleaseMs, "Transient Release", logRange(20.0f, 1000.0f), 200.0f,
-                                            logAttributes));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::satOn, "Saturation On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::satDriveDb, "Saturation Drive",
-                                            juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 6.0f));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::satWarmth, "Saturation Warmth",
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::tsOn), "Transient On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::tsAttackDb), "Transient Attack Gain",
+                                            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, dbAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::tsSustainDb), "Transient Sustain Gain",
+                                            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, dbAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::tsAttackMs), "Transient Attack", logRange(1.0f, 50.0f), 3.0f,
+                                            msAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::tsReleaseMs), "Transient Release", logRange(20.0f, 1000.0f), 200.0f,
+                                            msAttributes));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::satOn), "Saturation On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::satDriveDb), "Saturation Drive",
+                                            juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 6.0f, dbAttributes));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::satWarmth), "Saturation Warmth",
                                             juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.5f, percentAttributes));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::satMix, "Saturation Mix",
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::satMix), "Saturation Mix",
                                             juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f, percentAttributes));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::satTrimDb, "Saturation Trim",
-                                            juce::NormalisableRange<float>(-24.0f, 6.0f, 0.1f), 0.0f));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::bassMonoOn, "Bass Mono On", false));
-    layout.add(std::make_unique<FloatParam>(ParamIDs::bassMonoFreq, "Bass Mono Freq", logRange(40.0f, 300.0f), 120.0f,
-                                            logAttributes));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::widthOn, "Width On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::satTrimDb), "Saturation Trim",
+                                            juce::NormalisableRange<float>(-24.0f, 6.0f, 0.1f), 0.0f, dbAttributes));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::bassMonoOn), "Bass Mono On", false));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::bassMonoFreq), "Bass Mono Freq", logRange(40.0f, 300.0f), 120.0f,
+                                            hzAttributes));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::widthOn), "Width On", false));
     // STU-16: x0-5 (was x0-2): undoing a side cut to a fifth needs up to x5.
     // Skewed so unity stays at the centre of the knob and of a host's
     // automation lane; the state stores real values, so no migration.
     auto widthRange = juce::NormalisableRange<float>(0.0f, mixerchain::kMaxStereoWidth, 0.01f);
     widthRange.setSkewForCentre(1.0f);
-    layout.add(std::make_unique<FloatParam>(ParamIDs::widthAmount, "Width", widthRange, 1.0f));
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::widthAmount), "Width", widthRange, 1.0f));
     // ---- State v6: the A/B blend (monitoring), appended so no earlier
     // parameter moves. A v5 state loads it at its default 1 (= B, the
     // processed output), which is how v5 sounded - no migration needed.
-    layout.add(std::make_unique<FloatParam>(ParamIDs::abBlend, "A/B Blend",
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::abBlend), "A/B Blend",
                                             juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f, percentAttributes));
     // ---- State v6 (MH-1): the EQ bands' design - off = the matched design
     // (keeps a bell's shape up to Nyquist), on = the RBJ cookbook biquad every
     // band ran up to v5. migrateState turns it on for a v5 state.
-    layout.add(std::make_unique<BoolParam>(ParamIDs::eqVintage, "EQ Vintage Curve", false));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::eqVintage), "EQ Vintage Curve", false));
     // ---- State v6: the saturation character (khensu/dsp/SaturationCurves.h)
     // and the live stage's oversampling. Auto gain is on for a new instance;
     // migrateState turns it off for a v5 state, which sounds as it did.
     layout.add(std::make_unique<juce::AudioParameterChoice>(
-        ParamIDs::satCurve, "Saturation Curve",
+        pid(ParamIDs::satCurve), "Saturation Curve",
         juce::StringArray{"Classic", "Pure 2nd", "2nd-dominant", "Balanced 2nd+3rd", "Odd only"}, 0));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::satSoftClip, "Saturation Soft Clip", false));
-    layout.add(std::make_unique<BoolParam>(ParamIDs::satAutoGain, "Saturation Auto Gain", true));
-    layout.add(std::make_unique<juce::AudioParameterChoice>(ParamIDs::satOversampling, "Saturation Oversampling",
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::satSoftClip), "Saturation Soft Clip", false));
+    layout.add(std::make_unique<BoolParam>(pid(ParamIDs::satAutoGain), "Saturation Auto Gain", true));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(pid(ParamIDs::satOversampling), "Saturation Oversampling",
                                                             juce::StringArray{"Off", "2x", "4x"}, 0));
     // The output limiter's stereo link, appended last so no parameter moves.
     // 100 % (the default) is the fully linked limiter every earlier state
     // ran, so an old project sounds as it did.
-    layout.add(std::make_unique<FloatParam>(ParamIDs::limLink, "Limiter Stereo Link",
+    layout.add(std::make_unique<FloatParam>(pid(ParamIDs::limLink), "Limiter Stereo Link",
                                             juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f, percentAttributes));
     return layout;
 }
@@ -597,12 +791,12 @@ void KhensuCopilotProcessor::adjustOutGainFromAi(float deltaDb)
 
 void KhensuCopilotProcessor::parameterValueChanged(int parameterIndex, float)
 {
-    // Any thread (host automation arrives on the audio thread): atomics and
-    // a preallocated async message only.
+    // Any thread (host automation arrives on the audio thread): atomics
+    // only - off the message thread no message is posted (MED-01).
     if (parameterIndex == fixAmountParamIndex_ && fixAmountParamIndex_ >= 0) {
         if (liveFixActive_.load(std::memory_order_acquire) && !restoringState_.load(std::memory_order_acquire)) {
             pendingFixReapply_.store(true, std::memory_order_release);
-            triggerAsyncUpdate();
+            requestAsyncWork();
         }
         return;
     }
@@ -621,7 +815,35 @@ void KhensuCopilotProcessor::markNonParameterStateChanged() noexcept
         return;
     }
     pendingNonParameterChange_.store(true, std::memory_order_release);
-    triggerAsyncUpdate();
+    requestAsyncWork();
+}
+
+void KhensuCopilotProcessor::requestAsyncWork() noexcept
+{
+    // MED-01: triggerAsyncUpdate() posts to the OS message queue under JUCE's
+    // queue lock (and may grow it), so it is only used on the message thread.
+    // Anywhere else - the audio thread above all - a flag is set, and
+    // asyncPollTimer_ picks it up within one poll period.
+    if (juce::MessageManager::existsAndIsCurrentThread())
+        triggerAsyncUpdate();
+    else
+        asyncWorkPending_.store(true, std::memory_order_release);
+}
+
+void KhensuCopilotProcessor::pollAsyncWork()
+{
+    if (asyncWorkPending_.exchange(false, std::memory_order_acq_rel)) {
+        handleAsyncUpdate();
+        return;
+    }
+    // MED-17: a live-fix re-apply held back during an offline render runs
+    // once the render is over.
+    if (pendingFixReapply_.load(std::memory_order_acquire) && !isNonRealtime()) handleAsyncUpdate();
+}
+
+void KhensuCopilotProcessor::setUnloadBudgetMsForTesting(int ms) noexcept
+{
+    unloadBudgetOverrideMs.store(juce::jmax(0, ms), std::memory_order_relaxed);
 }
 
 void KhensuCopilotProcessor::setMixHubRoleOverride(const juce::String& role)
@@ -694,23 +916,23 @@ void KhensuCopilotProcessor::migrateState(juce::ValueTree& state, int fromVersio
     }
     // v5 -> v6 (MH-1): the EQ bands moved to the matched design; a project
     // saved before keeps the cookbook curve it was mixed with.
+    // MED-05: a value is only written when its PARAM node is ABSENT - a
+    // genuine v5 build never wrote these nodes. A node that is there came
+    // from a v6+ build and holds the user's choice; it is there when a v6
+    // project was re-saved by an older build (which keeps unknown PARAM
+    // nodes but stamps its own, lower, version), and must not be reset.
     if (fromVersion < 6) {
-        auto vintage = state.getChildWithProperty("id", juce::String(ParamIDs::eqVintage));
-        if (!vintage.isValid()) {
-            vintage = juce::ValueTree("PARAM");
-            vintage.setProperty("id", juce::String(ParamIDs::eqVintage), nullptr);
-            state.appendChild(vintage, nullptr);
-        }
-        vintage.setProperty("value", 1.0f, nullptr);
+        const auto addIfAbsent = [&state](const char* id, float value) {
+            if (state.getChildWithProperty("id", juce::String(id)).isValid()) return;
+            juce::ValueTree node("PARAM");
+            node.setProperty("id", juce::String(id), nullptr);
+            node.setProperty("value", value, nullptr);
+            state.appendChild(node, nullptr);
+        };
+        addIfAbsent(ParamIDs::eqVintage, 1.0f);
         // v5 -> v6: the saturation's drive raised its level; keep it doing so
         // (auto gain off) for a project saved before.
-        auto autoGain = state.getChildWithProperty("id", juce::String(ParamIDs::satAutoGain));
-        if (!autoGain.isValid()) {
-            autoGain = juce::ValueTree("PARAM");
-            autoGain.setProperty("id", juce::String(ParamIDs::satAutoGain), nullptr);
-            state.appendChild(autoGain, nullptr);
-        }
-        autoGain.setProperty("value", 0.0f, nullptr);
+        addIfAbsent(ParamIDs::satAutoGain, 0.0f);
     }
     state.setProperty(kStateVersionId, kStateVersion, nullptr);
 }
@@ -731,7 +953,12 @@ void KhensuCopilotProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
     currentSampleRate_ = sampleRate;
     preparedChannels_ = juce::jlimit(1, 2, getTotalNumOutputChannels());
     realtimeTelemetry_.prepareToPlay(sampleRate, preparedChannels_);
+    // LOW-04: a prepare adopts the current oversampling choice, also one held
+    // back during an offline render.
+    if (pSatOversampling_ != nullptr)
+        satOversamplingForDsp_.store(pSatOversampling_->load(std::memory_order_relaxed), std::memory_order_relaxed);
     correctiveDsp_.prepareToPlay(sampleRate, samplesPerBlock, preparedChannels_);
+    chainWasSkipped_ = false;
 
     outputStage_.prepareToPlay(sampleRate, samplesPerBlock, preparedChannels_);
     outputStage_.snapBypass(pBypass_->load(std::memory_order_relaxed) > 0.5f);
@@ -747,12 +974,26 @@ void KhensuCopilotProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
     referencePlayer_.prepare(sampleRate);
     trackStats_.prepare(sampleRate);
     {
-        // A reference resampled for another rate is decoded again for this one.
+        // A reference resampled for another rate is decoded again for this
+        // one - always from the message thread (MED-04): a host that prepares
+        // on another thread used to get no re-decode at all, leaving the
+        // reference silently unplayable until it was loaded again.
         const auto path = getReferencePath();
         const double rate = referencePreparedRate_.load(std::memory_order_acquire);
-        if (path.isNotEmpty() && rate > 0.0 && std::abs(rate - sampleRate) > 0.5
-            && juce::MessageManager::existsAndIsCurrentThread())
-            loadReferenceAsync(juce::File(path));
+        if (path.isNotEmpty() && rate > 0.0 && std::abs(rate - sampleRate) > 0.5) {
+            const auto weakProcessor = weakThis_; // copy; created on the message thread
+            juce::MessageManager::callAsync([weakProcessor, path] {
+                auto* processor = weakProcessor.get();
+                if (processor == nullptr || processor->getReferencePath() != path) return;
+                const double loadedRate = processor->referencePreparedRate_.load(std::memory_order_acquire);
+                const double hostRate = processor->currentSampleRate_;
+                // Already at this rate, or cleared. (A decode still in flight
+                // at the old rate is superseded: loadReferenceAsync bumps the
+                // generation, so its result is dropped.)
+                if (loadedRate <= 0.0 || std::abs(loadedRate - hostRate) <= 0.5) return;
+                processor->loadReferenceAsync(juce::File(path));
+            });
+        }
     }
     updateLatency();
 #if JucePlugin_Enable_ARA
@@ -786,15 +1027,17 @@ void KhensuCopilotProcessor::setNonRealtime(bool isNonRealtime) noexcept
 
 void KhensuCopilotProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& /*midi*/)
 {
-    processBlockInternal(buffer, pBypass_->load(std::memory_order_relaxed) > 0.5f);
+    processBlockInternal(buffer, pBypass_->load(std::memory_order_relaxed) > 0.5f, false);
 }
 
 void KhensuCopilotProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& /*midi*/)
 {
     // Host bypass. JUCE's default passes audio through with ZERO delay while
     // the plugin reports lookahead + hosted latency, so bypassed audio came
-    // out early. Run the latency-aligned bypass path instead.
-    processBlockInternal(buffer, true);
+    // out early. Run the latency-aligned bypass path instead - and leave the
+    // monitoring (reference listening, solo) out of it, so a bypass is
+    // transparent (MED-15).
+    processBlockInternal(buffer, true, true);
 }
 
 juce::AudioProcessorParameter* KhensuCopilotProcessor::getBypassParameter() const
@@ -804,7 +1047,8 @@ juce::AudioProcessorParameter* KhensuCopilotProcessor::getBypassParameter() cons
     return apvts_.getParameter(ParamIDs::bypass);
 }
 
-void KhensuCopilotProcessor::processBlockInternal(juce::AudioBuffer<float>& buffer, bool globalBypass)
+void KhensuCopilotProcessor::processBlockInternal(juce::AudioBuffer<float>& buffer, bool globalBypass,
+                                                  bool hostBypassed)
 {
     // THREAD_CONTEXT(AudioThread) - atomic writes; corrective DSP owns its
     // parameter smoothing and coefficient-update contract.
@@ -812,15 +1056,30 @@ void KhensuCopilotProcessor::processBlockInternal(juce::AudioBuffer<float>& buff
     const int nSamples = buffer.getNumSamples();
     if (nSamples <= 0) return;
 
+    // MED-02: a NaN/Inf from upstream becomes silence BEFORE anything sees
+    // it. Contained only after the hosted chain (as before), it reached the
+    // third-party plugins first, and a stateful one (an IIR, a reverb) kept
+    // emitting NaN - every later block was then cleared, muting the track
+    // for good. It also kept NaN out of a capture's WAV.
+    if (!isBlockFinite(buffer)) {
+        buffer.clear();
+        nonFiniteInputBlocks_.fetch_add(1, std::memory_order_relaxed);
+    }
+
     const auto transport = realtimeTelemetry_.captureHostTransport(*this);
-    // FEAT-7: a capture records what the host sends, before any processing.
-    capture_.process(buffer, transport.playing);
 
 #if JucePlugin_Enable_ARA
-    // ARA (CE-DAW-1): the playback renderer passes the host's audio through
-    // unchanged; the Copilot chain below then runs on it as usual.
+    // ARA (CE-DAW-1): the playback renderer REPLACES the buffer with the
+    // rendered playback regions (silence where none plays) - it no longer
+    // passes the host's audio through; the Copilot chain below then runs on
+    // that audio as usual (ara/KhensuAraDocumentController.*).
     processBlockForARA(buffer, isRealtime(), getPlayHead());
 #endif
+
+    // FEAT-7: a capture records the track's audio before any processing -
+    // after the ARA renderer, so an ARA instance captures its regions, not
+    // the host input the renderer replaced.
+    capture_.process(buffer, transport.playing);
 
     // A host block larger than prepareToPlay advertised is split ONCE here
     // into prepared-size chunks (AUDIT-027): every stage then runs on every
@@ -829,7 +1088,7 @@ void KhensuCopilotProcessor::processBlockInternal(juce::AudioBuffer<float>& buff
     // bypass). The non-owning views use AudioBuffer's inline channel table.
     const int maxBlock = preparedBlockSize_ > 0 ? preparedBlockSize_ : nSamples;
     if (nSamples <= maxBlock) {
-        processChunk(buffer, globalBypass, transport);
+        processChunk(buffer, globalBypass, transport, hostBypassed);
         return;
     }
     for (int start = 0; start < nSamples; start += maxBlock) {
@@ -837,14 +1096,19 @@ void KhensuCopilotProcessor::processBlockInternal(juce::AudioBuffer<float>& buff
                                        juce::jmin(maxBlock, nSamples - start));
         auto chunkTransport = transport;
         chunkTransport.timeSec += static_cast<double>(start) / juce::jmax(1.0, currentSampleRate_);
-        processChunk(chunk, globalBypass, chunkTransport);
+        processChunk(chunk, globalBypass, chunkTransport, hostBypassed);
     }
 }
 
 void KhensuCopilotProcessor::processChunk(juce::AudioBuffer<float>& buffer, bool globalBypass,
-                                          const CopilotRealtimeTelemetry::HostTransport& transport)
+                                          const CopilotRealtimeTelemetry::HostTransport& transport, bool hostBypassed)
 {
     const int nSamples = buffer.getNumSamples();
+    const bool offline = isNonRealtime();
+    // LOW-04: follow the oversampling choice only while rendering in real
+    // time; an offline render keeps the one it started with.
+    if (!offline && pSatOversampling_ != nullptr)
+        satOversamplingForDsp_.store(pSatOversampling_->load(std::memory_order_relaxed), std::memory_order_relaxed);
     // Offline renders always output the processed side (PLG-12).
     const int abMode = getEffectiveAbMode();
     outputStage_.captureDry(buffer, abMode);
@@ -852,27 +1116,42 @@ void KhensuCopilotProcessor::processChunk(juce::AudioBuffer<float>& buffer, bool
     // Bypass crossfades (AUDIT-086): the chain keeps running until the fade
     // to the aligned dry signal has finished.
     const bool skipChain = !outputStage_.needsProcessedPath(globalBypass);
+    // LOW-02: the chain neither ran nor reset while the bypass was settled,
+    // so its compressor / dynamic-EQ / de-esser envelopes and filter states
+    // still describe the audio from before. Start it clean when it fades back
+    // in (reset() is allocation-free).
+    if (!skipChain && chainWasSkipped_) correctiveDsp_.reset();
+    chainWasSkipped_ = skipChain;
 
     correctiveDsp_.process(buffer, skipChain, nSamples);
     // State v6: the saturation's oversampling delays the corrective chain;
-    // a new choice is reported to the host from the message thread.
+    // a new choice is reported to the host from the message thread (a flag
+    // here, never a posted message - MED-01).
     const int chainLatency = correctiveDsp_.activeLatencySamples();
     const int reportedChainLatency = reportedChainLatency_.load(std::memory_order_relaxed);
-    if (correctiveDsp_.pendingLatencySamples() != reportedChainLatency) triggerAsyncUpdate();
+    if (correctiveDsp_.pendingLatencySamples() != reportedChainLatency) requestAsyncWork();
+    // LOW-04: the oversampling-switch gate also holds the output stage's
+    // aligned dry line (A/B Original / blend / Delta) in step with the muted
+    // processed side. Never in an offline render (which keeps its
+    // oversampling choice, so no switch runs and nothing may be muted), and
+    // not while the chain is skipped (its gate does not advance then).
+    outputStage_.setOversamplingGate(offline || skipChain ? 1.0f : correctiveDsp_.oversamplingGateGain());
 
     // ---- Hosted third-party plugin chain -------------------------------------
     // The manager owns snapshot publication, partial-wet compensation, and
     // retirement. Return the latency of the path that actually ran for A/B.
     const int activeHostedLatency = hostedPlugins_.processBlock(buffer, skipChain, getPlayHead());
 
-    // NaN/Inf containment (AUDIT-025): a non-finite input or a misbehaving
-    // hosted plugin would otherwise reach the host and leave the recursive
-    // filter / limiter / level-match states poisoned until the next prepare.
-    // Output silence for this block and restart every state we own.
+    // NaN/Inf containment (AUDIT-025): a misbehaving hosted plugin (the
+    // input was already made finite, MED-02) would otherwise reach the host
+    // and leave the recursive filter / limiter / level-match states poisoned
+    // until the next prepare. Output silence for this block and restart
+    // every state we own; the counter lets the editor say why.
     if (!isBlockFinite(buffer)) {
         buffer.clear();
         correctiveDsp_.reset();
         outputStage_.resetState();
+        nonFiniteChainBlocks_.fetch_add(1, std::memory_order_relaxed);
     }
 
     // The A/B blend is monitoring: offline renders hear B, as with the switch.
@@ -899,8 +1178,14 @@ void KhensuCopilotProcessor::processChunk(juce::AudioBuffer<float>& buffer, bool
 
     // ENH-10 monitoring, LAST: the meters, the Mix hub and the live analysis
     // above always see the track itself, never the reference or a solo.
-    // Offline renders hear neither (as with the A/B, PLG-12).
-    const bool offline = isNonRealtime();
+    // Offline renders hear neither (as with the A/B, PLG-12), and neither
+    // does a host bypass, which must be transparent (MED-15): the reference
+    // is not mixed in at all, and the solo is told "offline", so it drops to
+    // plain signal (and fades back in when the bypass ends).
+    if (hostBypassed) {
+        monitorSolo_.process(buffer, true);
+        return;
+    }
     copilot::reference::ReferencePlayer::HostSide host;
     host.advance = transport.playing || !transport.timeValid;
     host.timeValid = transport.timeValid;
@@ -920,23 +1205,35 @@ void KhensuCopilotProcessor::updateTrackProperties(const TrackProperties& proper
 
 void KhensuCopilotProcessor::setParamThreadSafe(const char* paramId, float plainValue)
 {
+    // LOW-09: NormalisableRange's clamp passes NaN through; a NaN would reach
+    // the DSP and the block containment would then mute every block.
+    if (!std::isfinite(plainValue)) return;
     auto* parameter = apvts_.getParameter(paramId);
-    auto* rawValue = apvts_.getRawParameterValue(paramId);
-    if (parameter == nullptr || rawValue == nullptr) return;
-
-    // The raw APVTS value is the audio-side handoff and is atomic. Do not call
-    // setValueNotifyingHost from the transport worker: VST3 hosts may require
-    // that notification on the plugin/message thread.
+    if (parameter == nullptr) return;
     const float normalized = parameter->convertTo0to1(plainValue);
-    rawValue->store(parameter->convertFrom0to1(normalized), std::memory_order_relaxed);
+    if (!std::isfinite(normalized)) return;
 
+    // The raw APVTS value is the audio-side handoff and is atomic: the DSP
+    // hears the push at once. setValueNotifyingHost is not called on the
+    // transport worker (VST3 hosts may require that on the message thread).
+    if (auto* rawValue = apvts_.getRawParameterValue(paramId))
+        rawValue->store(parameter->convertFrom0to1(normalized), std::memory_order_relaxed);
+
+    // HIGH-02: after the raw store the APVTS adapter sees "no change" when the
+    // message-thread notification arrives, so it never flags the value for the
+    // state tree and copyState() would save the previous value. Write the
+    // plain value into the tree ourselves; the adapter then compares equal and
+    // does nothing more.
     const juce::String id(paramId);
+    const float plain = parameter->convertFrom0to1(normalized);
     const auto weakProcessor = weakThis_; // copy; never created off the message thread
-    juce::MessageManager::callAsync([weakProcessor, id, normalized]() {
+    juce::MessageManager::callAsync([weakProcessor, id, normalized, plain]() {
         auto* processor = weakProcessor.get();
         if (processor == nullptr) return;
         if (auto* messageThreadParameter = processor->apvts_.getParameter(id))
             messageThreadParameter->setValueNotifyingHost(normalized);
+        auto node = processor->apvts_.state.getChildWithProperty("id", id);
+        if (node.isValid()) node.setProperty("value", plain, nullptr);
     });
 }
 
@@ -945,7 +1242,10 @@ juce::AudioProcessorEditor* KhensuCopilotProcessor::createEditor() { return new 
 void KhensuCopilotProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = apvts_.copyState();
-    state.setProperty(kStateVersionId, kStateVersion, nullptr);
+    // MED-05: a state loaded from a newer build keeps that build's version,
+    // so the newer build does not migrate (and reset) it again on reload.
+    state.setProperty(kStateVersionId, juce::jmax(kStateVersion, loadedStateVersion_.load(std::memory_order_relaxed)),
+                      nullptr);
     {
         const juce::ScopedLock sl(instanceIdLock_);
         state.setProperty(kInstanceIdProp, persistedInstanceId_.isNotEmpty() ? persistedInstanceId_ : instanceId_,
@@ -956,6 +1256,11 @@ void KhensuCopilotProcessor::getStateInformation(juce::MemoryBlock& destData)
     state.setProperty(kViewCompactProp, viewCompact_.load(std::memory_order_relaxed) ? 1 : 0, nullptr);
     state.setProperty(kViewSizeProp, viewSize_.load(std::memory_order_relaxed), nullptr);
     state.setProperty(kViewTabProp, viewTab_.load(std::memory_order_relaxed), nullptr);
+    if (const int w = viewWidth_.load(std::memory_order_relaxed), h = viewHeight_.load(std::memory_order_relaxed);
+        w > 0 && h > 0) {
+        state.setProperty(kViewWidthProp, w, nullptr);
+        state.setProperty(kViewHeightProp, h, nullptr);
+    }
     state.setProperty(kProgramProp, currentProgram_.load(std::memory_order_relaxed), nullptr);
     {
         const juce::ScopedLock sl(presetLock_);
@@ -1049,6 +1354,17 @@ juce::ValueTree KhensuCopilotProcessor::validatedStateTree(const void* data, int
                  + juce::String(sizeInBytes - 8);
         return {};
     }
+    // CRIT-02: the XML parser, ValueTree::fromXml and ~XmlElement all recurse
+    // once per nesting level, so a crafted blob nested a few hundred thousand
+    // deep overflowed the host's stack. Bound the shape before parsing.
+    {
+        const auto shape = checkStateXmlShape(reinterpret_cast<const char*>(bytes + 8), static_cast<size_t>(declared),
+                                              kMaxStateXmlDepth, kMaxStateXmlElements);
+        if (shape.isNotEmpty()) {
+            reason = "state XML rejected before parsing: " + shape;
+            return {};
+        }
+    }
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
     if (xml == nullptr) {
         reason = "state XML does not parse";
@@ -1120,6 +1436,9 @@ void KhensuCopilotProcessor::setStateInformation(const void* data, int sizeInByt
     if (savedVersion > kStateVersion)
         juce::Logger::writeToLog("Khensu Copilot: state saved by a newer version (" + juce::String(savedVersion)
                                  + "); loading the parts this version understands");
+    // MED-05: remembered so a re-save keeps the newer version's stamp.
+    loadedStateVersion_.store(juce::jlimit(kStateVersion, kStateVersion + 1000, savedVersion), std::memory_order_relaxed);
+    pendingProgram_.store(-1, std::memory_order_relaxed); // a loaded state wins over a queued program change
     if (savedVersion < kStateVersion) migrateState(tree, savedVersion);
     adoptInstanceId(tree.getProperty(kInstanceIdProp).toString());
     mixHubTap_.setRoleOverride(tree.getProperty(kMixRoleProp).toString());
@@ -1128,6 +1447,15 @@ void KhensuCopilotProcessor::setStateInformation(const void* data, int sizeInByt
     viewCompact_.store(static_cast<int>(tree.getProperty(kViewCompactProp, 0)) != 0, std::memory_order_relaxed);
     viewSize_.store(juce::jlimit(0, 2, static_cast<int>(tree.getProperty(kViewSizeProp, 1))), std::memory_order_relaxed);
     viewTab_.store(juce::jmax(0, static_cast<int>(tree.getProperty(kViewTabProp, 0))), std::memory_order_relaxed);
+    {
+        // LOW-16: optional; missing or nonsense values mean "no saved size"
+        // (the editor checks them against its own limits).
+        const int w = static_cast<int>(tree.getProperty(kViewWidthProp, 0));
+        const int h = static_cast<int>(tree.getProperty(kViewHeightProp, 0));
+        const bool valid = w > 0 && h > 0 && w <= 16384 && h <= 16384;
+        viewWidth_.store(valid ? w : 0, std::memory_order_relaxed);
+        viewHeight_.store(valid ? h : 0, std::memory_order_relaxed);
+    }
     currentProgram_.store(juce::jlimit(0, getNumPrograms() - 1, static_cast<int>(tree.getProperty(kProgramProp, 0))),
                           std::memory_order_relaxed);
     {
@@ -1135,8 +1463,10 @@ void KhensuCopilotProcessor::setStateInformation(const void* data, int sizeInByt
         presetName_ = tree.getProperty(kPresetNameProp).toString();
         activeSnapshot_.store(juce::jlimit(0, 1, static_cast<int>(tree.getProperty(kSnapActiveProp, 0))),
                               std::memory_order_relaxed);
-        otherSnapshot_ = snapshotFromString(tree.getProperty(kSnapOtherProp).toString());
     }
+    // Parsed after replaceState below (MED-06): a snapshot saved before the
+    // late controls were in it takes their LOADED values, not stale ones.
+    const auto otherSnapshotText = tree.getProperty(kSnapOtherProp).toString();
     // A loaded state is not the live fix's base any more.
     liveFixActive_.store(false, std::memory_order_release);
     // v4 (ENH-10 / VIS-9).
@@ -1159,15 +1489,34 @@ void KhensuCopilotProcessor::setStateInformation(const void* data, int sizeInByt
             juce::MessageManager::callAsync([weakProcessor, restoredPath] {
                 auto* processor = weakProcessor.get();
                 if (processor == nullptr || processor->getReferencePath() != restoredPath) return;
-                if (restoredPath.isEmpty())
+                if (restoredPath.isEmpty()) {
                     processor->clearReference();
-                else
-                    processor->loadReferenceAsync(juce::File(restoredPath));
+                    return;
+                }
+                // MED-20: a path from a project is only opened when it is a
+                // plain local path on a fixed drive. A UNC path would make
+                // Windows authenticate to that host (NetNTLM hash leak). The
+                // path stays in the state (a save round-trips it); the user
+                // is asked to choose the file again.
+                juce::String why;
+                if (!copilot::state_paths::mayAutoLoadReference(restoredPath, copilot::state_paths::isOnLocalFixedDrive,
+                                                                &why)) {
+                    juce::Logger::writeToLog("Khensu Copilot: reference from the project not loaded (" + why
+                                             + "): " + restoredPath);
+                    processor->reference_.reset();
+                    processor->referencePreparedRate_.store(0.0, std::memory_order_release);
+                    processor->referencePlayer_.setReference(nullptr);
+                    const juce::ScopedLock sl(processor->referenceLock_);
+                    processor->referenceStatus_ =
+                        TRANS("Reference not loaded from the project") + " (" + why + "). " + TRANS("Choose it again.");
+                    return;
+                }
+                processor->loadReferenceAsync(juce::File(restoredPath));
             });
         }
     }
     for (const auto& id : {kStateVersionId, kInstanceIdProp, kMixRoleProp, kBoundSessionProp, kViewCompactProp,
-                           kViewSizeProp, kViewTabProp, kProgramProp, kPresetNameProp, kSnapActiveProp, kSnapOtherProp,
+                           kViewSizeProp, kViewTabProp, kViewWidthProp, kViewHeightProp, kProgramProp, kPresetNameProp, kSnapActiveProp, kSnapOtherProp,
                            kReferencePathProp, kReferenceMatchProp, kUiPaletteProp})
         tree.removeProperty(id, nullptr);
 
@@ -1205,6 +1554,11 @@ void KhensuCopilotProcessor::setStateInformation(const void* data, int sizeInByt
     const auto boolRaw = tree.getProperty("khensuBoolRaw").toString();
     tree.removeProperty("khensuBoolRaw", nullptr);
     apvts_.replaceState(tree);
+    {
+        auto restoredSnapshot = snapshotFromString(otherSnapshotText);
+        const juce::ScopedLock sl(presetLock_);
+        otherSnapshot_ = std::move(restoredSnapshot);
+    }
 
     // Re-apply the exact raw bool values (see getStateInformation). Only when
     // the raw value agrees with the restored on/off state, so a hand-edited
@@ -1317,6 +1671,9 @@ void KhensuCopilotProcessor::addPluginToChainAsync(const juce::String& filePath,
                     // layout first, then prepares (audits M3/M7).
                     const juce::String name = instance->getName();
                     const bool added = processor->addPluginInstanceToChain(std::move(instance), name, filePath);
+                    // CRIT-04: the user chose this file; a project restored
+                    // later on this machine may load it without asking.
+                    if (added) approveHostedPluginPath(filePath);
                     if (onComplete) onComplete(added);
                 } else {
                     juce::Logger::writeToLog("Failed to load plugin: " + error);
@@ -1328,13 +1685,9 @@ void KhensuCopilotProcessor::addPluginToChainAsync(const juce::String& filePath,
 
 bool KhensuCopilotProcessor::isCopilotItself(const juce::PluginDescription& description)
 {
-    const juce::String selfName(JucePlugin_Name);
-    const juce::String selfManufacturer(JucePlugin_Manufacturer);
-    if (description.name == selfName
-        && (description.manufacturerName.isEmpty() || description.manufacturerName == selfManufacturer))
-        return true;
-    const auto& id = description.fileOrIdentifier;
-    return juce::File::isAbsolutePath(id) && juce::File(id).getFileNameWithoutExtension() == selfName;
+    // LOW-18: every build and variant of the Copilot (VST3 / ARA / CLAP / AU,
+    // renamed copies) - not only this binary's name.
+    return hosting::isKhensuCopilot(description);
 }
 
 bool KhensuCopilotProcessor::addPluginInstanceToChain(std::unique_ptr<juce::AudioPluginInstance> instance,
@@ -1399,11 +1752,64 @@ void KhensuCopilotProcessor::restoreNextHostedSlotAsync(
     const auto weakProcessor = weakThis_;
     const double sampleRate = currentSampleRate_ > 0.0 ? currentSampleRate_ : 44100.0;
     const int blockSize = getBlockSize() > 0 ? getBlockSize() : 512;
+
+    // CRIT-04: a path from a project is data from whoever made it. Loading
+    // the module runs its code inside the DAW, so only a path that passes
+    // the policy (StatePathPolicy.h) is opened; any other slot is kept as a
+    // placeholder - path, controls and state saved unchanged - and the
+    // module is never touched (no findAllTypesForFile) until the user
+    // confirms it (approveAndLoadHostedSlot).
+    {
+        const juce::StringArray approved = [] {
+            auto& store = approvedPluginStore();
+            const std::lock_guard<std::mutex> lock(store.mutex);
+            loadApprovedPluginsLocked(store);
+            return store.paths;
+        }();
+        using copilot::state_paths::HostedRestore;
+        const auto decision = copilot::state_paths::decideHostedRestore(
+            saved.filePath, standardPluginRoots(), approved, copilot::state_paths::isOnLocalFixedDrive);
+        if (decision != HostedRestore::Load) {
+            const bool refused = decision == HostedRestore::Refuse;
+            const auto why = copilot::state_paths::describe(copilot::state_paths::classifyPathText(saved.filePath));
+            juce::Logger::writeToLog(juce::String("Khensu Copilot: hosted plugin from the project not loaded (")
+                                     + (refused ? why : juce::String("not a known plugin location")) + "): "
+                                     + saved.filePath);
+            if (refused)
+                hostedPlugins_.addPlaceholderSlot(saved, HostedPluginChainManager::PlaceholderReason::Missing,
+                                                  TRANS("Not loaded: the project names") + " " + why + ".");
+            else
+                hostedPlugins_.addPlaceholderSlot(saved, HostedPluginChainManager::PlaceholderReason::NeedsConfirmation,
+                                                  TRANS("Load this plugin from") + " " + saved.filePath + "?");
+            restoreNextHostedSlotAsync(slots, index + 1, generation);
+            return;
+        }
+    }
+
+    // MED-08: a plugin whose load crashed or hung the host last time stays a
+    // placeholder until the user confirms it (approveAndLoadHostedSlot).
+    auto& quarantine = hosting::HostedLoadQuarantine::shared();
+    if (quarantine.isQuarantined(saved.filePath)) {
+        juce::Logger::writeToLog("Khensu Copilot: hosted plugin quarantined after a crash while loading: "
+                                 + saved.filePath);
+        hostedPlugins_.addPlaceholderSlot(saved, HostedPluginChainManager::PlaceholderReason::Quarantined,
+                                          TRANS("Skipped: this plug-in crashed while loading last time."));
+        restoreNextHostedSlotAsync(slots, index + 1, generation);
+        return;
+    }
+    // Marked before the module is touched (the description lookup loads it)
+    // and cleared on every exit: here, or when the create callback ends -
+    // whether it adds the plugin, keeps a placeholder, or finds the
+    // processor gone / the restore superseded. The shared_ptr also clears it
+    // if the callback is destroyed without ever running.
+    auto loadMark = std::make_shared<hosting::HostedLoadQuarantine::ScopedLoad>(quarantine, saved.filePath);
+
     auto formatManager = std::make_shared<juce::AudioPluginFormatManager>();
     juce::addDefaultFormatsToManager(*formatManager);
 
     juce::PluginDescription description;
     if (!resolvePluginDescription(*formatManager, saved.filePath, description) || isCopilotItself(description)) {
+        loadMark->done();
         // Missing / unloadable plugin: keep a placeholder carrying its path,
         // saved state and controls, so a save on this machine round-trips it
         // instead of dropping it from the project (audit M5).
@@ -1414,15 +1820,18 @@ void KhensuCopilotProcessor::restoreNextHostedSlotAsync(
     }
     formatManager->createPluginInstanceAsync(
         description, sampleRate, blockSize,
-        [weakProcessor, slots, index, generation,
-         formatManager](std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error) {
+        [weakProcessor, slots, index, generation, formatManager,
+         loadMark](std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error) {
             auto* processor = weakProcessor.get();
-            if (processor == nullptr || processor->hostedRestoreGeneration_.load(std::memory_order_acquire) != generation)
+            if (processor == nullptr || processor->hostedRestoreGeneration_.load(std::memory_order_acquire) != generation) {
+                loadMark->done();
                 return;
+            }
             const auto& saved = (*slots)[index];
             if (instance != nullptr) {
                 // addPluginInstance configures buses, prepares at the current
-                // rate, then restores the saved state (audits M3/M7).
+                // rate, then restores the saved state (audits M3/M7) - all
+                // inside the load mark.
                 const auto instanceName = instance->getName();
                 processor->hostedPlugins_.addPluginInstance(std::move(instance),
                                                             saved.name.isNotEmpty() ? saved.name : instanceName,
@@ -1433,6 +1842,7 @@ void KhensuCopilotProcessor::restoreNextHostedSlotAsync(
                 juce::Logger::writeToLog("Failed to restore hosted plugin '" + saved.filePath + "': " + error);
                 processor->hostedPlugins_.addPlaceholder(saved);
             }
+            loadMark->done();
             processor->restoreNextHostedSlotAsync(slots, index + 1, generation);
         });
 }
@@ -1557,8 +1967,15 @@ void KhensuCopilotProcessor::handleAsyncUpdate()
 {
     // A hosted instance changed its latency after it was inserted.
     updateLatency();
+    // LOW-21: a program change a host asked for off the message thread.
+    if (const int program = pendingProgram_.exchange(-1, std::memory_order_acq_rel); program >= 0)
+        applyProgramNow(program);
     // OVH-8: fix_amount moved (UI, host automation) - re-apply the live fix.
-    if (pendingFixReapply_.exchange(false, std::memory_order_acq_rel)) reapplyLiveFix();
+    // MED-17: not while the host renders offline - the message thread's
+    // writes would land at arbitrary positions of a faster-than-real-time
+    // bounce (and could be recorded as automation). The render keeps the
+    // values it started with; the re-apply runs when it ends (pollAsyncWork).
+    if (!isNonRealtime() && pendingFixReapply_.exchange(false, std::memory_order_acq_rel)) reapplyLiveFix();
     // A non-parameter change made off the message thread (PLG-05).
     if (pendingNonParameterChange_.exchange(false, std::memory_order_acq_rel))
         updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
@@ -1570,9 +1987,197 @@ void KhensuCopilotProcessor::timerCallback()
     outputStage_.reapRetired();
     referencePlayer_.reapRetired(); // ENH-10
     processMixHubCommands();        // ENH-10: Unmask cuts other instances asked for
+    sendFinishedCapture();          // MED-16: with or without the editor
     // Hosted plugins can change their tail (e.g. a reverb's decay) without
     // any notification; keep the published value current.
     hostedTailSeconds_.store(hostedPlugins_.getTailLengthSeconds(), std::memory_order_relaxed);
+}
+
+double KhensuCopilotProcessor::getTailLengthSeconds() const
+{
+    // LOW-01: a host that stops calling a plugin once its input is silent
+    // for the tail (Cubase's suspend, Live, CLAP sleep) must still get what
+    // the delay lines hold - the reported latency (lookahead, detector
+    // alignment, oversampling, hosted latency) - and the compressor's
+    // release, not only the hosted plugins' own tails.
+    const double rate = getSampleRate() > 0.0 ? getSampleRate() : 44100.0;
+    double own = static_cast<double>(juce::jmax(0, getLatencySamples())) / rate + kOwnTailMarginSeconds;
+    if (pCompOn_ != nullptr && pCompOn_->load(std::memory_order_relaxed) > 0.5f && pCompReleaseMs_ != nullptr)
+        own += juce::jmax(0.0, static_cast<double>(pCompReleaseMs_->load(std::memory_order_relaxed))) / 1000.0;
+    return hostedTailSeconds_.load(std::memory_order_relaxed) + own;
+}
+
+// ---- MED-16: finished captures ----------------------------------------------------
+
+void KhensuCopilotProcessor::setCaptureStatus(const juce::String& status)
+{
+    captureStatus_ = status;
+    ++captureStatusSerial_;
+}
+
+void KhensuCopilotProcessor::sendFinishedCapture()
+{
+    if (capture_.state() != copilot::CaptureRecorder::State::Done) return;
+    const auto recorded = capture_.recordedSamples();
+    // Moved out, not copied (HIGH-04): the recorder is Idle again at once and
+    // may be re-armed while the worker writes this buffer.
+    std::shared_ptr<juce::AudioBuffer<float>> audio;
+    try {
+        audio = std::make_shared<juce::AudioBuffer<float>>(capture_.takeRecording());
+    } catch (const std::bad_alloc&) {
+        audio.reset();
+    }
+    capture_.reset(); // in case the move above never ran
+    const int samples =
+        audio != nullptr ? static_cast<int>(juce::jlimit<juce::int64>(0, audio->getNumSamples(), recorded)) : 0;
+    if (audio == nullptr || samples <= 0) {
+        setCaptureStatus(audio == nullptr ? TRANS("Capture failed: not enough memory") : TRANS("Capture failed"));
+        return;
+    }
+    const double sr = getSampleRate();
+    const double bpm = static_cast<double>(getBpm());
+    const juce::String sessionId(getSessionId());
+    const auto label = captureLabel_.isNotEmpty()
+                           ? captureLabel_
+                           : juce::String(static_cast<double>(samples) / juce::jmax(1.0, sr), 1) + " s";
+    auto writer = captureWriter_;
+    if (!writer)
+        writer = [](const juce::AudioBuffer<float>& buffer, juce::int64 n, double rate, double tempo,
+                    const juce::String& session, const juce::String& name) {
+            juce::File manifest;
+            return copilot::capture_to_desktop::write(buffer, n, rate, tempo, session, name, manifest);
+        };
+    setCaptureStatus(TRANS("Sending..."));
+    const auto weakProcessor = weakThis_;
+    const auto total = static_cast<juce::int64>(samples);
+    const bool queued = copilot::PluginWorkerPool::submitShort(
+        [weakProcessor, writer, audio, total, sr, bpm, sessionId, label] {
+        const auto result = writer(*audio, total, sr, bpm, sessionId, label);
+        if (!result.wasOk()) juce::Logger::writeToLog("Plugin capture: " + result.getErrorMessage());
+        juce::MessageManager::callAsync([weakProcessor, ok = result.wasOk()] {
+            if (auto* processor = weakProcessor.get())
+                processor->setCaptureStatus(ok ? TRANS("Sent to Khensu Mixing") : TRANS("Capture failed"));
+        });
+    });
+    if (!queued) setCaptureStatus(TRANS("Capture failed"));
+}
+
+// ---- CRIT-04: approved hosted-plugin paths ----------------------------------------
+
+juce::StringArray KhensuCopilotProcessor::standardPluginRoots()
+{
+    juce::StringArray roots;
+#if JUCE_PLUGINHOST_VST3
+    const auto vst3 = juce::VST3PluginFormat().getDefaultLocationsToSearch();
+    for (int i = 0; i < vst3.getNumPaths(); ++i) roots.addIfNotAlreadyThere(vst3[i].getFullPathName());
+#endif
+#if JUCE_PLUGINHOST_AU && JUCE_MAC
+    roots.addIfNotAlreadyThere("/Library/Audio/Plug-Ins/Components");
+    roots.addIfNotAlreadyThere(juce::File("~/Library/Audio/Plug-Ins/Components").getFullPathName());
+#endif
+    return roots;
+}
+
+void KhensuCopilotProcessor::approveHostedPluginPath(const juce::String& path)
+{
+    const auto trimmed = path.trim();
+    if (trimmed.isEmpty()) return;
+    auto& store = approvedPluginStore();
+    const std::lock_guard<std::mutex> lock(store.mutex);
+    loadApprovedPluginsLocked(store);
+    if (store.paths.contains(trimmed)) return;
+    store.paths.add(trimmed);
+    const auto file = approvedPluginListFile(store);
+    if (!file.getParentDirectory().isDirectory()) file.getParentDirectory().createDirectory();
+    if (!file.replaceWithText(store.paths.joinIntoString("\n") + "\n"))
+        juce::Logger::writeToLog("Khensu Copilot: could not save the approved plugin list to " + file.getFullPathName());
+}
+
+bool KhensuCopilotProcessor::isHostedPluginPathApproved(const juce::String& path)
+{
+    auto& store = approvedPluginStore();
+    const std::lock_guard<std::mutex> lock(store.mutex);
+    loadApprovedPluginsLocked(store);
+    return store.paths.contains(path.trim());
+}
+
+void KhensuCopilotProcessor::setApprovedPluginListFileForTesting(const juce::File& file)
+{
+    auto& store = approvedPluginStore();
+    const std::lock_guard<std::mutex> lock(store.mutex);
+    store.fileOverride = file;
+    store.paths.clear();
+    store.loaded = false;
+}
+
+bool KhensuCopilotProcessor::isHostedSlotAwaitingApproval(int slotIndex) const
+{
+    const auto slots = hostedPlugins_.getSlotInfo();
+    return slotIndex >= 0 && slotIndex < static_cast<int>(slots.size())
+           && slots[static_cast<size_t>(slotIndex)].needsConfirmation;
+}
+
+bool KhensuCopilotProcessor::approveAndLoadHostedSlot(int slotIndex, std::function<void(bool)> onComplete)
+{
+    const auto slots = hostedPlugins_.getSlotInfo();
+    if (slotIndex < 0 || slotIndex >= static_cast<int>(slots.size()) || !slots[static_cast<size_t>(slotIndex)].missing)
+        return false;
+    // A network, device or malformed path is never loaded from a project,
+    // even on request: the user adds such a plugin with Add... instead.
+    const auto verdict = copilot::state_paths::classifyPathText(slots[static_cast<size_t>(slotIndex)].filePath);
+    using copilot::state_paths::PathVerdict;
+    if (verdict == PathVerdict::NetworkPath || verdict == PathVerdict::DevicePath || verdict == PathVerdict::Malformed)
+        return false;
+    auto request = hostedPlugins_.confirmPlaceholder(slotIndex);
+    if (!request.has_value()) return false;
+    const auto slotId = request->slotId;
+    const auto saved = request->saved;
+    approveHostedPluginPath(saved.filePath);
+
+    // MED-08: the user chose to try again - lift a crash quarantine, then
+    // mark this load like any other (cleared on every exit below).
+    auto& quarantine = hosting::HostedLoadQuarantine::shared();
+    quarantine.release(saved.filePath);
+    auto loadMark = std::make_shared<hosting::HostedLoadQuarantine::ScopedLoad>(quarantine, saved.filePath);
+
+    const double sampleRate = currentSampleRate_ > 0.0 ? currentSampleRate_ : 44100.0;
+    const int blockSize = getBlockSize() > 0 ? getBlockSize() : 512;
+    auto formatManager = std::make_shared<juce::AudioPluginFormatManager>();
+    juce::addDefaultFormatsToManager(*formatManager);
+    juce::PluginDescription description;
+    if (!resolvePluginDescription(*formatManager, saved.filePath, description) || isCopilotItself(description)) {
+        loadMark->done();
+        hostedPlugins_.setPlaceholderReason(slotId, HostedPluginChainManager::PlaceholderReason::Missing,
+                                            TRANS("Not found or not a loadable plugin:") + " " + saved.filePath);
+        if (onComplete) onComplete(false);
+        return true;
+    }
+    const auto weakProcessor = weakThis_;
+    formatManager->createPluginInstanceAsync(
+        description, sampleRate, blockSize,
+        [weakProcessor, formatManager, slotId, saved, onComplete,
+         loadMark](std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error) {
+            auto* processor = weakProcessor.get();
+            if (processor == nullptr) {
+                loadMark->done();
+                if (onComplete) onComplete(false);
+                return;
+            }
+            bool ok = false;
+            if (instance != nullptr) {
+                const auto name = saved.name.isNotEmpty() ? saved.name : instance->getName();
+                ok = processor->hostedPlugins_.replacePlaceholder(slotId, std::move(instance), name);
+            }
+            loadMark->done();
+            if (!ok)
+                processor->hostedPlugins_.setPlaceholderReason(
+                    slotId, HostedPluginChainManager::PlaceholderReason::Missing,
+                    error.isNotEmpty() ? error : TRANS("The plugin could not be loaded."));
+            processor->updateLatency();
+            processor->markNonParameterStateChanged();
+            if (onComplete) onComplete(ok);
+        });
+    return true;
 }
 
 // ---- CE-DAW-1/3/4 ---------------------------------------------------------------
@@ -1646,7 +2251,12 @@ void KhensuCopilotProcessor::cancelFixAutomation()
 void KhensuCopilotProcessor::tickFixAutomation()
 {
     const auto telemetry = realtimeTelemetry_.snapshot();
-    fixWriter_.tick(static_cast<double>(telemetry.position_sec), telemetry.is_playing, gestureSink_);
+    // LOW-20: the writer is clocked by this message-thread timer, which does
+    // not follow a faster-than-real-time render. While the host renders
+    // offline it is treated as stopped: open gestures close and the curve
+    // re-arms for the next real-time pass.
+    fixWriter_.tick(static_cast<double>(telemetry.position_sec), telemetry.is_playing && !isNonRealtime(),
+                    gestureSink_);
     if (fixWriter_.state() == automation::FixAutomationWriter::State::Finished
         || fixWriter_.state() == automation::FixAutomationWriter::State::Idle)
         fixAutomationTimer_.stopTimer();
@@ -1834,7 +2444,7 @@ void KhensuCopilotProcessor::loadReferenceAsync(const juce::File& file, std::fun
     const auto weakProcessor = weakThis_;
     // A worker that lives for the process (PluginWorkerPool): a decode is not
     // interruptible mid-read, so it is never joined on the message thread.
-    const bool queued = copilot::PluginWorkerPool::submit([file, rate, generation, cancel, weakProcessor, onDone] {
+    const bool queued = copilot::PluginWorkerPool::submitShort([file, rate, generation, cancel, weakProcessor, onDone] {
         juce::String error;
         auto data = copilot::reference::loadReference(file, rate, error,
                                                       [cancel] { return cancel->load(std::memory_order_acquire); });
@@ -2048,14 +2658,25 @@ void KhensuCopilotProcessor::setCurrentProgram(int index)
 {
     if (index < 0 || index >= static_cast<int>(programValues_.size())) return;
     currentProgram_.store(index, std::memory_order_relaxed);
+    // LOW-21: ~110 setValueNotifyingHost calls run every parameter listener
+    // and the wrapper's host notification - not on a host's audio thread.
+    // Off the message thread only the request is recorded (atomics).
+    if (!juce::MessageManager::existsAndIsCurrentThread()) {
+        pendingProgram_.store(index, std::memory_order_release);
+        requestAsyncWork();
+        return;
+    }
+    pendingProgram_.store(-1, std::memory_order_relaxed);
+    applyProgramNow(index);
+}
+
+void KhensuCopilotProcessor::applyProgramNow(int index)
+{
+    if (index < 0 || index >= static_cast<int>(programValues_.size())) return;
     for (const auto& [parameter, normalised] : programValues_[static_cast<size_t>(index)])
         if (parameter->getValue() != normalised) parameter->setValueNotifyingHost(normalised);
-    // The name is shown by the editor; a juce::String assignment may
-    // allocate, so only the message thread writes it.
-    if (juce::MessageManager::existsAndIsCurrentThread()) {
-        const juce::ScopedLock sl(presetLock_);
-        presetName_ = getProgramName(index);
-    }
+    const juce::ScopedLock sl(presetLock_);
+    presetName_ = getProgramName(index);
 }
 
 const juce::String KhensuCopilotProcessor::getProgramName(int index)
@@ -2234,7 +2855,15 @@ std::vector<float> KhensuCopilotProcessor::snapshotFromString(const juce::String
     if (text.isEmpty()) return {};
     std::vector<float> values;
     values.reserve(snapshotParams_.size());
-    for (auto* parameter : snapshotParams_) values.push_back(parameter->convertFrom0to1(parameter->getDefaultValue()));
+    // An id the text does not name takes its default - except the late
+    // controls (MED-06): a snapshot saved before they were in it never
+    // switched them, so they keep the live value instead of jumping (the EQ
+    // design of a migrated v5 project, the limiter link, the oversampling).
+    for (size_t i = 0; i < snapshotParams_.size(); ++i) {
+        auto* parameter = snapshotParams_[i];
+        values.push_back(parameter->convertFrom0to1(i >= firstLateSnapshotParam_ ? parameter->getValue()
+                                                                                 : parameter->getDefaultValue()));
+    }
     for (const auto& entry : juce::StringArray::fromTokens(text, ",", "")) {
         const auto id = entry.upToFirstOccurrenceOf("=", false, false);
         const auto valueText = entry.fromFirstOccurrenceOf("=", false, false);
@@ -2257,6 +2886,8 @@ KhensuCopilotProcessor::EditorViewState KhensuCopilotProcessor::getEditorViewSta
     state.compact = viewCompact_.load(std::memory_order_relaxed);
     state.size = static_cast<ViewSize>(juce::jlimit(0, 2, viewSize_.load(std::memory_order_relaxed)));
     state.tab = viewTab_.load(std::memory_order_relaxed);
+    state.width = viewWidth_.load(std::memory_order_relaxed);
+    state.height = viewHeight_.load(std::memory_order_relaxed);
     return state;
 }
 
@@ -2266,6 +2897,9 @@ void KhensuCopilotProcessor::setEditorViewState(const EditorViewState& state)
     viewCompact_.store(state.compact, std::memory_order_relaxed);
     viewSize_.store(static_cast<int>(state.size), std::memory_order_relaxed);
     viewTab_.store(juce::jmax(0, state.tab), std::memory_order_relaxed);
+    const bool sized = state.width > 0 && state.height > 0;
+    viewWidth_.store(sized ? state.width : 0, std::memory_order_relaxed);
+    viewHeight_.store(sized ? state.height : 0, std::memory_order_relaxed);
     // Not marked as a project edit: switching a tab must not make the host
     // ask to save. The view is saved with the next save.
 }

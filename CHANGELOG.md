@@ -3,6 +3,28 @@
 Notable changes, newest first. The service API version (`SERVICE_VERSION`)
 moves separately.
 
+## 1.0.7 - 2026-11-30 - a plug-in hardened for release
+
+- The Copilot plug-in after a full release audit (docs/opus audit.md, 56
+  findings, all fixed or narrowed): a project or preset can no longer make
+  it load an arbitrary plug-in file or open a network path; corrupt or
+  hostile saved state is refused before parsing; a plug-in that crashed
+  while loading is skipped next time; no host deadlock when a DAW prepares
+  it off the main thread; removing it never freezes the host.
+- Every value the desktop pushes to the plug-in is saved with the project
+  (only the first was); presets and A/B snapshots carry the vintage EQ,
+  saturation oversampling and limiter link; host bypass is fully clean;
+  offline renders match playback; captures are capped and arrive even with
+  the plug-in window closed.
+- The ARA version renders its clips; switches no longer click; the plug-in
+  leaves the host's undo and arrow keys alone, polls the engine less and
+  idles hidden views.
+- Ported from older work: export tags (title, artist, ISRC), Show in
+  folder, export errors you can read, cancel during start, safer delete
+  confirmations, keys that stay inside open dialogs, a timeline drag that
+  loops playback, a closable error banner and a saved window position.
+- Licence texts ship with the installer and inside the plug-in bundles.
+
 ## 1.0.6 - 2026-11-29 - fairer A/B, reference by band, measured fixes
 
 - Every level match (app, live chain, plugin) is K-weighted (BS.1770), so a

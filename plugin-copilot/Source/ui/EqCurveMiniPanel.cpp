@@ -1,5 +1,6 @@
 #include "EqCurveMiniPanel.h"
 #include "../PluginProcessor.h"
+#include "TimerGate.h"
 #include <khensu/mixerchain/RecommendationDspMapper.h>
 #include <khensu/common/AppPaths.h>
 #include <khensu/feedback/FeedbackManager.h>
@@ -25,11 +26,7 @@ EqCurveMiniPanel::EqCurveMiniPanel(KhensuCopilotProcessor& proc) : processor_(pr
     // Drags are bracketed as host gestures so automation records one move,
     // and the override is persisted ONCE per drag with the real baseline
     // (previously a thread + DB write per mouse event, baselines 0 / 1000).
-    eqCurve_.onBandDragStarted([this](int index, const EqBand& band) {
-        if (index < 0 || index >= kBands) return;
-        dragBaseline_ = band;
-        forEachBandParam(processor_.getAPVTS(), index, [](auto& p) { p.beginChangeGesture(); });
-    });
+    eqCurve_.onBandDragStarted([this](int index, const EqBand& band) { beginBandGesture(index, band); });
     eqCurve_.onBandChanged([this](int index, const EqBand& band) {
         if (index < 0 || index >= kBands) return;
         auto& apvts = processor_.getAPVTS();
@@ -41,28 +38,65 @@ EqCurveMiniPanel::EqCurveMiniPanel(KhensuCopilotProcessor& proc) : processor_(pr
         set(bandIds(index).q, band.q);
         if (index < (int)lastSyncedBands_.size()) lastSyncedBands_[(size_t)index] = band;
     });
-    eqCurve_.onBandDragEnded([this](int index, const EqBand& band) {
-        if (index < 0 || index >= kBands) return;
-        forEachBandParam(processor_.getAPVTS(), index, [](auto& p) { p.endChangeGesture(); });
-        persistOverride(index, dragBaseline_, band);
-    });
+    eqCurve_.onBandDragEnded([this](int index, const EqBand& band) { endBandGesture(index, band, true); });
     addAndMakeVisible(eqCurve_);
 
     syncBandsFromApvts();
     visibilityChanged();
 }
 
+void EqCurveMiniPanel::beginBandGesture(int index, const EqBand& band)
+{
+    if (index < 0 || index >= kBands) return;
+    // A start without an end (should not happen) closes the open one first,
+    // so begin / end always pair up for the host.
+    if (draggingBand_ >= 0) endBandGesture(draggingBand_, band, false);
+    dragBaseline_ = band;
+    draggingBand_ = index;
+    forEachBandParam(processor_.getAPVTS(), index, [](auto& p) { p.beginChangeGesture(); });
+}
+
+void EqCurveMiniPanel::endBandGesture(int index, const EqBand& band, bool persist)
+{
+    if (index < 0 || index >= kBands || index != draggingBand_) return;
+    draggingBand_ = -1;
+    forEachBandParam(processor_.getAPVTS(), index, [](auto& p) { p.endChangeGesture(); });
+    if (persist) persistOverride(index, dragBaseline_, band);
+}
+
+void EqCurveMiniPanel::simulateBandDragStartForTest(int index)
+{
+    beginBandGesture(index, index >= 0 && index < (int)lastSyncedBands_.size() ? lastSyncedBands_[(size_t)index]
+                                                                                : EqBand{});
+}
+
+void EqCurveMiniPanel::simulateBandDragEndForTest(int index)
+{
+    endBandGesture(index, index >= 0 && index < (int)lastSyncedBands_.size() ? lastSyncedBands_[(size_t)index]
+                                                                              : EqBand{},
+                   false);
+}
+
 void EqCurveMiniPanel::visibilityChanged()
 {
+    // This panel's own flag (the DSP section's sub-tab); a hidden parent is
+    // caught in timerCallback() (MED-14).
     if (isVisible()) {
         syncBandsFromApvts();
-        startTimerHz(8);
+        startTimerHz(kShownHz);
     } else {
         stopTimer();
     }
 }
 
-EqCurveMiniPanel::~EqCurveMiniPanel() { stopTimer(); }
+EqCurveMiniPanel::~EqCurveMiniPanel()
+{
+    stopTimer();
+    // LOW-07: the editor closed mid-drag - end the host gesture, or the host
+    // keeps the band "touched" and the undo history stops recording. Not
+    // persisted as an override: the drag never finished.
+    if (draggingBand_ >= 0) endBandGesture(draggingBand_, dragBaseline_, false);
+}
 
 void EqCurveMiniPanel::persistOverride(int index, const EqBand& before, const EqBand& after)
 {
@@ -116,6 +150,7 @@ void EqCurveMiniPanel::syncBandsFromApvts()
 
 void EqCurveMiniPanel::timerCallback()
 {
+    if (!timer_gate::runWhileShowing(*this, *this, kShownHz)) return; // MED-14
     auto bands = readBandsFromApvts();
     bool changed = bands.size() != lastSyncedBands_.size();
     if (!changed) {

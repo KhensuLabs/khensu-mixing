@@ -14,15 +14,32 @@ namespace khensu {
 /// dismiss(). Appearance knobs (backdropAlpha_, cardColour_, etc.) are
 /// protected so a derived class can tweak them in its constructor before
 /// the first paint().
+///
+/// Modal hygiene: the host is a keyboard-focus container, so Tab cycles
+/// inside the dialog instead of escaping to the screen behind it; keys the
+/// dialog doesn't use stop here instead of reaching the app's shortcuts
+/// (B, F, Space, N, Ctrl+K...); it hands focus back to whatever had it
+/// when the dialog opened; and it reports itself to assistive tech as a
+/// dialog. anyModalShowing() lets the shell check the same thing for keys
+/// that never passed through the dialog.
 class ModalCardHost : public juce::Component {
   public:
-    ~ModalCardHost() override = default;
+    ~ModalCardHost() override;
 
     void paint(juce::Graphics& g) final;
     void mouseDown(const juce::MouseEvent& event) final;
     bool keyPressed(const juce::KeyPress& key) final;
     void parentHierarchyChanged() override;
     void visibilityChanged() override;
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
+
+    /// True while any ModalCardHost dialog is showing. Message thread only.
+    static bool anyModalShowing();
+
+    /// Whether a key that reached the dialog unused stops there: everything
+    /// but Tab / Shift+Tab, which the peer needs for focus traversal (kept
+    /// inside the dialog by the focus container). Pure, for the tests.
+    static bool swallowsUnhandledKey(const juce::KeyPress& key) noexcept;
 
   protected:
     virtual juce::Rectangle<int> cardBounds() const = 0;
@@ -46,6 +63,8 @@ class ModalCardHost : public juce::Component {
 
   private:
     void takePendingFocus();
+    void restorePreviousFocus();
+    juce::Component::SafePointer<juce::Component> previousFocus_;
     bool focusPending_ = false;
 };
 

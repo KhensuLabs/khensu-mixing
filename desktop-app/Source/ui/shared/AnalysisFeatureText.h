@@ -10,6 +10,7 @@
 #include <khensu/ipc/HttpServiceBridge.h>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace khensu::feature_text {
 
@@ -146,15 +147,52 @@ inline juce::String rt60Text(const std::optional<double>& rt60Sec)
     return "RT60 " + juce::String(*rt60Sec, 2) + " s";
 }
 
-/// Rough room character for an RT60 (seconds).
-inline juce::String spaceCharacter(const std::optional<double>& rt60Sec)
+/// The tail's length in beats at `bpm` (quarter-note BPM); nullopt without
+/// a usable tempo or RT60.
+inline std::optional<double> rt60Beats(const std::optional<double>& rt60Sec, double bpm)
+{
+    if (!rt60Sec.has_value() || !(*rt60Sec > 0.0) || !std::isfinite(*rt60Sec)) return std::nullopt;
+    if (!(bpm > 0.0) || !std::isfinite(bpm)) return std::nullopt;
+    return *rt60Sec * bpm / 60.0;
+}
+
+/// The tail in musical time: "about 1.5 beats at 120 BPM" under a bar,
+/// "about 2.3 bars at 120 BPM" from a bar up (`beatsPerBar` beats a bar).
+/// Empty without a usable tempo or RT60.
+inline juce::String rt60MusicalText(const std::optional<double>& rt60Sec, double bpm, int beatsPerBar = 4)
+{
+    const auto beats = rt60Beats(rt60Sec, bpm);
+    if (!beats.has_value()) return {};
+    const double perBar = static_cast<double>(juce::jmax(1, beatsPerBar));
+    const juce::String tempo = juce::String(juce::roundToInt(bpm)) + " BPM";
+    if (*beats < perBar) {
+        const juce::String n(*beats, 1);
+        return TRANS("about %n %u at %t")
+            .replace("%n", n)
+            .replace("%u", n == "1.0" ? TRANS("beat") : TRANS("beats"))
+            .replace("%t", tempo);
+    }
+    const juce::String n(*beats / perBar, 1);
+    return TRANS("about %n %u at %t")
+        .replace("%n", n)
+        .replace("%u", n == "1.0" ? TRANS("bar") : TRANS("bars"))
+        .replace("%t", tempo);
+}
+
+/// Rough room character for an RT60 (seconds); with the song's tempo
+/// (`bpm` > 0) the tail's length in beats / bars follows it.
+inline juce::String spaceCharacter(const std::optional<double>& rt60Sec, double bpm = 0.0, int beatsPerBar = 4)
 {
     if (!rt60Sec.has_value()) return {};
     const double rt = *rt60Sec;
-    if (rt < 0.3) return TRANS("dry / small room");
-    if (rt < 0.8) return TRANS("room-sized");
-    if (rt < 1.6) return TRANS("hall / plate");
-    return TRANS("long hall / ambient");
+    juce::String s;
+    if (rt < 0.3) s = TRANS("dry / small room");
+    else if (rt < 0.8) s = TRANS("room-sized");
+    else if (rt < 1.6) s = TRANS("hall / plate");
+    else s = TRANS("long hall / ambient");
+    const auto musical = rt60MusicalText(rt60Sec, bpm, beatsPerBar);
+    if (musical.isNotEmpty()) s << " - " << musical;
+    return s;
 }
 
 inline juce::String tailLabelText(const juce::String& label)

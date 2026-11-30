@@ -60,6 +60,18 @@ class PluginLookAndFeel final : public juce::LookAndFeel_V4 {
     /// An editor registers its root so a palette switch reaches it.
     static void registerRoot(juce::Component& root);
     static void unregisterRoot(juce::Component& root);
+    /// Open editors (registered roots still alive).
+    static int numRegisteredRoots();
+
+    /// MED-12: the palette is ONE process-wide choice, because the tokens
+    /// are statics every open editor reads. An editor opening while others
+    /// are open joins the palette they show (it no longer flips them all to
+    /// its own saved choice); the first editor to open restores its saved
+    /// choice. `otherEditorsOpen` = numRegisteredRoots() before it registers.
+    static Palette paletteForNewEditor(Palette saved, bool otherEditorsOpen) noexcept
+    {
+        return otherEditorsOpen ? currentPalette() : saved;
+    }
 
     /// Re-reads the token colours this look-and-feel caches.
     void applyPalette();

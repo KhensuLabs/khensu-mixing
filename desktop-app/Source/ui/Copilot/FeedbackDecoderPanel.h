@@ -48,6 +48,9 @@ class FeedbackDecoderPanel final : public juce::Component {
     std::vector<std::unique_ptr<Card>> cards_;
 
     void applyInterpretation(const Interpretation& interp);
+    /// One Apply render at a time (the render pipeline queues any number).
+    void setApplying(bool applying);
+    bool applying_ = false;
     /// Re-applies every cached palette colour. Called at construction and on
     /// each theme change.
     void applyThemeColours();

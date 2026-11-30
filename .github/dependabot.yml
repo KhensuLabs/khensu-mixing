@@ -10,6 +10,13 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # The NVIDIA CUDA wheels are pinned exactly by torch (through
+    # cuda-toolkit): they move when torch moves. A bump on its own cannot be
+    # installed beside that torch - nvidia-cuda-cupti 13.5 re-resolved the
+    # Linux torch down to 2.10 on CUDA 12 (TD-17, 2026-11-29).
+    ignore:
+      - dependency-name: "nvidia-*"
+      - dependency-name: "cuda-*"
     groups:
       security:
         applies-to: security-updates

@@ -11,6 +11,7 @@
 #include <JuceHeader.h>
 #include "../mixhub/MixHubAnalysis.h"
 #include "../reference/ReferenceTrack.h"
+#include "TimerGate.h"
 
 #include <array>
 #include <memory>
@@ -45,7 +46,12 @@ class ReferencePanel final : public juce::Component, public juce::FileDragAndDro
     juce::ComboBox& matchBox() noexcept { return matchBox_; }
 
   private:
-    void timerCallback() override { refresh(); }
+    void timerCallback() override
+    {
+        // MED-14: the Compact view hides the sections without hiding this page.
+        if (timer_gate::runWhileShowing(*this, *this, kShownHz)) refresh();
+    }
+    static constexpr int kShownHz = 4;
     void chooseFile();
     void loadFile(const juce::File& file);
     void paintDynamics(juce::Graphics& g, juce::Rectangle<int> area) const;

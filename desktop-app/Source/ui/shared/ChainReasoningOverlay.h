@@ -24,9 +24,10 @@ class ChainReasoningOverlay final : public ModalCardHost {
 
     /// See ChainReasoningView::setPlainLanguage.
     void setPlainLanguage(const juce::String& explanation, const juce::String& mythClarification,
-                          const juce::String& cause, const juce::String& tradeOff, const juce::String& howToVerify)
+                          const juce::String& cause, const juce::String& tradeOff, const juce::String& howToVerify,
+                          const juce::StringArray& alternatives = {})
     {
-        reasoningView_.setPlainLanguage(explanation, mythClarification, cause, tradeOff, howToVerify);
+        reasoningView_.setPlainLanguage(explanation, mythClarification, cause, tradeOff, howToVerify, alternatives);
     }
 
     std::function<void()> onDismiss;

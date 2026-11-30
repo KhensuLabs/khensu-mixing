@@ -49,3 +49,19 @@ TEST_CASE("AutoScanCompletion: a manual run never reports", "[resultsgate]")
     scan.finish(); // a button-started scan ends: nothing pending, no crash
     CHECK_FALSE(scan.pending());
 }
+
+TEST_CASE("AutoScanCompletion: replacing a queued re-run with no report does not throw", "[autoscan][dsk03]")
+{
+    // The engine recovering re-runs every auto-scan; a panel already scanning
+    // queued a re-run with an empty onDone, and the next request replaced it
+    // by calling that empty std::function (bad_function_call, app exit).
+    khensu::AutoScanCompletion scan;
+    bool running = true;
+    const auto start = [] {};
+    const auto isRunning = [&running] { return running; };
+    CHECK(scan.request(std::function<void()>{}, start, isRunning)); // queued behind the running scan
+    CHECK_NOTHROW(scan.request(std::function<void()>{}, start, isRunning));
+    int reports = 0;
+    CHECK_NOTHROW(scan.request([&reports] { ++reports; }, start, isRunning));
+    CHECK(reports == 0);
+}

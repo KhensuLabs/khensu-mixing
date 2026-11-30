@@ -94,8 +94,10 @@ TopFixControl::TopFixControl(KhensuCopilotProcessor& processor) : processor_(pro
     amountKnob_.setTooltip(TRANS("How much of the fix to apply (automatable). Moving it re-applies the live fix; "
                                  "0 % puts the touched parameters back. Alt/Option-click returns to 100 %.")
                            + " " + ui::KhensuKnob::usageHint());
-    if (auto* parameter = processor_.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::fixAmount))
+    if (auto* parameter = processor_.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::fixAmount)) {
         amountAttachment_ = std::make_unique<juce::SliderParameterAttachment>(*parameter, amountKnob_);
+        amountGuard_ = std::make_unique<SliderGestureGuard>(amountKnob_, *parameter);
+    }
     // After the attachment, which installs the parameter's own text functions.
     amountKnob_.setDefaultValue(1.0);
     amountKnob_.setUnit(ui::KhensuKnob::Unit::Percent);
@@ -103,7 +105,13 @@ TopFixControl::TopFixControl(KhensuCopilotProcessor& processor) : processor_(pro
     updateTexts();
 }
 
-TopFixControl::~TopFixControl() = default;
+TopFixControl::~TopFixControl()
+{
+    // LOW-07: a wheel burst or drag still open ends its host gesture while
+    // the attachment still listens.
+    amountKnob_.endWheelGesture();
+    amountGuard_.reset();
+}
 
 void TopFixControl::setRecommendations(const std::vector<Recommendation>& recs, copilot::IssueStateLookup stateOf)
 {

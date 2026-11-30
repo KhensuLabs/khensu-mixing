@@ -243,13 +243,19 @@ TEST_CASE("A v4 state loads identically and the v5 parameters default to off (ST
     std::set<juce::String> v5;
     for (const char* id : v5ids) v5.insert(id);
     REQUIRE(v5.size() == static_cast<size_t>(khensu::copilot_params::kNumV5DspParams));
+    // ...and none of the v6 parameters either (a real v4 state predates
+    // them; MED-06 now saves them with every state).
+    std::set<juce::String> stripped = v5;
+    for (const char* id : {P::eqVintage, P::satCurve, P::satSoftClip, P::satAutoGain, P::satOversampling, P::abBlend,
+                           P::limLink})
+        stripped.insert(id);
     auto tree = juce::ValueTree::fromXml(*xml);
     tree.setProperty("khensuStateVersion", 4, nullptr);
     for (int i = tree.getNumChildren() - 1; i >= 0; --i)
-        if (v5.count(tree.getChild(i).getProperty("id").toString()) != 0) tree.removeChild(i, nullptr);
+        if (stripped.count(tree.getChild(i).getProperty("id").toString()) != 0) tree.removeChild(i, nullptr);
     juce::StringArray raw;
     for (const auto& entry : juce::StringArray::fromTokens(tree.getProperty("khensuBoolRaw").toString(), ",", ""))
-        if (v5.count(entry.upToFirstOccurrenceOf("=", false, false)) == 0) raw.add(entry);
+        if (stripped.count(entry.upToFirstOccurrenceOf("=", false, false)) == 0) raw.add(entry);
     tree.setProperty("khensuBoolRaw", raw.joinIntoString(","), nullptr);
     std::unique_ptr<juce::XmlElement> v4xml(tree.createXml());
     juce::MemoryBlock v4Block;

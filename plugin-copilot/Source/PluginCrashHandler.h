@@ -15,7 +15,12 @@ namespace khensu::plugincrash {
 ///   exception on to the previous filter, so the host's own crash reporting
 ///   is unchanged.
 /// * The dump is MiniDumpNormal + thread / unloaded-module info: no heap
-///   memory, so nothing of the host's (or other plugins') data is captured.
+///   memory, but the stack memory of EVERY thread in the process is included
+///   - the host's and other plugins' threads too - so a dump can hold their
+///   data (file paths, strings, fragments of audio) as well as ours (LOW-11).
+///   It never leaves the machine on its own.
+/// * dbghelp.dll is loaded from System32 only (LOW-24), never from the
+///   host's folder.
 /// * Hosts that wrap plugin calls in their own structured exception handling
 ///   never let the exception reach an unhandled filter; then nothing is
 ///   written (the host's report is the record). A stack overflow may also
@@ -26,6 +31,11 @@ namespace khensu::plugincrash {
 /// Reference-counted: the first processor instance installs, the last one
 /// uninstalls (and only restores the previous filter if ours is still the
 /// active one - a host that replaced it is left alone).
+///
+/// MED-11: installing pins this module for the rest of the process
+/// (pinPluginModuleForProcessLifetime), because a filter installed after ours
+/// keeps a pointer to it that outlives release(). The filter also hands on to
+/// the previous filter only while that address still lies in a loaded module.
 void acquire(const char* pluginVersion) noexcept;
 void release() noexcept;
 

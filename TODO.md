@@ -671,7 +671,105 @@ re-run of 2026-11-29 (`bench-results/corpus_2026-11-29/`).
       (`DeepAnalysisPollConfig::startupDeadlineMs`). Also seen: a service
       started with plain uvicorn has no exit watchdog and lingered for
       hours after /shutdown - start corpus services through launch_service.
-- [ ] TD-16 Archived agent WIP branches (`archive/agent-*-wip-2026-10`)
-      conflict with main in 18-94 files; review by hand or delete.
-- [ ] TD-17 Dependabot `nvidia-cuda-cupti` 13.5: taking it re-resolves the
-      Linux torch onto CUDA 12 (torch 2.10); not merged.
+- [x] TD-16 Archived agent WIP branches triaged and ported (not merged: they
+      conflicted in 18-94 files and predate the controller split). Ported
+      against today's APIs: Export status on failure, Show in folder, WAV/MP3
+      tags (ISRC via canonicalIsrc), unmeasurable-loudness gain guard, last
+      folder/format; plugin feed severity colours and units; cancel during
+      /start; confirms (Detect, Remove/Restore plugin, Delete preset,
+      delete-all typed DELETE + back up first); one Apply at a time;
+      snapshot/provenance errors and dates; chat persona; reverb tail in bars;
+      modal key isolation; timeline drag loops (+ Left/Right/Home/L); idle
+      timers when hidden; explain request with confidence/mood/genre;
+      guardrail prompt and closable error banner; genre loudness corridor;
+      Delta button states; Cancel stems; window bounds saved. The visual
+      baselines include the Cancel stems chip, which shows only while stems
+      separate - a timing-dependent capture.
+- [x] TD-17 Dependabot `nvidia-cuda-cupti` 13.5: not takeable. torch 2.14.1
+      pins it exactly (13.0.85, through cuda-toolkit 13.0.3); forcing 13.5
+      re-resolves the Linux torch down to 2.10 on CUDA 12, and the PR's
+      export-only edit would not install beside torch. Dependabot now
+      ignores `nvidia-*` and `cuda-*` (they move with torch); PR #19 closed.
+
+## 18. Opus audit of the Copilot plugin (2026-11-29)
+
+Static release-readiness audit of the plug-in: [docs/opus audit.md](<docs/opus audit.md>)
+(4 CRIT, 4 HIGH, 21 MED, 27 LOW; nothing built or run - each finding names the test that
+confirms it). Fixed 2026-11-29/30: every item below has a fix and tests (KhensuPluginTests 343 cases,
+pluginval strictness 10 fixed + random order); `[~]` marks the partial ones. Work order: the remediation plan in section 6 of the audit. One item per finding;
+the link opens its evidence, failure scenario, fix and verification.
+
+Critical:
+- [x] OA-CRIT-01 [Hosted VST3 re-prepare inside our prepareToPlay takes JUCE's MessageManagerLock while holding the chain mut...](<docs/opus audit.md#crit-01>) - Probable, Domain 1
+- [x] OA-CRIT-02 [A crafted state blob can overflow the stack in the XML parser and crash the host](<docs/opus audit.md#crit-02>) - Probable, Domain 2
+- [x] OA-CRIT-03 [ARA document controller frees a running analysis job and its reader on teardown](<docs/opus audit.md#crit-03>) - Probable, Domain 3
+- [x] OA-CRIT-04 [Opening a project or state blob makes the plugin load any DLL path stored in it, including UNC/network paths](<docs/opus audit.md#crit-04>) - Confirmed (code path), Domain 6
+High:
+- [~] OA-HIGH-01 [ARA variant: the playback renderer is a pass-through no-op, so an ARA-bound track may render silence](<docs/opus audit.md#high-01>) - Suspected, Domain 1
+      Partial: the renderer now renders the ARA regions; needs checking in an ARA host (Studio One / Reaper ARA).
+- [x] OA-HIGH-02 [Desktop-pushed parameter values after the first one are not saved in the plugin state](<docs/opus audit.md#high-02>) - Confirmed, Domain 2
+- [~] OA-HIGH-03 [Processor unload can block the host message thread ~18 s and then force-kill pool threads](<docs/opus audit.md#high-03>) - Confirmed, Domain 3
+      Partial: pools are leaked, not killed, past one 8 s budget; the transport thread is a member and still stops with a bounded wait.
+- [x] OA-HIGH-04 [Capture: an unbounded allocation on the message thread can throw std::bad_alloc into the host](<docs/opus audit.md#high-04>) - Probable, Domain 5
+Medium:
+- [x] OA-MED-01 [triggerAsyncUpdate() is called from the audio thread (takes a CriticalSection and may allocate)](<docs/opus audit.md#med-01>) - Confirmed, Domain 1
+- [x] OA-MED-02 [A non-finite input reaches the hosted plugins (and the capture) before containment; a poisoned hosted plugi...](<docs/opus audit.md#med-02>) - Probable, Domain 1
+- [x] OA-MED-03 [Live analysis (CE-DAW-3) drops audio at small block sizes / high sample rates and never completes a window](<docs/opus audit.md#med-03>) - Probable, Domain 1
+- [x] OA-MED-04 [After a sample-rate change prepared off the message thread, the reference track is silently unplayable](<docs/opus audit.md#med-04>) - Confirmed (conditional on host thread), Domain 1
+- [x] OA-MED-05 [An older build re-stamps a newer state with its own version, so a later load migrates it again and override...](<docs/opus audit.md#med-05>) - Probable, Domain 2
+- [x] OA-MED-06 [A/B snapshots, user presets and factory programs skip three user-facing DSP controls (eq_vintage, sat_overs...](<docs/opus audit.md#med-06>) - Confirmed, Domain 2
+- [~] OA-MED-07 [Desktop parameter pushes are dropped after the service restarts](<docs/opus audit.md#med-07>) - Probable, Domain 2 (IPC)
+      Partial: client-side resync only; a service-side epoch would need a SERVICE_VERSION bump.
+- [~] OA-MED-08 [Hosted-chain restore loads third-party modules synchronously, in process, on the message thread, one slot a...](<docs/opus audit.md#med-08>) - Probable, Domain 2
+      Partial: crash quarantine added (a module that crashed while loading restores as a placeholder); hosted plugins still load in process on the message thread - JUCE requires it.
+- [x] OA-MED-09 [Every analysis load starts a deep service job, and 16 instances queue behind 2 shared workers](<docs/opus audit.md#med-09>) - Suspected, Domain 2 (IPC backpressure)
+- [x] OA-MED-10 [Transport polling multiplies per instance with no coalescing: 16 instances send about 240 localhost request...](<docs/opus audit.md#med-10>) - Suspected, Domain 2 (IPC)
+- [x] OA-MED-11 [Process-wide unhandled-exception filter can dangle after the module unloads](<docs/opus audit.md#med-11>) - Probable, Domain 3
+- [x] OA-MED-12 [High-contrast palette is process-global but saved per instance](<docs/opus audit.md#med-12>) - Confirmed, Domain 3
+- [x] OA-MED-13 [Ctrl+Z / Ctrl+Y are always swallowed, even with nothing to undo](<docs/opus audit.md#med-13>) - Confirmed, Domain 4
+- [x] OA-MED-14 [Hidden-tab timer gating does not work for views inside sub-tabs; Chain view polls at 30 Hz forever](<docs/opus audit.md#med-14>) - Confirmed, Domain 4
+- [x] OA-MED-15 [Host bypass is not transparent: Reference listening and monitor Solo still change the output](<docs/opus audit.md#med-15>) - Confirmed, Domain 5
+- [x] OA-MED-16 [A finished capture is only sent while the editor is open](<docs/opus audit.md#med-16>) - Confirmed, Domain 5
+- [x] OA-MED-17 [fix_amount automation (and parameter writes from the live fix) are applied asynchronously on the message th...](<docs/opus audit.md#med-17>) - Probable, Domain 5
+- [x] OA-MED-18 [AU readiness: parameters have no version hint, and auval runs nowhere](<docs/opus audit.md#med-18>) - Confirmed, Domain 5
+- [~] OA-MED-19 [ARA: removing a source can block the host message thread for 5 s, and the controller destructor can reach T...](<docs/opus audit.md#med-19>) - Probable, Domain 5
+      Partial: source removal no longer blocks the host; AudioAnalyzer::analyze has no cancel check yet, so a removed source finishes in the background.
+- [x] OA-MED-20 [The reference path from a project is decoded with no path checks; a UNC path leaks NTLM credentials](<docs/opus audit.md#med-20>) - Confirmed, Domain 6
+- [x] OA-MED-21 [THIRD_PARTY_NOTICES does not cover every library compiled into the plugin binary](<docs/opus audit.md#med-21>) - Confirmed, Domain 6
+Low:
+- [x] OA-LOW-01 [Tail length ignores the plugin's own latency and release tails](<docs/opus audit.md#low-01>) - Probable, Domain 1
+- [x] OA-LOW-02 [Leaving global bypass fades in a corrective chain with stale pre-bypass state](<docs/opus audit.md#low-02>) - Probable, Domain 1
+- [x] OA-LOW-03 [Choice/switch parameters re-design or reset filters instantly (clicks under automation)](<docs/opus audit.md#low-03>) - Probable, Domain 1
+- [x] OA-LOW-04 [Oversampling switch: dry paths jump while the wet path is gated; the gate also mutes offline renders](<docs/opus audit.md#low-04>) - Confirmed, Domain 1
+- [x] OA-LOW-05 [Monitor-solo crossover at 4 kHz is at/over Nyquist at 8 kHz](<docs/opus audit.md#low-05>) - Confirmed, Domain 1
+- [x] OA-LOW-06 [A grown dry-compensation line starts silent](<docs/opus audit.md#low-06>) - Confirmed, Domain 1
+- [x] OA-LOW-07 [A host gesture stays open if the editor is destroyed mid-drag, and the undo history stops recording](<docs/opus audit.md#low-07>) - Suspected, Domain 2
+- [x] OA-LOW-08 [A cancel during recording can be overwritten by the audio thread](<docs/opus audit.md#low-08>) - Suspected, Domain 2 (audio→UI handoff)
+- [x] OA-LOW-09 [Service-pushed values are not checked for being finite before they reach the DSP atomics](<docs/opus audit.md#low-09>) - Suspected, Domain 2
+- [x] OA-LOW-10 [PluginWorkerPool is shared by all instances with two threads; capture/reference jobs queue behind session l...](<docs/opus audit.md#low-10>) - Probable, Domain 3
+- [x] OA-LOW-11 [Docs claim the minidump holds none of the host's data](<docs/opus audit.md#low-11>) - Confirmed, Domain 3
+- [x] OA-LOW-12 [No opaque panels; meter/viz repaints re-render gradient parents at vblank rate](<docs/opus audit.md#low-12>) - Probable, Domain 4
+- [x] OA-LOW-13 [Load Session menu opens SQLite on the message thread](<docs/opus audit.md#low-13>) - Confirmed, Domain 4
+- [x] OA-LOW-14 [Focused knobs/combos/segmented tabs consume arrow keys meant for the host](<docs/opus audit.md#low-14>) - Probable, Domain 4
+- [~] OA-LOW-15 [Each wheel notch is a separate host gesture](<docs/opus audit.md#low-15>) - Confirmed, Domain 4
+      Partial: plugin knobs coalesce wheel notches into one gesture; the desktop KhensuKnob is unchanged.
+- [x] OA-LOW-16 [Free resize is not persisted; compact view keeps a resizer](<docs/opus audit.md#low-16>) - Confirmed, Domain 4
+- [x] OA-LOW-17 [SuggestionRow state marker is mouse-only (uncommitted edit, audited as-is)](<docs/opus audit.md#low-17>) - Confirmed, Domain 4
+- [x] OA-LOW-18 [Self-hosting guard misses the ARA variant and renamed builds](<docs/opus audit.md#low-18>) - Confirmed, Domain 5
+- [~] OA-LOW-19 [Mix hub is per binary: VST3, CLAP and ARA instances in one project do not see each other](<docs/opus audit.md#low-19>) - Probable, Domain 5
+      Partial: documented (UI note + manual): instances of another format (VST3/CLAP/ARA) are not shown.
+- [~] OA-LOW-20 [Fix automation is clocked by a 30 Hz message-thread timer, not the audio timeline](<docs/opus audit.md#low-20>) - Confirmed, Domain 5
+      Partial: stage switches are step points and offline renders count as stopped; not yet driven from the audio-thread position.
+- [x] OA-LOW-21 [setCurrentProgram claims it is safe on any thread but fires every parameter listener](<docs/opus audit.md#low-21>) - Suspected, Domain 5
+- [x] OA-LOW-22 [Parameters show no units in host automation lanes](<docs/opus audit.md#low-22>) - Confirmed, Domain 5
+- [x] OA-LOW-23 ["View full reasoning on Desktop" does nothing visible when the service is down](<docs/opus audit.md#low-23>) - Confirmed, Domain 5
+- [x] OA-LOW-24 [Crash handler loads dbghelp.dll by bare name (DLL search order)](<docs/opus audit.md#low-24>) - Confirmed, Domain 6
+- [x] OA-LOW-25 [The SBOM generator misses the plugin's real C++ components and records no licences](<docs/opus audit.md#low-25>) - Confirmed, Domain 6
+- [~] OA-LOW-26 [Signing script: stale scope comment, and the PFX password on the signtool command line](<docs/opus audit.md#low-26>) - Confirmed, Domain 6
+      Partial: the PFX is imported for the run and removed after; the key is briefly in the user store - prefer a thumbprint or cloud signer.
+- [x] OA-LOW-27 [The pin check only warns when git is missing or the source is not a checkout](<docs/opus audit.md#low-27>) - Confirmed, Domain 6
+- [ ] OA-NOTE Service import time: `test_server_import_fits_the_start_up_budget`
+      measured 1.52-1.63 s against its 1.5 s budget on 2026-11-29 while
+      another project's 14-process training job ran (it passed earlier that
+      day; nothing it imports changed). Re-measure on an idle machine before
+      changing the budget or the imports.

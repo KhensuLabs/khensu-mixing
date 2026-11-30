@@ -429,7 +429,7 @@ $Steps = [ordered]@{
             "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/NOICONS", "/TASKS=""""",
             "/COMPONENTS=""app""", "/DIR=""$dir""", "/LOG=""$(Join-Path $out 'install.log')""")
         if ($install.ExitCode -ne 0) { throw "silent install exited $($install.ExitCode) (see $out\install.log)" }
-        $missing = @("Khensu Mixing.exe", "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "resources\genre_norms", "resources\targets\delivery_targets.json", "local-services\launch_service.py",
+        $missing = @("Khensu Mixing.exe", "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "licenses\zlib-LICENSE.txt", "licenses\IJG-jpeglib-README.txt", "resources\genre_norms", "resources\targets\delivery_targets.json", "local-services\launch_service.py",
                      "local-services\khensu_services\server.py", "unins000.exe") |
             Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_)) }
         if ($missing) { throw "installed tree lacks: $($missing -join ', ')" }

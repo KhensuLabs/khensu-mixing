@@ -62,6 +62,7 @@ void FeatureMiniRow::paint(juce::Graphics& g)
 
 SystemBrainMiniPanel::SystemBrainMiniPanel(BackgroundRunner runner)
 {
+    setOpaque(true); // LOW-12: paint() fills the whole bounds
     searchBox_.setTextToShowWhenEmpty("Search features...", PluginLookAndFeel::textMuted.withAlpha(0.7f));
     searchBox_.setFont(khensu::ui::Palette::uiFont(khensu::type::caption, juce::Font::plain));
     searchBox_.setColour(juce::TextEditor::backgroundColourId, PluginLookAndFeel::bgPanel);

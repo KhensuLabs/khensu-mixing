@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <khensu/analysis/AnalysisResult.h>
 #include <khensu/feedback/IssueState.h>
+#include <khensu/ipc/DeepAnalysisResponse.h>
 #include <khensu/recommendations/Recommendation.h>
 #include <atomic>
 #include <condition_variable>
@@ -16,6 +17,57 @@
 #include <vector>
 
 namespace khensu {
+
+/// MED-09: one deep service analysis per file per process. Every instance's
+/// load (and the ARA source analysis) used to start its own Advanced job for
+/// the same file, so reopening a 16-instance project queued 16 jobs behind
+/// the plugin's two workers. Now the first caller for a file fetches; callers
+/// that arrive while it runs wait for its result (cancellably); later callers
+/// reuse it. The key carries the file's size and modification time, so an
+/// edited file is analysed again. A failed fetch is remembered for
+/// kFailureHoldMs so a down or wedged service is not asked once per instance;
+/// a cancelled one is forgotten at once and the next waiter fetches instead.
+/// No thread, plain data: the process-wide copy is safe at module unload.
+class SharedServiceEnrichment {
+  public:
+    using Payload = ipc::DeepAnalysisResponse;
+    using CancelCheck = std::function<bool()>;
+    /// Returns the payload, or std::nullopt when it failed or was cancelled.
+    using Fetch = std::function<std::optional<Payload>(const CancelCheck& cancelled)>;
+
+    static constexpr std::size_t kMaxEntries = 8;
+    static constexpr juce::uint32 kFailureHoldMs = 10000;
+    static constexpr int kWaitSliceMs = 100; ///< how often a waiter checks its cancel
+
+    /// The cached payload for `key`, the one another caller is fetching, or
+    /// `fetch`'s result. std::nullopt when cancelled or the fetch failed.
+    std::optional<Payload> getOrFetch(const std::string& key, const CancelCheck& cancelled, const Fetch& fetch);
+
+    /// path|size|mtime - a different key when the file changes on disk.
+    static std::string keyFor(const std::string& path);
+
+    /// The instance the plugin's loads share.
+    static SharedServiceEnrichment& processWide();
+
+    /// Times a fetch actually ran (tests).
+    int fetchCount() const noexcept { return fetches_.load(std::memory_order_relaxed); }
+
+  private:
+    struct Entry {
+        bool inFlight = false;
+        bool failed = false;
+        juce::uint32 failedAtMs = 0;
+        std::optional<Payload> payload;
+        std::uint64_t lastUse = 0;
+    };
+    void evictLocked();
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::map<std::string, Entry> entries_;
+    std::uint64_t useCounter_ = 0;
+    std::atomic<int> fetches_{0};
+};
 
 /// Owns the plugin's non-real-time session refresh and its shared snapshot.
 ///
@@ -106,8 +158,14 @@ class CopilotAnalysisController final {
     /// Deep analysis of `path` through the desktop-owned service as a job
     /// polled every 100 ms (cancellable; the server job is cancelled too).
     /// True when the service result was merged into `analysis`. Also used by
-    /// the ARA audio-source analysis (CE-DAW-1).
+    /// the ARA audio-source analysis (CE-DAW-1). MED-09: shared through
+    /// SharedServiceEnrichment::processWide(), so instances loading the same
+    /// file start one job between them, and a reload reuses its result.
     static bool enrichFromService(AnalysisResult& analysis, const std::string& path, const CancelCheck& cancelled);
+
+    /// Merges a deep-analysis payload into `analysis` (what enrichFromService
+    /// does with the service's answer).
+    static void applyServiceResult(const ipc::DeepAnalysisResponse& deep, AnalysisResult& analysis);
 
     /// Bounded wait the destructor allows a cancelled worker to finish.
     static constexpr int kShutdownWaitMs = 2500;

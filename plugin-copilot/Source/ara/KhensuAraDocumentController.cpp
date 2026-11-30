@@ -3,6 +3,7 @@
 #if JucePlugin_Enable_ARA
 
 #include "../CopilotAnalysisController.h"
+#include "../ModuleLifetime.h"
 #include "../live/WindowIssueScanner.h"
 
 #include <khensu/analysis/AudioAnalyzer.h>
@@ -18,7 +19,10 @@ namespace khensu::ara {
 namespace {
 
 constexpr int kArchiveVersion = 1;
-constexpr int kCancelWaitMs = 5000;
+/// The controller's destructor waits this long, once, for cancelled jobs;
+/// what is still running then is leaked, never freed or killed (CRIT-03).
+/// Removing a single source never waits (MED-19).
+constexpr int kTeardownWaitMs = 1000;
 
 juce::String nameOf(const char* utf8, const juce::String& fallback)
 {
@@ -39,7 +43,8 @@ struct KhensuAraDocumentController::SharedResult {
 
 /// Reads one audio source and analyses it. Runs on the controller's pool; it
 /// borrows the reader, which the controller owns and destroys on the message
-/// thread only after this job has left the pool.
+/// thread only after this job has left the pool (through the JobReaper when
+/// the job was cancelled while running).
 class KhensuAraDocumentController::AnalysisJob final : public juce::ThreadPoolJob {
   public:
     AnalysisJob(juce::ARAAudioSourceReader& reader, std::shared_ptr<SharedResult> result, juce::String name)
@@ -148,6 +153,149 @@ class KhensuAraDocumentController::AnalysisJob final : public juce::ThreadPoolJo
     juce::String name_;
 };
 
+/// What a cancelled job still uses. Members are destroyed in reverse order:
+/// the result and the reader go before the job, which by then has left the
+/// pool. The reader is destroyed on the message thread (reaper or teardown).
+struct KhensuAraDocumentController::RetiredAnalysis {
+    std::unique_ptr<AnalysisJob> job;
+    std::unique_ptr<juce::ARAAudioSourceReader> reader;
+    std::shared_ptr<SharedResult> result;
+};
+
+// ---- playback renderer (HIGH-01) --------------------------------------------
+
+/// One read-ahead thread shared by every renderer in the process, as in
+/// JUCE's ARAPluginDemo: above normal priority so playback keeps up, below
+/// the audio thread.
+struct KhensuAraPlaybackRenderer::ReadAheadThread final : public juce::TimeSliceThread {
+    ReadAheadThread() : juce::TimeSliceThread("Khensu ARA read-ahead") { startThread(juce::Thread::Priority::high); }
+};
+
+KhensuAraPlaybackRenderer::KhensuAraPlaybackRenderer(ARA::PlugIn::DocumentController* documentController,
+                                                     juce::SpinLock& modelLock)
+    : juce::ARAPlaybackRenderer(documentController), modelLock_(modelLock)
+{
+}
+
+KhensuAraPlaybackRenderer::~KhensuAraPlaybackRenderer() { releaseResources(); }
+
+void KhensuAraPlaybackRenderer::prepareToPlay(double sampleRate, int maximumSamplesPerBlock, int numChannels,
+                                              juce::AudioProcessor::ProcessingPrecision precision,
+                                              AlwaysNonRealtime alwaysNonRealtime)
+{
+    juce::ARAPlaybackRenderer::prepareToPlay(sampleRate, maximumSamplesPerBlock, numChannels, precision,
+                                             alwaysNonRealtime);
+    prepared_ = false;
+    readers_.clear();
+    sampleRate_ = sampleRate;
+    const int block = std::max(1, maximumSamplesPerBlock);
+    scratch_.setSize(std::max(1, numChannels), block, false, true, false);
+
+    // A renderer that is ever used in realtime reads through a read-ahead
+    // buffer (never the host's reader on the audio thread); one that is only
+    // used offline reads the host directly.
+    const bool buffered = alwaysNonRealtime == AlwaysNonRealtime::no;
+    if (buffered && readAhead_ == nullptr)
+        readAhead_ = std::make_unique<juce::SharedResourcePointer<ReadAheadThread>>();
+    const int readAheadSamples = std::max(4 * block, juce::roundToInt(2.0 * sampleRate));
+
+    // The host may only add or remove this renderer's regions while it is
+    // not prepared, so the readers made here cover every region it renders.
+    const auto& regions = getPlaybackRegions();
+    slices_.clear();
+    slices_.reserve(regions.size());
+    for (auto* region : regions) {
+        auto* source = region->getAudioModification()->getAudioSource();
+        if (source == nullptr || readerIndexFor(source) < readers_.size()) continue;
+        SourceReader entry;
+        entry.source = source;
+        auto reader = std::make_unique<juce::ARAAudioSourceReader>(source);
+        if (buffered) {
+            auto bufferedReader = std::make_unique<juce::BufferingAudioReader>(reader.release(), readAhead_->get(),
+                                                                              readAheadSamples);
+            entry.buffered = bufferedReader.get();
+            entry.reader = std::move(bufferedReader);
+        } else {
+            entry.reader = std::move(reader);
+        }
+        readers_.push_back(std::move(entry));
+    }
+    prepared_ = true;
+}
+
+void KhensuAraPlaybackRenderer::releaseResources()
+{
+    prepared_ = false;
+    readers_.clear();
+    slices_.clear();
+    slices_.shrink_to_fit();
+    scratch_.setSize(0, 0);
+    juce::ARAPlaybackRenderer::releaseResources();
+}
+
+std::size_t KhensuAraPlaybackRenderer::readerIndexFor(const juce::ARAAudioSource* source) const noexcept
+{
+    for (std::size_t i = 0; i < readers_.size(); ++i)
+        if (readers_[i].source == source) return i;
+    return readers_.size();
+}
+
+bool KhensuAraPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer, juce::AudioProcessor::Realtime realtime,
+                                             const juce::AudioPlayHead::PositionInfo& positionInfo) noexcept
+{
+    // THREAD_CONTEXT(AudioThread): no allocation, no blocking lock.
+    const juce::SpinLock::ScopedTryLockType lock(modelLock_);
+    if (!lock.isLocked() || !prepared_) return false; // the host is editing the model: leave its audio
+
+    // No region assigned to this instance: nothing to render, so the
+    // host's audio (an empty track, live input) passes through.
+    if (getPlaybackRegions().empty()) return false;
+
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples <= 0) return true;
+    if (!positionInfo.getIsPlaying()) {
+        buffer.clear();
+        return true;
+    }
+
+    const juce::int64 blockStart = positionInfo.getTimeInSamples().orFallback(0);
+    const auto block = juce::Range<juce::int64>::withStartAndLength(blockStart, numSamples);
+    slices_.clear();
+    for (auto* region : getPlaybackRegions()) {
+        const auto playback = region->getSampleRange(sampleRate_, juce::ARAPlaybackRegion::IncludeHeadAndTail::no);
+        if (!playback.intersects(block)) continue;
+        const auto* source = region->getAudioModification()->getAudioSource();
+        const std::size_t index = readerIndexFor(source);
+        // No resampling here: a source at another rate (or one without a
+        // reader) is not rendered, and the host's audio is left untouched.
+        if (index >= readers_.size() || !juce::approximatelyEqual(source->getSampleRate(), sampleRate_)) return false;
+
+        render::RegionSpan span;
+        span.playbackStart = playback.getStart();
+        span.playbackEnd = playback.getEnd();
+        span.modificationStart = region->getStartInAudioModificationSamples();
+        span.modificationEnd = region->getEndInAudioModificationSamples();
+        auto slice = render::sliceForBlock(blockStart, numSamples, span);
+        if (!slice.has_value()) continue;
+        if (slices_.size() == slices_.capacity()) break; // never reallocate on the audio thread
+        slice->readerIndex = index;
+        slices_.push_back(*slice);
+    }
+
+    const int readTimeoutMs = realtime == juce::AudioProcessor::Realtime::yes ? 0 : kOfflineReadTimeoutMs;
+    const auto outcome = render::mixRegionSlices(
+        buffer, scratch_, slices_.data(), slices_.size(),
+        [this, readTimeoutMs](const render::RegionSlice& slice, juce::AudioBuffer<float>& dest, int destStart,
+                              juce::int64 sourceStart, int count) {
+            auto& entry = readers_[slice.readerIndex];
+            if (entry.buffered != nullptr) entry.buffered->setReadTimeout(readTimeoutMs);
+            return entry.reader->read(&dest, destStart, count, sourceStart, true, true);
+        });
+    return outcome.allRead;
+}
+
+// ---- document controller ----------------------------------------------------
+
 KhensuAraDocumentController::KhensuAraDocumentController(const ARA::PlugIn::PlugInEntry* entry,
                                                          const ARA::ARADocumentControllerHostInstance* instance)
     : juce::ARADocumentControllerSpecialisation(entry, instance)
@@ -158,12 +306,32 @@ KhensuAraDocumentController::KhensuAraDocumentController(const ARA::PlugIn::Plug
 KhensuAraDocumentController::~KhensuAraDocumentController()
 {
     stopTimer();
-    for (auto& [source, record] : sources_)
-        if (record.result) record.result->cancelled.store(true);
-    // Every stage polls the cancel flag (reads are 64k samples, service polls
-    // 100 ms), so this returns quickly; readers are destroyed afterwards.
-    pool_.removeAllJobs(true, kCancelWaitMs);
+    if (editing_) {
+        editing_ = false;
+        modelLock_.exit();
+    }
+    // Every job goes to the reaper (CRIT-03): one that has not started is
+    // dropped now, one that is running keeps its reader and result alive.
+    for (auto& [source, record] : sources_) {
+        juce::ignoreUnused(source);
+        if (record.job != nullptr) retire(record);
+    }
     sources_.clear();
+
+    // The read and service stages poll the cancel flag, so a job normally
+    // stops well inside this one bounded wait. The shared-core analyzer
+    // stage cannot be interrupted: a job still in it is leaked with its
+    // reader and the pool's thread, and the module is pinned so the code it
+    // runs stays mapped. Never free it under the thread, never let
+    // ~ThreadPool kill the thread inside the host.
+    const bool stopped = pool_->removeAllJobs(true, kTeardownWaitMs);
+    reaper_.reap();
+    if (stopped && reaper_.pending() == 0) return; // ~ThreadPool finds nothing to wait for
+
+    juce::Logger::writeToLog("Khensu ARA: an analysis job outlived its document; leaking it");
+    juce::ignoreUnused(reaper_.abandon());
+    khensu::pinPluginModuleForProcessLifetime();
+    juce::ignoreUnused(pool_.release());
 }
 
 bool KhensuAraDocumentController::doRestoreObjectsFromStream(juce::ARAInputStream& input,
@@ -183,13 +351,19 @@ bool KhensuAraDocumentController::doStoreObjectsToStream(juce::ARAOutputStream& 
 
 juce::ARAPlaybackRenderer* KhensuAraDocumentController::doCreatePlaybackRenderer() noexcept
 {
-    return new KhensuAraPlaybackRenderer(getDocumentController());
+    return new KhensuAraPlaybackRenderer(getDocumentController(), modelLock_);
 }
 
-void KhensuAraDocumentController::willBeginEditing(juce::ARADocument*) { editing_ = true; }
+void KhensuAraDocumentController::willBeginEditing(juce::ARADocument*)
+{
+    // Waits at most one audio block: the renderer only try-locks.
+    if (!editing_) modelLock_.enter();
+    editing_ = true;
+}
 
 void KhensuAraDocumentController::didEndEditing(juce::ARADocument*)
 {
+    if (editing_) modelLock_.exit();
     editing_ = false;
     startPending();
     bump(); // regions may have moved
@@ -248,7 +422,7 @@ void KhensuAraDocumentController::startPending()
         record.job = std::make_unique<AnalysisJob>(*record.reader, record.result,
                                                    nameOf(source->getName(), TRANS("Audio source")));
         record.status = TRANS("Analysing...");
-        pool_.addJob(record.job.get(), false);
+        pool_->addJob(record.job.get(), false);
     }
 }
 
@@ -257,21 +431,9 @@ void KhensuAraDocumentController::cancelAnalysis(juce::ARAAudioSource* source, b
     const auto it = sources_.find(source);
     if (it == sources_.end()) return;
     auto& record = it->second;
-    if (record.job != nullptr) {
-        record.result->cancelled.store(true);
-        // Bounded: the job polls the flag between 64k-sample reads and inside
-        // the service wait.
-        if (!pool_.removeJob(record.job.get(), true, kCancelWaitMs)) {
-            juce::Logger::writeToLog("Khensu ARA: an analysis job did not stop in time");
-            // Keep job + reader alive (leaked into the pool's hands) rather
-            // than free memory a running job still reads.
-            record.job.release();
-            record.reader.release();
-        }
-        record.job.reset();
-        record.reader.reset();
-        record.result.reset();
-    }
+    // Never waits on the message thread (MED-19): a running job is signalled
+    // and handed to the reaper, which frees it once it has left the pool.
+    if (record.job != nullptr) retire(record);
     record.pending = false;
     if (forget)
         sources_.erase(it);
@@ -279,13 +441,26 @@ void KhensuAraDocumentController::cancelAnalysis(juce::ARAAudioSource* source, b
         record.status = TRANS("Waiting for the host");
 }
 
+void KhensuAraDocumentController::retire(SourceRecord& record)
+{
+    if (record.result != nullptr) record.result->cancelled.store(true, std::memory_order_relaxed);
+    auto* job = record.job.get();
+    auto retired = std::make_unique<RetiredAnalysis>();
+    retired->job = std::move(record.job);
+    retired->reader = std::move(record.reader);
+    retired->result = std::move(record.result);
+    if (!reaper_.retire(job, std::move(retired)))
+        juce::Logger::writeToLog("Khensu ARA: a cancelled analysis job is still running; it is freed when it stops");
+}
+
 void KhensuAraDocumentController::timerCallback()
 {
+    reaper_.reap(); // cancelled jobs that have stopped since the last tick
     bool changed = false;
     for (auto& [source, record] : sources_) {
         if (record.job == nullptr || record.result == nullptr) continue;
         if (!record.result->finished.load(std::memory_order_acquire)) continue;
-        if (!pool_.removeJob(record.job.get(), true, 100)) continue; // still unwinding; next tick
+        if (pool_->contains(record.job.get())) continue; // still unwinding; next tick
         {
             const std::lock_guard<std::mutex> lock(record.result->mutex);
             record.issues = std::move(record.result->issues);

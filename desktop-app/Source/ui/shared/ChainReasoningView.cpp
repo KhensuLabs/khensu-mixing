@@ -121,13 +121,10 @@ void ChainReasoningView::setRecommendation(const Recommendation& rec)
     sections_[4]->setBody(juce::String(rec.suggested_action));
     sections_[5]->setBody(juce::String(rec.trade_off));
 
-    juce::String alts;
-    for (size_t i = 0; i < rec.alternative_strategies.size(); ++i) {
-        if (i > 0) alts += "\n\n";
-        alts +=
-            juce::String::charToString((juce::juce_wchar)0x2022) + " " + juce::String(rec.alternative_strategies[i]);
-    }
-    sections_[6]->setBody(alts);
+    juce::StringArray alts;
+    for (const auto& alt : rec.alternative_strategies)
+        alts.add(juce::String(alt));
+    sections_[6]->setBody(alternativesText(alts));
     sections_[7]->setBody(juce::String(rec.how_to_verify));
 
     resized();
@@ -136,7 +133,7 @@ void ChainReasoningView::setRecommendation(const Recommendation& rec)
 
 void ChainReasoningView::setPlainLanguage(const juce::String& explanation, const juce::String& mythClarification,
                                           const juce::String& cause, const juce::String& tradeOff,
-                                          const juce::String& howToVerify)
+                                          const juce::String& howToVerify, const juce::StringArray& alternatives)
 {
     sections_[0]->setBody(explanation);
     if (mythClarification.isNotEmpty()) sections_[1]->setBody(mythClarification);
@@ -146,8 +143,21 @@ void ChainReasoningView::setPlainLanguage(const juce::String& explanation, const
     fillIfEmpty(*sections_[3], cause);
     fillIfEmpty(*sections_[5], tradeOff);
     fillIfEmpty(*sections_[7], howToVerify);
+    // The service's alternatives, when the engine named none.
+    fillIfEmpty(*sections_[6], alternativesText(alternatives));
     resized();
     if (onHeightChanged) onHeightChanged();
+}
+
+juce::String ChainReasoningView::alternativesText(const juce::StringArray& alternatives)
+{
+    juce::String out;
+    for (const auto& alt : alternatives) {
+        if (alt.trim().isEmpty()) continue;
+        if (out.isNotEmpty()) out += "\n\n";
+        out += juce::String::charToString(static_cast<juce::juce_wchar>(0x2022)) + " " + alt.trim();
+    }
+    return out;
 }
 
 int ChainReasoningView::getContentHeight() const

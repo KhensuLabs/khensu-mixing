@@ -94,6 +94,19 @@ class CopilotOutputStage final {
                  int abMode, int activeHostedLatency, int reportedHostedLatency = 0, float abBlend = 1.0f,
                  float limiterLink = 1.0f);
 
+    /// LOW-04: the corrective chain's oversampling-switch gate for the next
+    /// process() (CopilotCorrectiveDsp::oversamplingGateGain(): 0 while the
+    /// new path fills, fading back to 1). The aligned dry line - A/B
+    /// Original, blend, Delta - is gated with it, ramped from the previous
+    /// block's value, so the Original side and the delta stay in step with
+    /// the muted processed side instead of jumping. Not applied once a
+    /// bypass has settled (the chain, and so its gate, does not run then).
+    /// Audio thread; 1 = no switch running.
+    void setOversamplingGate(float gain) noexcept
+    {
+        dryGateTarget_ = std::isfinite(gain) ? juce::jlimit(0.0f, 1.0f, gain) : 1.0f;
+    }
+
     /// The limiter's gain on `channel` after the last block (tests).
     float limiterGainForTesting(int channel) const noexcept { return brickwall_.currentGain(channel); }
     /// The limiter's current release time constant in seconds (tests).
@@ -242,6 +255,17 @@ class CopilotOutputStage final {
     Listen listenFrom_ = Listen::Processed;
     Listen listenTo_ = Listen::Processed;
     int listenFadePos_ = 0; ///< samples into the A/B crossfade; >= fadeSamples_ when settled
+    /// LOW-04: the A/B / bypass dry line's delay moves (a hosted latency or
+    /// the chain's oversampling latency changed) by crossfading from the old
+    /// read position to the new one over fadeSamples_, never in one step.
+    /// -1 = not yet set since prepare / reset (the first block adopts it).
+    int dryDelayFrom_ = -1;
+    int dryDelayTo_ = -1;
+    int dryDelayFadePos_ = 0; ///< >= fadeSamples_ when settled
+    /// LOW-04: the oversampling-switch gate on the aligned dry line - the
+    /// value asked for the next block and the one the last block ended on.
+    float dryGateTarget_ = 1.0f;
+    float dryGateApplied_ = 1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CopilotOutputStage)
 };

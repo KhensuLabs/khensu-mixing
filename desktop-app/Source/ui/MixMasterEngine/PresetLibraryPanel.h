@@ -34,7 +34,11 @@ class PresetLibraryPanel final : public PanelCard {
   private:
     void saveCurrentChain();
     void applyPreset(const PresetRow& row);
+    /// Asks first: the preset file is shared with the plugin.
     void deletePreset(const PresetRow& row);
+    /// One preset render at a time (renderVersion queues any number).
+    void setApplying(bool applying);
+    bool applying_ = false;
 
     juce::TextEditor nameEditor_;
     juce::TextButton saveButton_{TRANS("Save preset")};

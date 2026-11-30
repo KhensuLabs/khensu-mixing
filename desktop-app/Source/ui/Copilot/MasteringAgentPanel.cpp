@@ -375,12 +375,27 @@ void MasteringAgentPanel::run()
     acceptCandidateButton_.setVisible(false);
     rejectCandidateButton_.setVisible(false);
     const auto stemPaths = session_audio::activeStemPaths(controller_);
-    controller_.runLongInBackground([self, filePath, genreId, maxIterations, abstainedReason, stemPaths, baseUrl = baseUrl_]() mutable {
+    // Cancel pressed while /start is in flight bumps the token; the job id
+    // that arrives afterwards is then cancelled instead of polled.
+    const uint64_t startToken = ++startToken_;
+    starting_ = true;
+    controller_.runLongInBackground([self, startToken, filePath, genreId, maxIterations, abstainedReason, stemPaths, baseUrl = baseUrl_]() mutable {
         ipc::HttpServiceBridge bridge(baseUrl);
         auto result =
             bridge.startMasteringAgentJob(filePath, genreId, {}, maxIterations, true, abstainedReason, stemPaths);
-        juce::MessageManager::callAsync([self, result = std::move(result)]() mutable {
+        juce::MessageManager::callAsync([self, startToken, baseUrl, result = std::move(result)]() mutable {
             if (!self) return;
+            if (startToken != self->startToken_) { // cancelled while /start was in flight
+                if (result.is_ok()) {
+                    const juce::String lateJobId = result.value();
+                    self->controller_.runLongInBackground([lateJobId, baseUrl]() mutable {
+                        ipc::HttpServiceBridge bridge(baseUrl);
+                        bridge.cancelMasteringAgentJob(lateJobId);
+                    });
+                }
+                return;
+            }
+            self->starting_ = false;
             if (result.is_err()) {
                 self->runButton_.setEnabled(true);
                 self->cancelButton_.setVisible(false);
@@ -632,7 +647,18 @@ void MasteringAgentPanel::rebuildIterationCards()
 
 void MasteringAgentPanel::cancelRun()
 {
-    if (currentJobId_.isEmpty()) return;
+    if (currentJobId_.isEmpty()) {
+        // /start still in flight: forget it now; its job is cancelled as soon
+        // as the id arrives (see run()) and no candidate is published.
+        if (!starting_) return;
+        starting_ = false;
+        ++startToken_;
+        runButton_.setEnabled(true);
+        cancelButton_.setVisible(false);
+        resized();
+        statusLabel_.setText(TRANS("Cancelled."), juce::dontSendNotification);
+        return;
+    }
     if (pollStop_) pollStop_->store(true);
     juce::String jobId = currentJobId_;
     currentJobId_ = {};

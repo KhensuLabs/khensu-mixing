@@ -21,6 +21,8 @@
 #include "ui/ReferencePanel.h"
 #include "ui/PresetBar.h"
 #include "ui/TopFixControl.h"
+#include "ui/CachedBackground.h"
+#include "ui/GestureGuard.h"
 
 namespace khensu {
 
@@ -58,9 +60,18 @@ class KhensuCopilotEditor final : public juce::AudioProcessorEditor,
     /// VIS-9: the section names, as shown ("Issues", "DSP", ...).
     juce::StringArray getTabNames() const { return tabs_.getTabNames(); }
     ReferencePanel& referencePanel() noexcept { return referencePanel_; }
-    /// VIS-9: switches the palette (Dark / High contrast) for every open
-    /// Copilot editor and saves it with this instance.
+    /// VIS-9 / MED-12: switches the palette (Dark / High contrast). The
+    /// palette is one process-wide choice: every open Copilot editor shows it
+    /// and every open instance saves it (see lookAndFeelChanged()).
     void setHighContrast(bool on);
+    bool isHighContrast() const noexcept
+    {
+        return PluginLookAndFeel::currentPalette() == PluginLookAndFeel::Palette::HighContrast;
+    }
+    /// MED-12: a palette switch (from any open editor) reaches every root's
+    /// lookAndFeelChanged(); this instance then saves the palette it shows,
+    /// and the cached background is redrawn.
+    void lookAndFeelChanged() override;
 
     /// UI-8: switches between Compact and a full size; saved per instance in
     /// the plugin state (with the current tab).
@@ -71,14 +82,28 @@ class KhensuCopilotEditor final : public juce::AudioProcessorEditor,
     TopFindingsList& compactFindings() noexcept { return compactFindings_; }
     PresetBar& presetBar() noexcept { return presetBar_; }
 
+    // Test seams (MED-14 / LOW-07 / LOW-12 / LOW-13 / LOW-23).
+    DspControlGridPanel& dspGridPanelForTesting() noexcept { return dspGridPanel_; }
+    EqCurveMiniPanel& eqCurvePanelForTesting() noexcept { return eqCurvePanel_; }
+    MeterSection& meterSectionForTesting() noexcept { return meterSection_; }
+    bool isSessionListPendingForTesting() const noexcept { return sessionListPending_; }
+    juce::String desktopLinkTextForTesting() const { return suggestionsPage_.desktopLinkButton_.getButtonText(); }
+    void showDesktopLinkResultForTesting(bool ok) { suggestionsPage_.showDesktopLinkResult(ok); }
+
   private:
-    /// VIS-9: applies this instance's saved palette before any child reads
-    /// a colour (it is constructed before them).
+    /// VIS-9 / MED-12: applies the palette before any child reads a colour
+    /// (it is constructed before them). The first editor to open restores
+    /// this instance's saved palette; one opening beside others joins the
+    /// palette they show (it used to flip every open editor to its own), and
+    /// the instance then saves that palette, so its state matches its window.
     struct PaletteScope {
         explicit PaletteScope(KhensuCopilotProcessor& p)
         {
-            PluginLookAndFeel::setPalette(p.getUiPalette() == 1 ? PluginLookAndFeel::Palette::HighContrast
-                                                                : PluginLookAndFeel::Palette::Dark);
+            using P = PluginLookAndFeel::Palette;
+            const auto palette = PluginLookAndFeel::paletteForNewEditor(p.getUiPalette() == 1 ? P::HighContrast : P::Dark,
+                                                                        PluginLookAndFeel::numRegisteredRoots() > 0);
+            PluginLookAndFeel::setPalette(palette);
+            p.setUiPalette(palette == P::HighContrast ? 1 : 0);
         }
     };
 
@@ -110,11 +135,17 @@ class KhensuCopilotEditor final : public juce::AudioProcessorEditor,
     struct SuggestionsTabPage final : public juce::Component {
         SuggestionsTabPage(IssueTimelinePanel& issues, SuggestionFeedPanel& feed, KhensuCopilotProcessor& processor);
         void resized() override;
+        /// LOW-23: what came of "View full reasoning on Desktop" - the
+        /// button says so for a few seconds (nothing showed when the
+        /// desktop app was not running).
+        void showDesktopLinkResult(bool ok);
+        static juce::String desktopLinkText();
         IssueTimelinePanel& issues_;
         SuggestionFeedPanel& feed_;
         KhensuCopilotProcessor& processor_;
         TopFixControl topFix_;
         juce::TextButton desktopLinkButton_;
+        int desktopLinkNotice_ = 0; ///< bumps per result, so an older revert does not clear a newer one
     };
 
     KhensuCopilotProcessor& processor_;
@@ -136,6 +167,7 @@ class KhensuCopilotEditor final : public juce::AudioProcessorEditor,
     juce::String captureLabel_;  ///< "8 bars" / "Loop", for the session name
     juce::String captureNote_;   ///< the last outcome, shown on the button for a while
     int captureNoteTicks_ = 0;
+    int lastCaptureStatusSerial_ = 0; ///< MED-16: the processor's capture status last shown
     /// Loads the bound (or newest) session - after the picker (WF-8).
     void startLoad();
     juce::TextButton bypassButton_;
@@ -170,6 +202,10 @@ class KhensuCopilotEditor final : public juce::AudioProcessorEditor,
 
     // UI-8 Compact view: meters, top three findings, Apply top fix, A/B.
     bool compact_ = false;
+    /// LOW-16: false until the constructor has restored the saved view, so
+    /// its first layouts don't overwrite the saved free-resize size.
+    bool viewRestored_ = false;
+    void saveFreeSize();
     TopFindingsList compactFindings_;
     TopFixControl compactTopFix_;
 
@@ -182,7 +218,13 @@ class KhensuCopilotEditor final : public juce::AudioProcessorEditor,
     void filesDropped(const juce::StringArray& files, int x, int y) override;
 
     void configureKeyboardAccess();
+    /// LOW-13: reads the session list on the plugin's worker pool, then
+    /// shows the picker (the SQLite read used to run in the click handler).
     void onLoadClicked();
+    void showSessionMenu(const std::vector<std::pair<std::string, std::string>>& sessions);
+    bool sessionListPending_ = false;
+    /// FEAT-7 / HIGH-04: why arming a capture failed, for the button.
+    static juce::String captureArmFailureText(copilot::CaptureRecorder::ArmResult why);
     void onAnalysisLoaded();
     /// Re-reads the findings into the top-fix controls and the compact list.
     void refreshFindings();
@@ -200,6 +242,8 @@ class KhensuCopilotEditor final : public juce::AudioProcessorEditor,
     // from A (level-matched original) to B (processed).
     juce::Slider abBlendSlider_;
     std::unique_ptr<juce::SliderParameterAttachment> abBlendAttachment_;
+    /// LOW-07: ends a blend drag's host gesture if the editor closes mid-drag.
+    std::unique_ptr<SliderGestureGuard> abBlendGuard_;
     void showSoloMenu();
     void updateMonitorButtons();
     void layoutFooter(juce::Rectangle<int> footer);
@@ -250,6 +294,10 @@ class KhensuCopilotEditor final : public juce::AudioProcessorEditor,
     /// STU-17 (tests): the Mixer chain view.
     MixerChainMiniPanel& mixerChainPanelForTesting() { return mixerChainPanel_; }
   private:
+    /// LOW-12: the ambient wash and header hairline, drawn once per size /
+    /// scale / palette / view instead of on every meter repaint.
+    CachedBackground background_;
+    void paintBackground(juce::Graphics& g) const;
     juce::TooltipWindow tooltipWindow_{this, 600};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(KhensuCopilotEditor)

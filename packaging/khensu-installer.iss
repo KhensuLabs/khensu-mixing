@@ -96,7 +96,10 @@ CloseApplicationsFilter=*.exe,*.dll,*.pyd
 RestartApplications=no
 ; Code signing (CE-ENG-2). Compile with a sign tool defined to sign the
 ; installer and uninstaller, e.g.:
-;   ISCC /DSignToolName=khensu "/Skhensu=signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $qcert.pfx$q /p $qpassword$q $f"
+;   ISCC /DSignToolName=khensu "/Skhensu=signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /sha1 <thumbprint> $f"
+; (by thumbprint from the certificate store - never /p <password>, which any
+; process can read from the command line; scripts/build_release.ps1 imports a
+; .pfx into the store for the run, LOW-26).
 ; Sign the app binaries first with `packaging/sign-artifacts.ps1 -Require`
 ; (-Require fails when there is no certificate; without it the script only
 ; previews). Without SignToolName the installer is built unsigned, as before.
@@ -119,6 +122,11 @@ Name: "ara"; Description: "Khensu Copilot ARA plugin (for ARA hosts)"; Types: fu
 [Files]
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion; Components: app
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion; Components: app
+; MED-21: the licence texts of every library compiled into the app and the
+; plugins (THIRD_PARTY_NOTICES.md lists them). BSD / MIT / zlib / IJG / Apache
+; terms require them with a binary distribution, so each plugin bundle gets its
+; own copy too (below), with LICENSE and the notices.
+Source: "licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion; Components: app; Excludes: "desktop.ini"
 ; The app: an explicit list, so a build folder's leftovers (PDBs, a renamed
 ; running copy, linker output) can't ship. Binaries link the C runtime
 ; statically (cmake/CompilerFlags.cmake), so no VC++ redistributable is needed.
@@ -136,11 +144,17 @@ Source: "{#PythonRuntimeDir}\*"; DestDir: "{app}\local-services\runtime"; Flags:
 ; Plugins: the system-wide folders for an elevated install, the per-user
 ; ones (VST3 3.7 / CLAP) otherwise - hosts scan both.
 Source: "{#Vst3BundleDir}\*"; DestDir: "{code:PluginRoot|VST3}\Khensu Copilot.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst3; Excludes: "*.pdb,*.ilk,*.exp,*.lib"
+Source: "licenses\*"; DestDir: "{code:PluginRoot|VST3}\Khensu Copilot.vst3\Contents\Resources\licenses"; Flags: ignoreversion; Components: vst3; Excludes: "desktop.ini"
+Source: "..\LICENSE"; DestDir: "{code:PluginRoot|VST3}\Khensu Copilot.vst3\Contents\Resources\licenses"; DestName: "LICENSE.txt"; Flags: ignoreversion; Components: vst3
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{code:PluginRoot|VST3}\Khensu Copilot.vst3\Contents\Resources\licenses"; Flags: ignoreversion; Components: vst3
 #ifexist AbsPath(ClapFile)
 Source: "{#ClapFile}"; DestDir: "{code:PluginRoot|CLAP}"; Flags: ignoreversion; Components: clap
 #endif
 #ifdef HaveAra
 Source: "{#AraBundleDir}\*"; DestDir: "{code:PluginRoot|VST3}\Khensu Copilot ARA.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: ara; Excludes: "*.pdb,*.ilk,*.exp,*.lib"
+Source: "licenses\*"; DestDir: "{code:PluginRoot|VST3}\Khensu Copilot ARA.vst3\Contents\Resources\licenses"; Flags: ignoreversion; Components: ara; Excludes: "desktop.ini"
+Source: "..\LICENSE"; DestDir: "{code:PluginRoot|VST3}\Khensu Copilot ARA.vst3\Contents\Resources\licenses"; DestName: "LICENSE.txt"; Flags: ignoreversion; Components: ara
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{code:PluginRoot|VST3}\Khensu Copilot ARA.vst3\Contents\Resources\licenses"; Flags: ignoreversion; Components: ara
 #endif
 
 [Icons]

@@ -97,6 +97,9 @@ void CopilotOutputStage::prepareToPlay(double sampleRate, int samplesPerBlock, i
     abBlend_.reset(sampleRate_, kBlendRampSeconds); // keeps the target, lands on it
     listenFrom_ = listenTo_ = Listen::Processed;
     listenFadePos_ = fadeSamples_;
+    dryDelayFrom_ = dryDelayTo_ = -1; // LOW-04: the first block adopts its delay
+    dryDelayFadePos_ = fadeSamples_;
+    dryGateTarget_ = dryGateApplied_ = 1.0f;
 }
 
 void CopilotOutputStage::resetState() noexcept
@@ -104,6 +107,9 @@ void CopilotOutputStage::resetState() noexcept
     brickwall_.reset();
     abDryDelay_.reset();
     abDryBuffer_.clear();
+    dryDelayFrom_ = dryDelayTo_ = -1; // the cleared line has no old position to fade from
+    dryDelayFadePos_ = fadeSamples_;
+    dryGateTarget_ = dryGateApplied_ = 1.0f;
     alignRing_.clear();
     alignPos_ = 0;
     previousUpsampledPeak_.fill(0.0f);
@@ -233,8 +239,28 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
     const int dryDelaySamples = bypassSettled ? latencySamples() + reportedHostedLatency
                                               : latencySamples() + activeHostedLatency;
     abDryDelay_.adoptPending();
-    for (int c = 0; c < abChannels; ++c)
-        abDryDelay_.process(c, abDryBuffer_.getWritePointer(c), numSamples, dryDelaySamples);
+    // LOW-04: a new delay (hosted latency, the chain's oversampling latency,
+    // or entering / leaving bypass with a different reported latency) is
+    // reached by a crossfade between the two read positions, not a jump of
+    // the read pointer, which clicked on the Original / blend / bypass side.
+    if (dryDelayTo_ < 0) {
+        dryDelayFrom_ = dryDelayTo_ = dryDelaySamples;
+        dryDelayFadePos_ = fadeSamples_;
+    } else if (dryDelaySamples != dryDelayTo_) {
+        // A move mid-fade restarts from the delay we were heading to.
+        dryDelayFrom_ = dryDelayTo_;
+        dryDelayTo_ = dryDelaySamples;
+        dryDelayFadePos_ = 0;
+    }
+    if (dryDelayFadePos_ < fadeSamples_) {
+        for (int c = 0; c < abChannels; ++c)
+            abDryDelay_.processCrossfade(c, abDryBuffer_.getWritePointer(c), numSamples, dryDelayFrom_, dryDelayTo_,
+                                         dryDelayFadePos_, fadeSamples_);
+        dryDelayFadePos_ = juce::jmin(fadeSamples_, dryDelayFadePos_ + numSamples);
+    } else {
+        for (int c = 0; c < abChannels; ++c)
+            abDryDelay_.process(c, abDryBuffer_.getWritePointer(c), numSamples, dryDelayTo_);
+    }
 
     if (bypassSettled) {
         for (int c = 0; c < abChannels; ++c) buffer.copyFrom(c, 0, abDryBuffer_.getReadPointer(c), numSamples);
@@ -243,6 +269,20 @@ void CopilotOutputStage::process(juce::AudioBuffer<float>& buffer, bool globalBy
         abBlend_.skip(numSamples); // bypass hears no blend; keep its ramp in time
         return;
     }
+    // LOW-04: while the corrective chain's output is gated around an
+    // oversampling switch, gate the aligned dry with it (ramped across the
+    // block from the last block's value), so Original / blend / Delta neither
+    // carry on alone nor jump against the muted processed side.
+    if (dryGateApplied_ < 1.0f || dryGateTarget_ < 1.0f) {
+        const float from = dryGateApplied_;
+        const float step = (dryGateTarget_ - from) / static_cast<float>(numSamples);
+        for (int c = 0; c < abChannels; ++c) {
+            float* d = abDryBuffer_.getWritePointer(c);
+            for (int i = 0; i < numSamples; ++i) d[i] *= from + step * static_cast<float>(i + 1);
+        }
+    }
+    dryGateApplied_ = dryGateTarget_;
+
     // Leaving bypass: the limiter/align delays still hold unprocessed input
     // from the bypassed period, and every latency-bearing hosted plugin (and
     // its dry-compensation line) still holds H samples of pre-bypass audio,

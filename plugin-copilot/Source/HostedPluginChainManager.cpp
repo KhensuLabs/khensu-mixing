@@ -25,6 +25,21 @@ void releaseOnMessageThread(Resources&& resources)
     });
 }
 
+/// Drops temporary slot references taken to call hosted instances outside
+/// the control lock (CRIT-01). Only a reference that turned out to be the
+/// last one (the slot was removed meanwhile) is handed to the message thread;
+/// the rest are just released, so a host-thread state save posts nothing in
+/// the normal case.
+template <typename T>
+void dropSlotRefs(std::vector<std::shared_ptr<T>>& refs)
+{
+    std::vector<std::shared_ptr<T>> lastOwners;
+    for (auto& ref : refs)
+        if (ref != nullptr && ref.use_count() == 1) lastOwners.push_back(std::move(ref));
+    refs.clear();
+    if (!lastOwners.empty()) releaseOnMessageThread(std::move(lastOwners));
+}
+
 int channelsNeeded(const juce::AudioPluginInstance& instance)
 {
     return juce::jmax(instance.getTotalNumInputChannels(), instance.getTotalNumOutputChannels());
@@ -146,7 +161,11 @@ HostedPluginChainManager::Slot::~Slot()
     if (instance != nullptr && listener != nullptr) instance->removeListener(listener);
 }
 
-HostedPluginChainManager::HostedPluginChainManager() : latencyListener_(std::make_unique<LatencyListener>(*this)) {}
+HostedPluginChainManager::HostedPluginChainManager()
+    : alive_(std::make_shared<AliveToken>()), latencyListener_(std::make_unique<LatencyListener>(*this))
+{
+    alive_->owner = this;
+}
 
 void HostedPluginChainManager::setLatencyChangedCallback(std::function<void()> callback)
 {
@@ -163,6 +182,13 @@ void HostedPluginChainManager::notifyLatencyChanged()
 
 HostedPluginChainManager::~HostedPluginChainManager()
 {
+    {
+        // A prepare posted by an off-thread prepareToPlay() (CRIT-01) finds
+        // the manager gone; one already running finishes first.
+        const juce::ScopedLock al(alive_->lock);
+        alive_->owner = nullptr;
+    }
+
     std::shared_ptr<Chain> chainToClear;
     std::vector<RetiredChain> retiredToClear;
     {
@@ -194,8 +220,23 @@ HostedPluginChainManager::~HostedPluginChainManager()
     }
 }
 
-void HostedPluginChainManager::prepareSlotLocked(Slot& slot)
+HostedPluginChainManager::PrepareParams HostedPluginChainManager::prepareParamsLocked() const
 {
+    PrepareParams params;
+    params.sampleRate = sampleRate_;
+    params.blockSize = blockSize_;
+    params.channels = preparedChannels_;
+    params.generation = prepareGeneration_;
+    return params;
+}
+
+void HostedPluginChainManager::prepareSlotUnlocked(Slot& slot, const PrepareParams& params)
+{
+    // CRIT-01: never under mutex_, and only on the message thread - a VST3
+    // instance's prepareToPlay takes JUCE's MessageManagerLock.
+    jassert(juce::MessageManager::getInstanceWithoutCreating() == nullptr
+            || juce::MessageManager::getInstanceWithoutCreating()->isThisTheMessageThread());
+
     // Hosted instances must run at the host's real rate and block size (a
     // restore before the first prepare left them at 44.1k/512, and a larger
     // host block then overran what they were prepared for). The bus layout
@@ -203,29 +244,29 @@ void HostedPluginChainManager::prepareSlotLocked(Slot& slot)
     // internal state for the channel count it is prepared with.
     if (slot.instance != nullptr) {
         auto& instance = *slot.instance;
-        configureHostedLayout(instance, preparedChannels_);
+        configureHostedLayout(instance, params.channels);
         instance.setNonRealtime(nonRealtime_.load(std::memory_order_relaxed));
-        instance.setRateAndBufferSizeDetails(sampleRate_, blockSize_);
-        instance.prepareToPlay(sampleRate_, blockSize_);
+        instance.setRateAndBufferSizeDetails(params.sampleRate, params.blockSize);
+        instance.prepareToPlay(params.sampleRate, params.blockSize);
     }
     // Room for the instance's latency, so a plugin reporting more than a
     // second is compensated (and reported) in full (FIX-14). Capped: a
     // plugin reporting an absurd latency gets kMaxCompensatedLatencySeconds.
     const int reported = slot.instance != nullptr ? juce::jmax(0, slot.instance->getLatencySamples()) : 0;
-    const int cap = static_cast<int>(std::ceil(sampleRate_ * kMaxCompensatedLatencySeconds));
-    slot.dryCompDelay.prepare(sampleRate_, blockSize_, preparedChannels_,
-                              juce::jmin(cap, juce::jmax(static_cast<int>(std::ceil(sampleRate_)), reported)));
-    slot.wetSmoothed.reset(sampleRate_, 0.02);
+    const int cap = static_cast<int>(std::ceil(params.sampleRate * kMaxCompensatedLatencySeconds));
+    slot.dryCompDelay.prepare(params.sampleRate, params.blockSize, params.channels,
+                              juce::jmin(cap, juce::jmax(static_cast<int>(std::ceil(params.sampleRate)), reported)));
+    slot.wetSmoothed.reset(params.sampleRate, 0.02);
     slot.wetSmoothed.setCurrentAndTargetValue(
         slot.bypassed.load(std::memory_order_relaxed) ? 0.0f : slot.wetMix.load(std::memory_order_relaxed));
 
     const int needed = slot.instance != nullptr ? channelsNeeded(*slot.instance) : 0;
-    if (needed > preparedChannels_)
-        slot.wideScratch.setSize(needed, blockSize_);
+    if (needed > params.channels)
+        slot.wideScratch.setSize(needed, params.blockSize);
     else
         slot.wideScratch.setSize(0, 0);
-    if (runsOnMonoSum(needed, preparedChannels_))
-        slot.monoScratch.setSize(1, blockSize_);
+    if (runsOnMonoSum(needed, params.channels))
+        slot.monoScratch.setSize(1, params.blockSize);
     else
         slot.monoScratch.setSize(0, 0);
 }
@@ -233,25 +274,110 @@ void HostedPluginChainManager::prepareSlotLocked(Slot& slot)
 void HostedPluginChainManager::prepareToPlay(double sampleRate, int samplesPerBlock, int preparedChannels,
                                              bool nonRealtime)
 {
-    // The control lock guards the chain walk against a concurrent add/remove
-    // (audit L10); the audio thread never takes it.
-    const juce::ScopedLock sl(mutex_);
-    sampleRate_ = sampleRate > 0.0 ? sampleRate : 44100.0;
-    blockSize_ = juce::jmax(1, samplesPerBlock);
-    preparedChannels_ = juce::jlimit(1, 2, preparedChannels);
-    nonRealtime_.store(nonRealtime, std::memory_order_relaxed);
-    partialWetDry_.setSize(preparedChannels_, blockSize_);
-    midi_.ensureSize(kMidiReserveBytes);
+    {
+        // The control lock guards the chain walk against a concurrent
+        // add/remove (audit L10); the audio thread never takes it. No hosted
+        // instance is called while it is held (CRIT-01).
+        const juce::ScopedLock sl(mutex_);
+        sampleRate_ = sampleRate > 0.0 ? sampleRate : 44100.0;
+        blockSize_ = juce::jmax(1, samplesPerBlock);
+        preparedChannels_ = juce::jlimit(1, 2, preparedChannels);
+        nonRealtime_.store(nonRealtime, std::memory_order_relaxed);
+        partialWetDry_.setSize(preparedChannels_, blockSize_);
+        midi_.ensureSize(kMidiReserveBytes);
+        ++prepareGeneration_;
+        released_ = false;
 
+        // The host does not process while it prepares, so no callback is
+        // running these slots; from here the audio thread skips them until
+        // the message thread has prepared them at the new settings.
+        for (const auto& slot : *activeChainOwner_)
+            if (slot != nullptr && slot->instance != nullptr) slot->needsPrepare.store(true, std::memory_order_release);
+    }
+    // On the message thread this prepares them before returning (the caller
+    // reports latency right after); from an engine thread it is posted.
+    prepareOnMessageThread(false);
+}
+
+void HostedPluginChainManager::prepareOnMessageThread(bool notifyWhenDone)
+{
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    if (mm == nullptr || mm->isThisTheMessageThread()) {
+        // No MessageManager means no message thread to deadlock against (and
+        // no VST3 instance - they cannot exist without one).
+        if (runPendingPrepares() && notifyWhenDone) notifyLatencyChanged();
+        return;
+    }
+    if (preparePosted_.exchange(true)) return; // one queued prepare covers every slot
+    const std::weak_ptr<AliveToken> weak = alive_;
+    const bool posted = juce::MessageManager::callAsync([weak] {
+        const auto token = weak.lock();
+        if (token == nullptr) return;
+        const juce::ScopedLock al(token->lock);
+        if (token->owner != nullptr) token->owner->preparePendingSlots();
+    });
+    if (!posted) preparePosted_.store(false);
+}
+
+void HostedPluginChainManager::preparePendingSlots()
+{
+    preparePosted_.store(false);
+    // A deferred prepare changes what runs (and so the latency): tell the
+    // processor, which re-reports it to the host.
+    if (runPendingPrepares()) notifyLatencyChanged();
+}
+
+bool HostedPluginChainManager::runPendingPrepares()
+{
+    bool preparedAny = false;
+    // Bounded: a host re-preparing from another thread while this runs moves
+    // the generation; prepare again at its settings, and leave the rest to the
+    // prepare that host call posted.
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        PrepareParams params;
+        std::vector<std::shared_ptr<Slot>> pending;
+        {
+            const juce::ScopedLock sl(mutex_);
+            if (released_) return preparedAny;
+            params = prepareParamsLocked();
+            for (const auto& slot : *activeChainOwner_)
+                if (slot != nullptr && slot->instance != nullptr && slot->needsPrepare.load(std::memory_order_acquire))
+                    pending.push_back(slot);
+        }
+        if (pending.empty()) return preparedAny;
+
+        for (const auto& slot : pending) prepareSlotUnlocked(*slot, params);
+        preparedAny = true;
+
+        const juce::ScopedLock sl(mutex_);
+        if (params.generation == prepareGeneration_ && !released_)
+            for (const auto& slot : pending) slot->needsPrepare.store(false, std::memory_order_release);
+    }
+    return preparedAny;
+}
+
+bool HostedPluginChainManager::hasPendingPrepare() const
+{
+    const juce::ScopedLock sl(mutex_);
     for (const auto& slot : *activeChainOwner_)
-        if (slot != nullptr) prepareSlotLocked(*slot);
+        if (slot != nullptr && slot->instance != nullptr && slot->needsPrepare.load(std::memory_order_acquire))
+            return true;
+    return false;
 }
 
 void HostedPluginChainManager::releaseResources()
 {
-    const juce::ScopedLock sl(mutex_);
-    for (const auto& slot : *activeChainOwner_)
+    std::vector<std::shared_ptr<Slot>> slots;
+    {
+        const juce::ScopedLock sl(mutex_);
+        ++prepareGeneration_; // a prepare still queued must not re-activate them
+        released_ = true;
+        slots.assign(activeChainOwner_->begin(), activeChainOwner_->end());
+    }
+    // Outside the lock (CRIT-01): a hosted plugin's release may block.
+    for (const auto& slot : slots)
         if (slot != nullptr && slot->instance != nullptr) slot->instance->releaseResources();
+    dropSlotRefs(slots);
 }
 
 void HostedPluginChainManager::setNonRealtime(bool nonRealtime) noexcept
@@ -259,7 +385,7 @@ void HostedPluginChainManager::setNonRealtime(bool nonRealtime) noexcept
     // Never lock here (AUDIT-004): the VST3 wrapper calls this on the audio
     // thread every block, while the control lock can be held for seconds
     // across a hosted plugin's prepare / state calls. processBlock() pushes
-    // the flag to the instances it runs; prepareSlotLocked() to new ones.
+    // the flag to the instances it runs; prepareSlotUnlocked() to new ones.
     nonRealtime_.store(nonRealtime, std::memory_order_relaxed);
 }
 
@@ -318,6 +444,10 @@ int HostedPluginChainManager::processBlock(juce::AudioBuffer<float>& buffer, boo
         const bool nonRealtime = nonRealtime_.load(std::memory_order_relaxed);
         for (const auto& slot : *chain) {
             if (slot == nullptr || slot->instance == nullptr) continue;
+            // CRIT-01: a slot waiting for its message-thread prepare is
+            // skipped for this whole callback (one atomic load per slot).
+            slot->audioSkip = slot->needsPrepare.load(std::memory_order_acquire);
+            if (slot->audioSkip) continue;
             if (slot->instance->getPlayHead() != playHead) slot->instance->setPlayHead(playHead);
             if (slot->instance->isNonRealtime() != nonRealtime) slot->instance->setNonRealtime(nonRealtime);
         }
@@ -339,7 +469,7 @@ int HostedPluginChainManager::processBlock(juce::AudioBuffer<float>& buffer, boo
                 // A bypassed slot still runs (FIX-14): its wet ramps to 0, so
                 // it crossfades to the dry signal, which stays delayed by the
                 // slot's latency - the audio and the reported latency stay put.
-                if (slot == nullptr || slot->instance == nullptr) continue;
+                if (slot == nullptr || slot->instance == nullptr || slot->audioSkip) continue;
                 if (!canRunAt(*slot, numChannels, numSamples)) continue;
                 if (firstBlock) slot->dryCompDelay.adoptPending(); // FIX-14: a grown line
                 const bool slotBypassed = slot->bypassed.load(std::memory_order_relaxed);
@@ -438,39 +568,159 @@ void HostedPluginChainManager::addPluginInstance(std::unique_ptr<juce::AudioPlug
     slot->instance = std::move(instance);
     slot->bypassed.store(bypassed, std::memory_order_relaxed);
     slot->wetMix.store(sanitizeWetMix(wetMix), std::memory_order_relaxed);
-
-    // Held across prepare + publish so a concurrent prepareToPlay cannot
-    // change the rate between preparing this instance and publishing it.
-    const juce::ScopedLock sl(mutex_);
-    slot->id = nextSlotId_++;
+    {
+        const juce::ScopedLock sl(mutex_);
+        slot->id = nextSlotId_++;
+    }
 
     // Always prepared here, at the CURRENT prepared rate/block size: an
     // async load was created with the values captured at request time, and
     // prepareToPlay() only re-prepares slots already in the chain (audit M7).
-    prepareSlotLocked(*slot);
-    slot->listener = latencyListener_.get();
-    slot->instance->addListener(slot->listener);
+    // Outside the control lock (CRIT-01); a host prepare that lands meanwhile
+    // is caught by the generation check when publishing.
+    const auto generation = readyNewSlot(*slot, pluginState);
+
+    bool stale = false;
+    {
+        const juce::ScopedLock sl(mutex_);
+        stale = generation != prepareGeneration_;
+        // Flagged before it is published, so the audio thread never runs it
+        // at the settings it was prepared for when they are no longer current.
+        if (stale) slot->needsPrepare.store(true, std::memory_order_release);
+        appendSlot(std::move(slot));
+    }
+    if (stale) prepareOnMessageThread(true);
+}
+
+uint64_t HostedPluginChainManager::readyNewSlot(Slot& slot, const juce::MemoryBlock* pluginState)
+{
+    PrepareParams params;
+    {
+        const juce::ScopedLock sl(mutex_);
+        params = prepareParamsLocked();
+    }
+    prepareSlotUnlocked(slot, params);
+    slot.listener = latencyListener_.get();
+    slot.instance->addListener(slot.listener);
 
     // A hosted plugin owns its opaque state contract. It must be restored only
     // after prepareToPlay(), and only from the message/control thread.
     if (pluginState != nullptr && pluginState->getSize() != 0)
-        slot->instance->setStateInformation(pluginState->getData(), static_cast<int>(pluginState->getSize()));
-
-    appendSlot(std::move(slot));
+        slot.instance->setStateInformation(pluginState->getData(), static_cast<int>(pluginState->getSize()));
+    return params.generation;
 }
 
 void HostedPluginChainManager::addPlaceholder(const PersistedSlot& saved)
+{
+    addPlaceholderSlot(saved, PlaceholderReason::Missing);
+}
+
+uint64_t HostedPluginChainManager::addPlaceholderSlot(const PersistedSlot& saved, PlaceholderReason reason,
+                                                      const juce::String& detail)
 {
     auto slot = std::make_shared<Slot>();
     slot->name = saved.name.isNotEmpty() ? saved.name : juce::File(saved.filePath).getFileNameWithoutExtension();
     slot->filePath = saved.filePath;
     slot->placeholderState = saved.pluginState;
+    slot->placeholderReason = reason;
+    slot->placeholderDetail = detail;
     slot->bypassed.store(saved.bypassed, std::memory_order_relaxed);
     slot->wetMix.store(sanitizeWetMix(saved.wetMix), std::memory_order_relaxed);
 
     const juce::ScopedLock sl(mutex_);
-    slot->id = nextSlotId_++;
+    const auto id = nextSlotId_++;
+    slot->id = id;
     appendSlot(std::move(slot));
+    return id;
+}
+
+std::shared_ptr<HostedPluginChainManager::Slot> HostedPluginChainManager::findSlotLocked(uint64_t slotId) const
+{
+    for (const auto& slot : *activeChainOwner_)
+        if (slot != nullptr && slot->id == slotId) return slot;
+    return nullptr;
+}
+
+std::optional<HostedPluginChainManager::PlaceholderLoadRequest>
+HostedPluginChainManager::confirmPlaceholder(int slotIndex)
+{
+    const juce::ScopedLock sl(mutex_);
+    if (slotIndex < 0 || slotIndex >= static_cast<int>(activeChainOwner_->size())) return std::nullopt;
+    const auto& slot = (*activeChainOwner_)[static_cast<size_t>(slotIndex)];
+    if (slot == nullptr || !slot->isPlaceholder() || slot->placeholderLoadRequested) return std::nullopt;
+    slot->placeholderLoadRequested = true;
+
+    PlaceholderLoadRequest request;
+    request.slotId = slot->id;
+    request.reason = slot->placeholderReason;
+    request.saved.name = slot->name;
+    request.saved.filePath = slot->filePath;
+    request.saved.bypassed = slot->bypassed.load(std::memory_order_relaxed);
+    request.saved.wetMix = slot->wetMix.load(std::memory_order_relaxed);
+    request.saved.pluginState = slot->placeholderState;
+    return request;
+}
+
+bool HostedPluginChainManager::setPlaceholderReason(uint64_t slotId, PlaceholderReason reason,
+                                                    const juce::String& detail)
+{
+    const juce::ScopedLock sl(mutex_);
+    const auto slot = findSlotLocked(slotId);
+    if (slot == nullptr || !slot->isPlaceholder()) return false;
+    slot->placeholderReason = reason;
+    slot->placeholderDetail = detail;
+    slot->placeholderLoadRequested = false;
+    return true;
+}
+
+bool HostedPluginChainManager::replacePlaceholder(uint64_t slotId, std::unique_ptr<juce::AudioPluginInstance> instance,
+                                                  const juce::String& name)
+{
+    if (instance == nullptr) return false;
+
+    auto slot = std::make_shared<Slot>();
+    juce::MemoryBlock savedState;
+    {
+        const juce::ScopedLock sl(mutex_);
+        const auto placeholder = findSlotLocked(slotId);
+        if (placeholder == nullptr || !placeholder->isPlaceholder()) return false; // instance released here
+        slot->id = placeholder->id;
+        slot->name = name.isNotEmpty() ? name : placeholder->name;
+        slot->filePath = placeholder->filePath;
+        slot->bypassed.store(placeholder->bypassed.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        slot->wetMix.store(placeholder->wetMix.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        savedState = placeholder->placeholderState;
+    }
+    slot->instance = std::move(instance);
+
+    // Layout, prepare, then the saved state - outside the lock (CRIT-01).
+    const auto generation = readyNewSlot(*slot, &savedState);
+
+    bool published = false;
+    bool stale = false;
+    {
+        const juce::ScopedLock sl(mutex_);
+        const auto completedEpoch = epoch_.load(std::memory_order_acquire);
+        for (size_t i = 0; i < activeChainOwner_->size(); ++i) {
+            const auto& current = (*activeChainOwner_)[i];
+            if (current == nullptr || current->id != slotId || !current->isPlaceholder()) continue;
+            stale = generation != prepareGeneration_;
+            if (stale) slot->needsPrepare.store(true, std::memory_order_release);
+            pruneCompletedRetirements(completedEpoch);
+            auto replacement = std::make_shared<Chain>(*activeChainOwner_);
+            (*replacement)[i] = slot;
+            publishReplacement(std::move(replacement), completedEpoch);
+            published = true;
+            break;
+        }
+    }
+    if (!published) {
+        // Removed (or filled) while the instance was being prepared.
+        releaseOnMessageThread(std::move(slot));
+        return false;
+    }
+    if (stale) prepareOnMessageThread(true);
+    return true;
 }
 
 void HostedPluginChainManager::removePlugin(int slotIndex)
@@ -564,7 +814,7 @@ void HostedPluginChainManager::reserveDryLines()
     if (activeChainOwner_ == nullptr) return;
     const int cap = static_cast<int>(std::ceil(sampleRate_ * kMaxCompensatedLatencySeconds));
     for (const auto& slot : *activeChainOwner_)
-        if (slot != nullptr && slot->instance != nullptr)
+        if (slot != nullptr && slot->instance != nullptr && !slot->needsPrepare.load(std::memory_order_acquire))
             slot->dryCompDelay.reserve(juce::jmin(cap, juce::jmax(0, slot->instance->getLatencySamples())));
 }
 
@@ -573,7 +823,9 @@ int HostedPluginChainManager::getActiveLatency() const noexcept
     const juce::ScopedLock sl(mutex_);
     int totalLatency = 0;
     for (const auto& slot : *activeChainOwner_) {
-        if (slot != nullptr && canRunAt(*slot, preparedChannels_, blockSize_))
+        // A slot waiting for its message-thread prepare runs dry (CRIT-01).
+        if (slot != nullptr && !slot->needsPrepare.load(std::memory_order_acquire)
+            && canRunAt(*slot, preparedChannels_, blockSize_))
             totalLatency += compensatedLatency(*slot);
     }
     return totalLatency;
@@ -588,7 +840,7 @@ double HostedPluginChainManager::getTailLengthSeconds() const
     double tail = 0.0;
     for (const auto& slot : *activeChainOwner_) {
         if (slot == nullptr || slot->bypassed.load(std::memory_order_relaxed)
-            || !canRunAt(*slot, preparedChannels_, blockSize_))
+            || slot->needsPrepare.load(std::memory_order_acquire) || !canRunAt(*slot, preparedChannels_, blockSize_))
             continue;
         const double slotTail = slot->instance->getTailLengthSeconds();
         if (!std::isfinite(slotTail) || slotTail > kInfiniteThresholdSeconds) return kInfiniteTailFallbackSeconds;
@@ -599,10 +851,19 @@ double HostedPluginChainManager::getTailLengthSeconds() const
 
 std::vector<HostedPluginChainManager::PersistedSlot> HostedPluginChainManager::captureState() const
 {
+    // Hosts call getStateInformation from worker threads too. A VST3
+    // instance's getStateInformation takes JUCE's MessageManagerLock, so the
+    // hosted state calls run OUTSIDE the control lock (CRIT-01): holding it
+    // there deadlocked against the message thread's reaper waiting for it.
+    std::vector<std::shared_ptr<Slot>> slots;
+    {
+        const juce::ScopedLock sl(mutex_);
+        slots.assign(activeChainOwner_->begin(), activeChainOwner_->end());
+    }
+
     std::vector<PersistedSlot> result;
-    const juce::ScopedLock sl(mutex_);
-    result.reserve(activeChainOwner_->size());
-    for (const auto& slot : *activeChainOwner_) {
+    result.reserve(slots.size());
+    for (const auto& slot : slots) {
         if (slot == nullptr) continue;
 
         PersistedSlot persisted;
@@ -618,6 +879,9 @@ std::vector<HostedPluginChainManager::PersistedSlot> HostedPluginChainManager::c
             persisted.pluginState = slot->placeholderState;
         result.push_back(std::move(persisted));
     }
+    // Our references may be the last ones to a slot removed meanwhile; hosted
+    // instances die on the message thread.
+    dropSlotRefs(slots);
     return result;
 }
 
@@ -637,6 +901,14 @@ std::vector<HostedPluginChainManager::SlotInfo> HostedPluginChainManager::getSlo
             info.bypassed = slot->bypassed.load(std::memory_order_relaxed);
             info.wetMix = slot->wetMix.load(std::memory_order_relaxed);
             info.missing = slot->isPlaceholder();
+            if (info.missing) {
+                info.quarantined = slot->placeholderReason == PlaceholderReason::Quarantined;
+                info.needsConfirmation = slot->placeholderReason == PlaceholderReason::NeedsConfirmation;
+                info.loadRequested = slot->placeholderLoadRequested;
+                info.placeholderDetail = slot->placeholderDetail;
+            } else {
+                info.preparing = slot->needsPrepare.load(std::memory_order_acquire);
+            }
             if (slot->instance != nullptr) info.latencySamples = slot->instance->getLatencySamples();
         }
         result.push_back(std::move(info));

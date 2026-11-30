@@ -14,6 +14,15 @@
 // into separate processes (Bitwig's per-plugin sandboxing, FL Studio's
 // bridged mode, some Reaper "run as separate process" settings) give each
 // instance its own process, so each one sees only itself. The Mix tab says so.
+//
+// LOW-19: the hub is also per plugin BINARY. SharedResourcePointer is a
+// static in the module, and the VST3, the ARA2 VST3 and the CLAP are three
+// separate DLLs, so a VST3 and a CLAP instance in one project each have
+// their own hub and do not see each other. Not bridged on purpose: a
+// cross-module channel (named shared memory or a file in the data dir) would
+// have to carry the frames, the Unmask requests and their statuses between
+// two copies of this code with no shared lifetime, versioned across builds.
+// The limitation is documented in docs/manual.md (Mix Hub).
 #pragma once
 
 #include "MixHubAnalysis.h"

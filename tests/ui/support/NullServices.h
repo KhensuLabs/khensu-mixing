@@ -358,6 +358,9 @@ class NullStems : public IStems {
     {
         juce::ignoreUnused(method, callback);
     }
+    void cancelSeparation() override
+    {
+    }
     bool hasVocalAnalysis() const noexcept override
     {
         return false;

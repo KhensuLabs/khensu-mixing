@@ -88,6 +88,7 @@ void FeedbackDecoderPanel::decode()
                                 for (const auto& prop : obj->getProperties())
                                     card->data.parameters[prop.name.toString()] = (float)(double)prop.value;
                             auto* cardPtr = card.get();
+                            card->applyButton.setEnabled(!self->applying_);
                             card->applyButton.onClick = [self, cardPtr] {
                                 if (self != nullptr) self->applyInterpretation(cardPtr->data);
                             };
@@ -119,13 +120,30 @@ void FeedbackDecoderPanel::applyInterpretation(const Interpretation& interp)
     for (const auto& [k, val] : interp.parameters)
         rec.suggested_parameters[k.toStdString()] = val;
 
+    // One render at a time: the render pipeline queues any number, and a
+    // second click would stack a version on whichever finished first.
+    if (applying_) {
+        statusLabel_.setText(TRANS("Still rendering the previous interpretation - wait for it to finish."),
+                             juce::dontSendNotification);
+        return;
+    }
+    setApplying(true);
     statusLabel_.setText(TRANS("Rendering \"") + interp.reading + "\"...", juce::dontSendNotification);
     juce::Component::SafePointer<FeedbackDecoderPanel> self(this);
     controller_.renders().applyRecommendationChain(rec, [self](bool ok, juce::String msg) {
         if (self == nullptr) return;
-        self->statusLabel_.setText(ok ? "Rendered - use the transport A/B to audition." : "Apply failed: " + msg,
+        self->setApplying(false);
+        self->statusLabel_.setText(ok ? TRANS("Rendered - use the transport A/B to audition.")
+                                      : TRANS("Apply failed: ") + msg,
                                    juce::dontSendNotification);
     });
+}
+
+void FeedbackDecoderPanel::setApplying(bool applying)
+{
+    applying_ = applying;
+    for (auto& card : cards_)
+        card->applyButton.setEnabled(!applying);
 }
 
 void FeedbackDecoderPanel::Card::paint(juce::Graphics& g)

@@ -140,6 +140,7 @@ add_executable(KhensuTests
     ui/MixMasterRedesignTest.cpp   # UX2-2 / UX2-5 / FN2-4
     ui/SystemBrainTest.cpp
     ui/ExportScreenTest.cpp
+    ui/ExportPlanTest.cpp  # export status/metadata/loudness guard/last output
     ui/OnlineSettingsTests.cpp
     ui/PaletteThemeSyncTest.cpp
     ui/VizPaletteTest.cpp  # VIZ-F2
@@ -224,6 +225,7 @@ add_executable(KhensuTests
     ui/BackgroundReadKeyTest.cpp
     ui/AppControllerReadLifecycleHarnessTest.cpp
     ui/VocalEditingModelsTest.cpp
+    ui/PitchNoteGridUnrenderedTest.cpp
     ui/DesktopPluginChainTest.cpp
     ui/DesktopPluginChainIntegrationTest.cpp
     ui/MacroMappingEngineTest.cpp
@@ -241,6 +243,7 @@ add_executable(KhensuTests
     ui/FeatureScreensTest.cpp
     ui/DesktopCoreRegressionsTest.cpp
     ui/OrphanRouteFeaturesTest.cpp
+    ui/ReverbTailTempoTest.cpp
     ui/AssistantAgentTest.cpp  # CE-AG-1/2/4
     ui/ScreensCoverageTest.cpp  # VER-6
     ui/ServiceBackedScreensTest.cpp  # VER-6 (rest)
@@ -441,6 +444,7 @@ add_executable(KhensuPluginTests
     plugin/PluginCrashHandlerTest.cpp
     # CON-1: the Suggestions tab shares the issue queue's state
     plugin/SuggestionIssueStateTest.cpp
+    plugin/SuggestionFeedLogicTest.cpp  # severity bands + envelope units
     # UI-5 / UI-8 / UI-9 / OVH-8
     plugin/PluginDeEsserShelfTest.cpp
     plugin/PluginNeutralBypassTest.cpp  # neutral settings leave the corrective path bit-exact
@@ -465,6 +469,8 @@ add_executable(KhensuPluginTests
     plugin/LimiterMarginMeasureTest.cpp
     # STU-15: a stuck test case fails fast with its name and a minidump
     plugin/TestCaseWatchdog.cpp
+    # Opus audit MED-12..14, LOW-07/12-17/23: the editor's host-facing fixes
+    plugin/PluginEditorHostFriendlinessTest.cpp
 )
 
 target_include_directories(KhensuPluginTests PRIVATE
@@ -503,3 +509,40 @@ khensu_apply_compiler_flags(KhensuPluginTests COMPILES_JUCE)
 get_target_property(_khensu_plugin_test_sources KhensuPluginTests SOURCES)
 khensu_conversion_warnings(${_khensu_plugin_test_sources})
 catch_discover_tests(KhensuPluginTests PROPERTIES LABELS "KhensuPluginTests" SKIP_RETURN_CODE 4)
+
+# Ported UX fixes: modal key isolation, typed delete confirm, transport keys,
+# the genre corridor, the error banner hold, Delta states, Cancel stems and
+# the saved window bounds.
+target_sources(KhensuTests PRIVATE ui/PortedUxTest.cpp)
+
+# Opus audit LOW-03 / LOW-04 / LOW-05 / LOW-06 / MED-11 / LOW-24: EQ switch
+# crossfades, the dry line's delay crossfade and history carry, monitor solo
+# at 8 kHz, crash filter chaining and dbghelp from System32.
+target_sources(KhensuPluginTests PRIVATE plugin/CopilotDspAuditFixesTest.cpp)
+khensu_conversion_warnings(plugin/CopilotDspAuditFixesTest.cpp)
+
+# CRIT-03 / MED-19: ARA cancelled-job reaper; HIGH-01: ARA playback-region
+# rendering. The ARA controller only builds in KhensuCopilotARA, so these
+# test the ARA-free logic it is built on (plugin-copilot/Source/ara/*.h).
+target_sources(KhensuPluginTests PRIVATE plugin/AraJobReaperTest.cpp plugin/AraRegionRenderTest.cpp)
+khensu_conversion_warnings(plugin/AraJobReaperTest.cpp plugin/AraRegionRenderTest.cpp)
+
+# Opus audit HIGH-04 / LOW-08 (capture cap, cancel race), MED-07 / MED-10
+# (transport resync after a service restart, idle backoff, shared seek poll),
+# MED-09 (one deep service analysis per file per process), LOW-10 (the worker
+# pool's short lane) and MED-03 (live-analysis FIFO sized in samples).
+target_sources(KhensuPluginTests PRIVATE
+    plugin/CaptureRecorderLimitsTest.cpp
+    plugin/CopilotTransportResyncTest.cpp
+    plugin/CopilotSharedEnrichmentTest.cpp
+    plugin/PluginWorkerPoolLaneTest.cpp
+    plugin/LiveAnalysisFifoPackingTest.cpp)
+khensu_conversion_warnings(
+    plugin/CaptureRecorderLimitsTest.cpp
+    plugin/CopilotTransportResyncTest.cpp
+    plugin/CopilotSharedEnrichmentTest.cpp
+    plugin/PluginWorkerPoolLaneTest.cpp
+    plugin/LiveAnalysisFifoPackingTest.cpp)
+target_sources(KhensuPluginTests PRIVATE plugin/HostedChainThreadedPrepareTest.cpp plugin/HostedPlaceholderSlotTest.cpp plugin/HostedLoadQuarantineTest.cpp plugin/SelfHostingGuardTest.cpp)  # CRIT-01, MED-08, LOW-18
+target_sources(KhensuPluginTests PRIVATE plugin/StatePathPolicyTest.cpp plugin/OpusAuditStateTest.cpp plugin/OpusAuditRuntimeTest.cpp)  # Opus audit CRIT-02/04, HIGH-02/03, MED-01/02/04/05/06/15-18/20, LOW-01/02/04/09/20-22
+khensu_conversion_warnings(plugin/StatePathPolicyTest.cpp plugin/OpusAuditStateTest.cpp plugin/OpusAuditRuntimeTest.cpp)

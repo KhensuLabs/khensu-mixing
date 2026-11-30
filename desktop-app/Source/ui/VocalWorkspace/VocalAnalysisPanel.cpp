@@ -337,6 +337,9 @@ void VocalAnalysisPanel::mouseDrag(const juce::MouseEvent& e)
 
 void VocalAnalysisPanel::timerCallback()
 {
+    // Idle while hidden: another screen, a collapsed card (a card inside a
+    // step page gets no visibilityChanged(), so the check is here).
+    if (!isShowing()) return;
     if (totalDurationSec_ > 0.0f) {
         float pos = static_cast<float>(controller_.playback().getPlaybackPosition());
         if (std::abs(playheadSec_ - pos) > 0.01f) {

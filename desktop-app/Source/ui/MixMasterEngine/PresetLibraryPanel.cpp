@@ -17,8 +17,7 @@ struct PresetLibraryPanel::RowComponent final : public juce::Component {
 
     RowComponent()
     {
-        applyButton.setColour(juce::TextButton::buttonColourId, KhensuTheme::accentTeal.withAlpha(0.18f));
-        applyButton.setColour(juce::TextButton::textColourOffId, KhensuTheme::accentTeal);
+        applyColours();
         applyButton.onClick = [this] {
             if (onApply) onApply();
         };
@@ -26,8 +25,6 @@ struct PresetLibraryPanel::RowComponent final : public juce::Component {
 
         deleteButton.setTitle(TRANS("Delete preset"));
         deleteButton.setTooltip(TRANS("Delete this preset (here and in the plugin's preset menu)"));
-        deleteButton.setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
-        deleteButton.setColour(juce::TextButton::textColourOffId, KhensuTheme::accentRed);
         deleteButton.onClick = [this] {
             if (onDelete) onDelete();
         };
@@ -58,6 +55,22 @@ struct PresetLibraryPanel::RowComponent final : public juce::Component {
         b.removeFromRight(4);
         applyButton.setBounds(b.removeFromRight(64));
     }
+
+    /// Every cached colour on the row: a theme switch reaches rows built
+    /// before it (the panel's own listener does not walk them).
+    void applyColours()
+    {
+        applyButton.setColour(juce::TextButton::buttonColourId, KhensuTheme::accentTeal.withAlpha(0.18f));
+        applyButton.setColour(juce::TextButton::textColourOffId, KhensuTheme::accentTeal);
+        deleteButton.setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
+        deleteButton.setColour(juce::TextButton::textColourOffId, KhensuTheme::accentRed);
+    }
+
+    // Declared last - see ThemeListener's note on member ordering.
+    ThemeListener themeListener{[this] {
+        applyColours();
+        repaint();
+    }};
 };
 
 // Every cached palette colour on this component, in one place (UI-01).
@@ -139,6 +152,7 @@ void PresetLibraryPanel::refreshList()
         rc->applyButton.setTitle(TRANS("Apply preset") + " " + p.name);
         rc->onApply = [this, p] { applyPreset(p); };
         rc->onDelete = [this, p] { deletePreset(p); };
+        rc->applyButton.setEnabled(!applying_);
         content_.addAndMakeVisible(*rc);
         rows_.push_back(std::move(rc));
     }
@@ -167,6 +181,13 @@ void PresetLibraryPanel::applyPreset(const PresetRow& row)
         return;
     }
 
+    // One preset render at a time: a second Apply would stack a version on
+    // whichever render finished first.
+    if (applying_) {
+        statusLabel_.setText(TRANS("A preset is still rendering - wait for it to finish."), juce::dontSendNotification);
+        return;
+    }
+    setApplying(true);
     statusLabel_.setText(TRANS("Applying preset: ") + row.name + "...", juce::dontSendNotification);
 
     // A new version (WF-1: stacked on the current one), named uniquely so a
@@ -178,6 +199,7 @@ void PresetLibraryPanel::applyPreset(const PresetRow& row)
         render, "_preset_" + juce::File::createLegalFileName(row.name),
         [self, name = row.name](IRenders::RenderOutcome outcome, const juce::String& pathOrError, const juce::var&) {
             if (self == nullptr) return;
+            self->setApplying(false);
             juce::String text;
             switch (outcome) {
             case IRenders::RenderOutcome::Rendered: text = TRANS("Applied preset: ") + name + TRANS(" - loaded as A/B."); break;
@@ -189,12 +211,36 @@ void PresetLibraryPanel::applyPreset(const PresetRow& row)
         });
 }
 
+void PresetLibraryPanel::setApplying(bool applying)
+{
+    applying_ = applying;
+    for (auto& rc : rows_)
+        rc->applyButton.setEnabled(!applying);
+}
+
 void PresetLibraryPanel::deletePreset(const PresetRow& row)
 {
-    if (preset_store::remove(row)) {
-        statusLabel_.setText(TRANS("Deleted: ") + row.name, juce::dontSendNotification);
-        refreshList();
+    if (row.factory) {
+        statusLabel_.setText(TRANS("Factory presets can't be deleted."), juce::dontSendNotification);
+        return;
     }
+    // Deleting removes the file the plugin's preset menu reads too: ask first.
+    juce::Component::SafePointer<PresetLibraryPanel> self(this);
+    juce::AlertWindow::showOkCancelBox(
+        juce::AlertWindow::WarningIcon, TRANS("Delete preset?"),
+        TRANS("Delete the preset \"%s\"? It is removed here and from the Copilot plugin's preset menu. This "
+              "cannot be undone.")
+            .replace("%s", row.name),
+        TRANS("Delete"), TRANS("Cancel"), this, juce::ModalCallbackFunction::create([self, row](int result) {
+            if (result != 1 || self == nullptr) return;
+            if (preset_store::remove(row)) {
+                self->statusLabel_.setText(TRANS("Deleted: ") + row.name, juce::dontSendNotification);
+                self->refreshList();
+            } else {
+                self->statusLabel_.setText(TRANS("Could not delete the preset file: ") + row.name,
+                                           juce::dontSendNotification);
+            }
+        }));
 }
 
 void PresetLibraryPanel::resized()

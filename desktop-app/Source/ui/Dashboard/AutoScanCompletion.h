@@ -82,7 +82,7 @@ class AutoScanCompletion final {
         if (!isRunning() && !pending_) return begin(std::move(onDone), start, isRunning);
         // A newer request replaces an older queued one; the older one's
         // report still fires (its batch token is stale by now - harmless).
-        if (auto older = std::exchange(queued_, nullptr)) older->done();
+        if (auto older = std::exchange(queued_, nullptr); older && older->done) older->done();
         queued_ = std::make_shared<Queued>();
         queued_->done = std::move(onDone);
         queued_->start = [start]() mutable { start(); };

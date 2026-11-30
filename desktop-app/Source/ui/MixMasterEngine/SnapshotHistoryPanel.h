@@ -26,7 +26,7 @@ class SnapshotHistoryPanel final : public PanelCard {
 
   private:
     struct Row {
-        juce::String when; // HH:MM
+        juce::String when; // local date and time
         juce::String label;
         juce::String renderedPath;
         bool hasMetrics = false;
@@ -52,6 +52,9 @@ class SnapshotHistoryPanel final : public PanelCard {
     /// instead of a bare line of muted text.
     struct EmptyStateComponent final : public juce::Component {
         void paint(juce::Graphics& g) override;
+        /// Set when the snapshot list could not be loaded: shown instead of
+        /// "No snapshots yet", which would claim there are none.
+        juce::String errorText;
     };
     EmptyStateComponent emptyState_;
 

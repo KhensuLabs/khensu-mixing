@@ -24,6 +24,9 @@
 
   A certificate is configured by either
     KHENSU_SIGN_PFX           path to a .pfx, with KHENSU_SIGN_PFX_PASSWORD
+                              (imported into the user's store for the run and
+                              used by thumbprint, so the password is never on
+                              a signtool or ISCC command line - LOW-26)
     KHENSU_SIGN_THUMBPRINT    a certificate in the Windows store
   (Azure Trusted Signing and other cloud HSMs work through the store / a
   signtool dlib; set KHENSU_SIGN_COMMAND to a full Inno "SignTool" command
@@ -66,7 +69,9 @@ if (-not $SkipBuild) {
         Remove-Item -LiteralPath $rc.FullName -Force
     }
     $lock = Join-Path $PSScriptRoot "with_build_lock.ps1"
-    Invoke-Checked "pwsh" @("-NoProfile", "-File", $lock, "cmake", "-S", $Root, "-B", $BuildDir)
+    # LOW-27: a release configure fails when a fetched dependency's pinned
+    # commit cannot be verified (no git, or a source that is not a checkout).
+    Invoke-Checked "pwsh" @("-NoProfile", "-File", $lock, "cmake", "-S", $Root, "-B", $BuildDir, "-DKHENSU_RELEASE=ON")
     Invoke-Checked "pwsh" @("-NoProfile", "-File", $lock, "cmake", "--build", $BuildDir, "--config", "Release",
         "--parallel", "2", "--target", "KhensuDesktop", "KhensuCopilot_VST3", "KhensuCopilot_CLAP")
 }
@@ -85,56 +90,72 @@ Invoke-Checked $Python @((Join-Path $Root "scripts\stage_local_services.py"), "-
 Invoke-Checked $Python @((Join-Path $Root "scripts\scan_release_secrets.py"), (Join-Path $BuildDir "packaging\local-services"))
 
 # Signing.
-$signCommand = $env:KHENSU_SIGN_COMMAND
-$signArgs = @()
-if (-not $signCommand) {
-    if ($env:KHENSU_SIGN_PFX) {
-        if (-not $env:KHENSU_SIGN_PFX_PASSWORD) { throw "KHENSU_SIGN_PFX is set but KHENSU_SIGN_PFX_PASSWORD is not" }
-        $signArgs = @("-PfxPath", $env:KHENSU_SIGN_PFX)
-        $signCommand = 'signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $q' +
-            $env:KHENSU_SIGN_PFX + '$q /p $q' + $env:KHENSU_SIGN_PFX_PASSWORD + '$q $f'
-    } elseif ($env:KHENSU_SIGN_THUMBPRINT) {
-        $signArgs = @("-Thumbprint", $env:KHENSU_SIGN_THUMBPRINT)
-        $signCommand = 'signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /sha1 ' +
-            $env:KHENSU_SIGN_THUMBPRINT + ' $f'
+. (Join-Path $Root "packaging\SigningCertificate.ps1")
+$importedPfx = $null
+try {
+    $signCommand = $env:KHENSU_SIGN_COMMAND
+    $signArgs = @()
+    if (-not $signCommand) {
+        $thumbprint = $env:KHENSU_SIGN_THUMBPRINT
+        if ($env:KHENSU_SIGN_PFX) {
+            if (-not $env:KHENSU_SIGN_PFX_PASSWORD) { throw "KHENSU_SIGN_PFX is set but KHENSU_SIGN_PFX_PASSWORD is not" }
+            # LOW-26: into the user's store for this run, then signed by
+            # thumbprint - the password never reaches signtool's or ISCC's
+            # command line. Removed again in the finally below.
+            $importedPfx = Import-KhensuSigningPfx $env:KHENSU_SIGN_PFX
+            $thumbprint = $importedPfx.Thumbprint
+        }
+        if ($thumbprint) {
+            $signArgs = @("-Thumbprint", $thumbprint)
+            $signCommand = 'signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /sha1 ' +
+                $thumbprint + ' $f'
+        }
     }
-}
-$signed = [bool]$signCommand
-if ($signed) {
-    if ($signArgs.Count -gt 0) {
-        Write-Host "==> Sign the app and plug-ins"
-        Invoke-Checked "pwsh" (@("-NoProfile", "-File", (Join-Path $Root "packaging\sign-artifacts.ps1"), "-Require",
-            "-BuildDir", $BuildDir) + $signArgs)
+    $signed = [bool]$signCommand
+    if ($signed) {
+        if ($signArgs.Count -gt 0) {
+            Write-Host "==> Sign the app and plug-ins"
+            Invoke-Checked "pwsh" (@("-NoProfile", "-File", (Join-Path $Root "packaging\sign-artifacts.ps1"), "-Require",
+                "-BuildDir", $BuildDir) + $signArgs)
+        }
+    } elseif ($RequireSigned) {
+        throw "-RequireSigned: no certificate configured (KHENSU_SIGN_PFX, KHENSU_SIGN_THUMBPRINT or KHENSU_SIGN_COMMAND)"
+    } else {
+        Write-Host "==> No certificate configured: the installer is built UNSIGNED (SmartScreen will warn)"
     }
-} elseif ($RequireSigned) {
-    throw "-RequireSigned: no certificate configured (KHENSU_SIGN_PFX, KHENSU_SIGN_THUMBPRINT or KHENSU_SIGN_COMMAND)"
-} else {
-    Write-Host "==> No certificate configured: the installer is built UNSIGNED (SmartScreen will warn)"
-}
 
-Write-Host "==> Installer"
-$iscc = @(
-    (Get-Command ISCC.exe -ErrorAction SilentlyContinue | ForEach-Object Source),
-    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
-    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
-    (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
-) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found" }
-$out = Join-Path $Root ".build-artifacts\release-$version"
-New-Item -ItemType Directory -Force -Path $out | Out-Null
-$isccArgs = @("/Q", "/DBuildDir=$BuildDir", "/O$out", "/Fkhensu-setup-$version")
-if ($signed) { $isccArgs += @("/DSignToolName=khensu", "/Skhensu=$signCommand") }
-Invoke-Checked $iscc ($isccArgs + @((Join-Path $Root "packaging\khensu-installer.iss")))
+    Write-Host "==> Installer"
+    $iscc = @(
+        (Get-Command ISCC.exe -ErrorAction SilentlyContinue | ForEach-Object Source),
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found" }
+    $out = Join-Path $Root ".build-artifacts\release-$version"
+    New-Item -ItemType Directory -Force -Path $out | Out-Null
+    $isccArgs = @("/Q", "/DBuildDir=$BuildDir", "/O$out", "/Fkhensu-setup-$version")
+    if ($signed) { $isccArgs += @("/DSignToolName=khensu", "/Skhensu=$signCommand") }
+    Invoke-Checked $iscc ($isccArgs + @((Join-Path $Root "packaging\khensu-installer.iss")))
 
-$setup = Join-Path $out "khensu-setup-$version.exe"
-$setupVersion = (Get-Item -LiteralPath $setup).VersionInfo.ProductVersion
-if ("$setupVersion".Trim() -ne $version) { throw "installer product version $setupVersion differs from $version" }
-if ($signed) {
-    $sig = Get-AuthenticodeSignature -LiteralPath $setup
-    if ($sig.Status -ne "Valid") { throw "installer signature is $($sig.Status)" }
+    $setup = Join-Path $out "khensu-setup-$version.exe"
+    $setupVersion = (Get-Item -LiteralPath $setup).VersionInfo.ProductVersion
+    if ("$setupVersion".Trim() -ne $version) { throw "installer product version $setupVersion differs from $version" }
+    if ($signed) {
+        $sig = Get-AuthenticodeSignature -LiteralPath $setup
+        if ($sig.Status -ne "Valid") { throw "installer signature is $($sig.Status)" }
+    }
+    $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText((Join-Path $out "SHA256SUMS.txt"), "$hash  khensu-setup-$version.exe`n")
+    Write-Host ("==> {0} ({1:N0} MB, {2})" -f $setup, ((Get-Item -LiteralPath $setup).Length / 1MB), $(if ($signed) { "signed" } else { "unsigned" }))
+    Write-Host "    SHA-256 $hash"
+
+    # LOW-25: the suite's SBOM and the plugin-only SBOM (with the commits the
+    # build's FetchContent checkouts resolved to), to attach beside the installer.
+    Invoke-Checked $Python @((Join-Path $Root "scripts\generate_sbom.py"), "--out", (Join-Path $out "khensu.cdx.json"),
+        "--plugin-out", (Join-Path $out "khensu-copilot.cdx.json"), "--deps-dir", (Join-Path $BuildDir "_deps"))
+    Write-Host "    Release notes: write $out\notes.md, then: gh release create v$version -R KhensuLabs/khensu-mixing ..."
+    Write-Host "    (attach khensu-setup-$version.exe, SHA256SUMS.txt, khensu.cdx.json and khensu-copilot.cdx.json)"
+} finally {
+    Remove-KhensuSigningPfx $importedPfx
 }
-$hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText((Join-Path $out "SHA256SUMS.txt"), "$hash  khensu-setup-$version.exe`n")
-Write-Host ("==> {0} ({1:N0} MB, {2})" -f $setup, ((Get-Item -LiteralPath $setup).Length / 1MB), $(if ($signed) { "signed" } else { "unsigned" }))
-Write-Host "    SHA-256 $hash"
-Write-Host "    Release notes: write $out\notes.md, then: gh release create v$version -R KhensuLabs/khensu-mixing ..."

@@ -671,7 +671,8 @@ khensu::Result<HttpServiceBridge::PluginParams, BridgeError> CopilotApi::pollPlu
 
 khensu::Result<HttpServiceBridge::ExplainResult, BridgeError> CopilotApi::explainRecommendation(
     const juce::String& issueCode, const juce::String& what, const juce::String& suggestedAction, float severity01,
-    const juce::String& whyHelps, const juce::String& engineerNote, const juce::String& genreContext, double bpm)
+    const juce::String& whyHelps, const juce::String& engineerNote, const juce::String& genreContext, double bpm,
+    float confidence01, const juce::String& mood)
 {
     juce::DynamicObject::Ptr reqObj = new juce::DynamicObject();
     reqObj->setProperty(apif::ExplainRequest::issue_code, issueCode);
@@ -682,6 +683,9 @@ khensu::Result<HttpServiceBridge::ExplainResult, BridgeError> CopilotApi::explai
     reqObj->setProperty(apif::ExplainRequest::engineer_note, engineerNote);
     reqObj->setProperty(apif::ExplainRequest::genre_context, genreContext);
     if (bpm > 0.0) reqObj->setProperty(apif::ExplainRequest::bpm, bpm);
+    if (confidence01 >= 0.0f)
+        reqObj->setProperty(apif::ExplainRequest::confidence, juce::jlimit(0.0f, 1.0f, confidence01));
+    if (mood.isNotEmpty()) reqObj->setProperty(apif::ExplainRequest::mood, mood);
 
     const auto resp = postJson("/copilot/explain", juce::var(reqObj.get()), objectResponse());
     if (resp.is_err()) return forwardError<ExplainResult>(resp);
@@ -696,6 +700,9 @@ khensu::Result<HttpServiceBridge::ExplainResult, BridgeError> CopilotApi::explai
     out.mostLikelyCause = obj->getProperty(apif::ExplainResponse::most_likely_cause).toString();
     out.tradeOff = obj->getProperty(apif::ExplainResponse::trade_off).toString();
     out.howToVerify = obj->getProperty(apif::ExplainResponse::how_to_verify).toString();
+    if (const auto* alts = obj->getProperty(apif::ExplainResponse::alternative_strategies).getArray())
+        for (const auto& alt : *alts)
+            if (alt.isString() && alt.toString().trim().isNotEmpty()) out.alternativeStrategies.add(alt.toString());
     return khensu::Result<ExplainResult, BridgeError>::ok(out);
 }
 

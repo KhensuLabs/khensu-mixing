@@ -10,6 +10,7 @@
 #include "CaptureToDesktop.h"
 #include "PluginWorkerPool.h"
 #include "ui/ButtonRoles.h"
+#include "ui/ClickFocusPolicy.h"
 
 namespace khensu {
 
@@ -30,10 +31,14 @@ void styleStatusLabel(juce::Label& label)
 } // namespace
 
 //==============================================================================
+juce::String KhensuCopilotEditor::SuggestionsTabPage::desktopLinkText()
+{
+    return juce::CharPointer_UTF8("View full reasoning on Desktop \xe2\x86\x92"); // utf8-exempt(arrow)
+}
+
 KhensuCopilotEditor::SuggestionsTabPage::SuggestionsTabPage(IssueTimelinePanel& issues, SuggestionFeedPanel& feed,
                                                             KhensuCopilotProcessor& processor)
-    : issues_(issues), feed_(feed), processor_(processor), topFix_(processor),
-      desktopLinkButton_(juce::CharPointer_UTF8("View full reasoning on Desktop \xe2\x86\x92")) // utf8-exempt(arrow)
+    : issues_(issues), feed_(feed), processor_(processor), topFix_(processor), desktopLinkButton_(desktopLinkText())
 {
     addAndMakeVisible(topFix_);
     addAndMakeVisible(issues_);
@@ -43,9 +48,15 @@ KhensuCopilotEditor::SuggestionsTabPage::SuggestionsTabPage(IssueTimelinePanel& 
     desktopLinkButton_.onClick = [this] {
         juce::String sessionId = processor_.getSessionId();
         if (sessionId.isNotEmpty()) {
-            processor_.runShortInBackground([sessionId]() {
+            // LOW-23: the result comes back, so a desktop app that is not
+            // running is said, not silently ignored.
+            juce::Component::SafePointer<SuggestionsTabPage> safePage(this);
+            processor_.runShortInBackground([sessionId, safePage]() {
                 auto bridge = copilot::ServiceClient::bridge();
-                bridge.postEvent(sessionId, "show_reasoning", "View full reasoning request from plugin");
+                const bool ok = bridge.postEvent(sessionId, "show_reasoning", "View full reasoning request from plugin");
+                juce::MessageManager::callAsync([safePage, ok] {
+                    if (auto* page = safePage.getComponent()) page->showDesktopLinkResult(ok);
+                });
             });
         } else {
             juce::NativeMessageBox::showMessageBoxAsync(
@@ -57,6 +68,22 @@ KhensuCopilotEditor::SuggestionsTabPage::SuggestionsTabPage(IssueTimelinePanel& 
         }
     };
     addAndMakeVisible(desktopLinkButton_);
+}
+
+void KhensuCopilotEditor::SuggestionsTabPage::showDesktopLinkResult(bool ok)
+{
+    const int notice = ++desktopLinkNotice_;
+    desktopLinkButton_.setButtonText(ok ? TRANS("Sent - see Khensu Mixing on the desktop")
+                                        : TRANS("Khensu Mixing is not running - open it first"));
+    desktopLinkButton_.setColour(juce::TextButton::textColourOffId,
+                                 ok ? PluginLookAndFeel::accentTeal : PluginLookAndFeel::statusWarn);
+    juce::Component::SafePointer<SuggestionsTabPage> safePage(this);
+    juce::Timer::callAfterDelay(4000, [safePage, notice] {
+        auto* page = safePage.getComponent();
+        if (page == nullptr || page->desktopLinkNotice_ != notice) return;
+        page->desktopLinkButton_.setButtonText(desktopLinkText());
+        page->desktopLinkButton_.setColour(juce::TextButton::textColourOffId, PluginLookAndFeel::accentTeal);
+    });
 }
 
 void KhensuCopilotEditor::SuggestionsTabPage::resized()
@@ -198,8 +225,10 @@ KhensuCopilotEditor::KhensuCopilotEditor(KhensuCopilotProcessor& p)
     abBlendSlider_.setTooltip(TRANS("Blend what B plays from A (the original, loudness matched) at the left to B "
                                     "(processed) at the right. Automatable; for monitoring only - offline bounces "
                                     "always render B. Double-click returns to B."));
-    if (auto* parameter = processor_.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::abBlend))
+    if (auto* parameter = processor_.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::abBlend)) {
         abBlendAttachment_ = std::make_unique<juce::SliderParameterAttachment>(*parameter, abBlendSlider_);
+        abBlendGuard_ = std::make_unique<SliderGestureGuard>(abBlendSlider_, *parameter); // LOW-07
+    }
     abBlendSlider_.setDoubleClickReturnValue(true, 1.0);
     addAndMakeVisible(abBlendSlider_);
 
@@ -242,10 +271,20 @@ KhensuCopilotEditor::KhensuCopilotEditor(KhensuCopilotProcessor& p)
     suggestionPanel_.setOnRowClicked([this](const Recommendation& rec) {
         juce::String sessionId = processor_.getSessionId();
         if (sessionId.isNotEmpty()) {
-            processor_.runShortInBackground([sessionId, recId = rec.id]() {
+            juce::Component::SafePointer<KhensuCopilotEditor> safeThis(this);
+            processor_.runShortInBackground([sessionId, recId = rec.id, safeThis]() {
                 auto bridge = copilot::ServiceClient::bridge();
-                bridge.postEvent(sessionId, "show_reasoning", "Show reasoning for recommendation from plugin",
-                                 juce::String(recId));
+                const bool ok = bridge.postEvent(sessionId, "show_reasoning",
+                                                 "Show reasoning for recommendation from plugin", juce::String(recId));
+                if (ok) return;
+                // LOW-23: say why nothing opened on the desktop.
+                juce::MessageManager::callAsync([safeThis] {
+                    if (auto* self = safeThis.getComponent()) {
+                        self->statusLabel_.setText(TRANS("Khensu Mixing is not running - the reasoning opens there"),
+                                                   juce::dontSendNotification);
+                        self->statusLabel_.setColour(juce::Label::textColourId, PluginLookAndFeel::statusWarn);
+                    }
+                });
             });
         }
     });
@@ -333,6 +372,9 @@ KhensuCopilotEditor::KhensuCopilotEditor(KhensuCopilotProcessor& p)
     addChildComponent(applyDismissButton_);
 
     configureKeyboardAccess();
+    // LOW-14: clicking a knob, combo box or button does not take keyboard
+    // focus, so the arrow keys pressed afterwards still reach the DAW.
+    click_focus::release(*this);
 
     // UI-8: the saved view (mode, size, tab) of this instance.
     const auto view = processor_.getEditorViewState();
@@ -344,12 +386,22 @@ KhensuCopilotEditor::KhensuCopilotEditor(KhensuCopilotProcessor& p)
     };
     setResizable(true, true);
     setView(view.compact, view.size);
+    // LOW-16: the full view's free-resized size, when it fits the limits
+    // (read before setView, which saves the preset size it applies).
+    if (!view.compact && view.width >= kMinWidth && view.width <= kMaxWidth && view.height >= kMinHeight
+        && view.height <= kMaxHeight)
+        setSize(view.width, view.height);
+    viewRestored_ = true;
+    saveFreeSize();
     refreshFindings();
     startTimerHz(5);
 }
 
 KhensuCopilotEditor::~KhensuCopilotEditor()
 {
+    // LOW-07: a blend drag still open ends its host gesture (the panels end
+    // their own in their destructors).
+    abBlendGuard_.reset();
     PluginLookAndFeel::unregisterRoot(*this);
     setLookAndFeel(nullptr);
 }
@@ -357,10 +409,20 @@ KhensuCopilotEditor::~KhensuCopilotEditor()
 void KhensuCopilotEditor::setHighContrast(bool on)
 {
     processor_.setUiPalette(on ? 1 : 0);
+    // Every registered editor (this one included) is remapped and gets
+    // lookAndFeelChanged(), where each instance saves the palette (MED-12).
     PluginLookAndFeel::setPalette(on ? PluginLookAndFeel::Palette::HighContrast : PluginLookAndFeel::Palette::Dark);
     editorLookAndFeel_.applyPalette();
     sendLookAndFeelChange();
     repaint();
+}
+
+void KhensuCopilotEditor::lookAndFeelChanged()
+{
+    juce::AudioProcessorEditor::lookAndFeelChanged();
+    background_.invalidate();
+    // MED-12: the palette is process-wide; this instance saves the one it shows.
+    processor_.setUiPalette(isHighContrast() ? 1 : 0);
 }
 
 void KhensuCopilotEditor::setView(bool compact, ViewSize size)
@@ -371,6 +433,7 @@ void KhensuCopilotEditor::setView(bool compact, ViewSize size)
     processor_.setEditorViewState(state);
 
     compact_ = compact;
+    background_.invalidate(); // the header hairline moves
     for (juce::Component* full : {static_cast<juce::Component*>(&tabs_), static_cast<juce::Component*>(&captureButton_),
                                   static_cast<juce::Component*>(&presetBar_), static_cast<juce::Component*>(&statusLabel_),
                                   static_cast<juce::Component*>(&mappingHudLabel_),
@@ -379,6 +442,10 @@ void KhensuCopilotEditor::setView(bool compact, ViewSize size)
     compactFindings_.setVisible(compact);
     compactTopFix_.setVisible(compact);
     meterSection_.setCompact(compact);
+    // LOW-16: the corner resizer only where the window can be resized (it
+    // was drawn in the fixed-size Compact view too). Before the limits, which
+    // re-attach the corner and set what the host may resize.
+    setResizable(!compact, !compact);
     if (compact) {
         // Fixed: a DAW insert slot, not a window to drag around.
         setResizeLimits(kCompactWidth, kCompactHeight, kCompactWidth, kCompactHeight);
@@ -401,14 +468,15 @@ void KhensuCopilotEditor::showViewMenu()
     menu.addItem(3, TRANS("Medium") + " (960 x 720)", true, !state.compact && state.size == ViewSize::Medium);
     menu.addItem(4, TRANS("Large") + " (1280 x 960)", true, !state.compact && state.size == ViewSize::Large);
     menu.addSeparator();
-    // VIS-9: the desktop's High-Contrast values; saved with this instance.
-    menu.addItem(10, TRANS("High contrast"), true, processor_.getUiPalette() == 1);
+    // VIS-9 / MED-12: the desktop's High-Contrast values; one choice for
+    // every open Copilot editor, saved with each instance.
+    menu.addItem(10, TRANS("High contrast"), true, isHighContrast());
     juce::Component::SafePointer<KhensuCopilotEditor> safeThis(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&viewButton_), [safeThis](int choice) {
         auto* self = safeThis.getComponent();
         if (self == nullptr || choice <= 0) return;
         if (choice == 10) {
-            self->setHighContrast(self->processor_.getUiPalette() != 1);
+            self->setHighContrast(!self->isHighContrast());
             return;
         }
         const auto current = self->processor_.getEditorViewState().size;
@@ -478,18 +546,18 @@ bool KhensuCopilotEditor::keyPressed(const juce::KeyPress& key)
     const int code = key.getKeyCode();
     // UX2-6b: Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo (Cmd on macOS). A text
     // field with focus (chat, a knob's value editor) takes them first.
+    // MED-13: consumed only when the plugin's history had a step to take;
+    // otherwise the key goes back to the host, whose own Ctrl+Z / Ctrl+Y
+    // (track edits, clip moves) must keep working with this window focused.
     if (code == 'Z' || code == 'z') {
-        if (mods.isShiftDown())
-            processor_.undoHistory().redo();
-        else
-            processor_.undoHistory().undo();
-        presetBar_.refresh();
-        return true;
+        const bool stepped = mods.isShiftDown() ? processor_.undoHistory().redo() : processor_.undoHistory().undo();
+        if (stepped) presetBar_.refresh();
+        return stepped;
     }
     if ((code == 'Y' || code == 'y') && !mods.isShiftDown()) {
-        processor_.undoHistory().redo();
-        presetBar_.refresh();
-        return true;
+        const bool stepped = processor_.undoHistory().redo();
+        if (stepped) presetBar_.refresh();
+        return stepped;
     }
     if (code >= '1' && code <= '9') return selectTabByShortcut(code - '1');
     if (code == juce::KeyPress::tabKey) {
@@ -506,12 +574,30 @@ bool KhensuCopilotEditor::keyPressed(const juce::KeyPress& key)
 
 void KhensuCopilotEditor::onLoadClicked()
 {
+    // LOW-13: the session list comes from khensu.db, which a checkpoint, an
+    // AV scan or a slow disk can hold up - read it on the worker pool and
+    // show the picker when it is back, never in the click handler.
+    if (sessionListPending_) return; // a second click while it is read
+    sessionListPending_ = true;
+    juce::Component::SafePointer<KhensuCopilotEditor> safeThis(this);
+    const bool queued = copilot::PluginWorkerPool::submitShort([safeThis] {
+        auto sessions = CopilotAnalysisController::recentSessions();
+        juce::MessageManager::callAsync([safeThis, sessions] {
+            if (auto* self = safeThis.getComponent()) self->showSessionMenu(sessions);
+        });
+    });
+    // No worker thread: the picker still offers the newest session.
+    if (!queued) showSessionMenu({});
+}
+
+void KhensuCopilotEditor::showSessionMenu(const std::vector<std::pair<std::string, std::string>>& sessions)
+{
+    sessionListPending_ = false;
     // WF-8: choose which desktop session this instance follows; the choice is
     // saved with the plugin state, so a project reopens on the same session.
     juce::PopupMenu menu;
     const auto bound = processor_.boundSessionId();
     menu.addItem(1, TRANS("Newest desktop session"), true, bound.empty());
-    const auto sessions = CopilotAnalysisController::recentSessions();
     if (!sessions.empty()) menu.addSeparator();
     for (size_t i = 0; i < sessions.size(); ++i)
         menu.addItem((int)i + 2, juce::String(juce::CharPointer_UTF8(sessions[i].second.c_str())), true,
@@ -587,6 +673,12 @@ void KhensuCopilotEditor::onAnalysisLoaded()
 }
 
 void KhensuCopilotEditor::paint(juce::Graphics& g)
+{
+    // LOW-12: from the cache - the meters repaint at display rate over it.
+    background_.draw(g, {getWidth(), getHeight()}, [this](juce::Graphics& bg) { paintBackground(bg); });
+}
+
+void KhensuCopilotEditor::paintBackground(juce::Graphics& g) const
 {
     // LG-16: subtle static ambient liquid-teal studio wash (zero DAW animation cost).
     const auto b = getLocalBounds().toFloat();
@@ -902,6 +994,20 @@ void KhensuCopilotEditor::resized()
         layoutCompact(getLocalBounds());
     else
         layoutFull(getLocalBounds());
+    saveFreeSize();
+}
+
+void KhensuCopilotEditor::saveFreeSize()
+{
+    // LOW-16: the full view's size, saved with the instance. Not the
+    // fixed Compact view, and not before the saved view has been restored
+    // (the constructor's first layouts would overwrite it).
+    if (!viewRestored_ || compact_ || getWidth() <= 0 || getHeight() <= 0) return;
+    auto state = processor_.getEditorViewState();
+    if (state.width == getWidth() && state.height == getHeight()) return;
+    state.width = getWidth();
+    state.height = getHeight();
+    processor_.setEditorViewState(state);
 }
 
 void KhensuCopilotEditor::onCaptureClicked()
@@ -935,43 +1041,56 @@ void KhensuCopilotEditor::onCaptureClicked()
                                                     ? plugin_capture::samplesForBeats(loopBeats, bpm, sr)
                                                     : plugin_capture::samplesForBars(choice, bpm, sr);
                            self->captureLabel_ = choice == 100 ? juce::String("loop") : juce::String(choice) + " bars";
+                           // MED-16: the processor sends the finished capture
+                           // (with or without this editor) under this name.
+                           self->processor_.setCaptureLabel(self->captureLabel_);
                            const int channels = juce::jmax(1, self->processor_.getTotalNumInputChannels());
-                           if (!self->processor_.capture().arm(samples, juce::jmin(2, channels))) {
-                               self->captureNote_ = TRANS("Capture busy");
+                           auto& recorder = self->processor_.capture();
+                           // HIGH-04: capped at the session rate; a failed
+                           // allocation is reported, never thrown.
+                           if (!recorder.arm(samples, juce::jmin(2, channels), sr)) {
+                               self->captureNote_ = captureArmFailureText(recorder.lastArmResult());
                                self->captureNoteTicks_ = 30;
                            }
                        });
+}
+
+juce::String KhensuCopilotEditor::captureArmFailureText(copilot::CaptureRecorder::ArmResult why)
+{
+    using Why = copilot::CaptureRecorder::ArmResult;
+    switch (why) {
+    case Why::TooLong: return TRANS("Too long (15 min max)");
+    case Why::OutOfMemory: return TRANS("Not enough memory");
+    case Why::Invalid: return TRANS("No tempo or rate yet");
+    case Why::Busy:
+    case Why::None:
+    default: return TRANS("Capture busy");
+    }
 }
 
 void KhensuCopilotEditor::updateCapture()
 {
     using State = copilot::CaptureRecorder::State;
     auto& capture = processor_.capture();
+    // MED-16: ONE path writes a finished capture - the processor's
+    // sendFinishedCapture() (its 500 ms timer, with or without this editor).
+    // Called here too only so the send starts without waiting for that
+    // timer; both run on the message thread and the first one empties the
+    // recorder, so a capture is never written twice.
+    if (capture.state() == State::Done) processor_.sendFinishedCapture();
     const auto state = capture.state();
-    if (state == State::Done) {
-        // Copy here (message thread): the recorder may be armed again while
-        // the worker writes.
-        auto audio = std::make_shared<juce::AudioBuffer<float>>(capture.buffer());
-        const auto samples = capture.recordedSamples();
-        capture.reset();
-        const double sr = processor_.getSampleRate();
-        const double bpm = processor_.getBpm();
-        const juce::String sessionId(processor_.getSessionId());
-        const auto label = captureLabel_;
-        captureNote_ = TRANS("Sending...");
-        captureNoteTicks_ = 1000;
-        juce::Component::SafePointer<KhensuCopilotEditor> safeThis(this);
-        copilot::PluginWorkerPool::submit([safeThis, audio, samples, sr, bpm, sessionId, label] {
-            juce::File manifest;
-            const auto result = copilot::capture_to_desktop::write(*audio, samples, sr, bpm, sessionId, label, manifest);
-            juce::MessageManager::callAsync([safeThis, result] {
-                if (auto* self = safeThis.getComponent()) {
-                    self->captureNote_ = result.wasOk() ? TRANS("Sent to Khensu Mixing") : TRANS("Capture failed");
-                    self->captureNoteTicks_ = 40;
-                    if (!result.wasOk()) juce::Logger::writeToLog("Plugin capture: " + result.getErrorMessage());
-                }
-            });
-        });
+    // The processor's progress for the last capture ("Sending...", "Sent to
+    // Khensu Mixing", "Capture failed"), also one that finished while the
+    // editor was closed: lastCaptureStatusSerial_ starts at 0, so a status
+    // set before this editor opened is shown once.
+    if (const int serial = processor_.getCaptureStatusSerial(); serial != lastCaptureStatusSerial_) {
+        lastCaptureStatusSerial_ = serial;
+        const auto status = processor_.getCaptureStatus();
+        if (status.isNotEmpty()) {
+            captureNote_ = status;
+            // "Sending..." stays until the result replaces it.
+            captureNoteTicks_ = status == TRANS("Sending...") ? 1000 : 40;
+        }
     }
     juce::String text = TRANS("Capture...");
     if (state == State::Armed)

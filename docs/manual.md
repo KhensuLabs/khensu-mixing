@@ -454,7 +454,11 @@ Six sections in one segmented row (`Ctrl+1` ... `Ctrl+6`):
   asks the other instance to cut the band (a bell, 1-4 dB by how close the
   two levels are, on a free EQ band); **Remove cut** puts the band back, and
   the other instance's own Undo takes it out too. Works between instances
-  in the same DAW process.
+  of the same plugin format in the same DAW process: the VST3, the CLAP and
+  the ARA2 VST3 are separate plugin files, each with its own hub, so a VST3
+  instance and a CLAP instance in one project do not see each other. Use
+  one format on every track you want in the Mix Hub. Hosts that sandbox or
+  bridge plugins into separate processes show each instance only itself.
 - **Chat** - the copilot assistant.
 - **Reference** - load a reference track (or drop one on this tab). It plays
   loudness-matched to your track (integrated or short-term), with a 15 ms
@@ -677,5 +681,9 @@ recalibrate / cut rule fixed before any answer is read.
 - **"Khensu closed unexpectedly last time"** - a small **!** badge beside
   Settings in the sidebar: a crash report was saved on your computer. Click
   it for **Open folder** or **Dismiss**; Settings › Export diagnostics bundle
-  packages it if you want to report the problem.
+  packages it if you want to report the problem. A crash report includes a
+  minidump: no heap memory, but the stack memory of every thread in the
+  process that crashed. For the Copilot plugin that process is your DAW, so
+  the dump can also hold the DAW's and other plugins' data (file paths, text,
+  fragments of audio). Nothing is uploaded; look before you share it.
 - **Report a bug** on the [issue tracker](https://github.com/KhensuLabs/khensu-mixing/issues).

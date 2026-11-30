@@ -23,8 +23,8 @@
 ![Migrations](https://img.shields.io/badge/DB%20migrations-001%E2%80%93017-00d4aa)
 
 <!-- Verification (local runs of scripts/verify_all.ps1) -->
-![pytest](https://img.shields.io/badge/pytest-5%2C764%20passed-2ea44f)
-![Catch2](https://img.shields.io/badge/Catch2-1%2C552%20cases%20passed-2ea44f)
+![pytest](https://img.shields.io/badge/pytest-5%2C771%20passed-2ea44f)
+![Catch2](https://img.shields.io/badge/Catch2-1%2C680%20cases%20passed-2ea44f)
 ![MSVC](https://img.shields.io/badge/MSVC-%2FW4%20%2FWX%20clean-2ea44f)
 ![pluginval](https://img.shields.io/badge/pluginval-strictness%2010-2ea44f)
 ![Soak](https://img.shields.io/badge/soak-8%20h%2C%20786%20cycles%2C%200%20failed-2ea44f)
@@ -35,9 +35,9 @@
 ![Alarm rate](https://img.shields.io/badge/alarm%20rate-%E2%89%A4%20~5%25%20per%20finding-00d4aa)
 
 <!-- Project -->
-![Python deps](https://img.shields.io/badge/python%20deps-16%20base%20%2F%2039%20with%20extras-4299e1)
+![Python deps](https://img.shields.io/badge/python%20deps-16%20base%20%2F%2041%20with%20extras-4299e1)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20in%20v1.1-555555)
-![Status](https://img.shields.io/badge/release-v1.0.6-2ea44f)
+![Status](https://img.shields.io/badge/release-v1.0.7-2ea44f)
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)
 
 <p align="center">
@@ -51,7 +51,7 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 
 🔒 **Local-first.** All audio processing happens on your computer. The few online features (song identification, a cloud chat model, model downloads, update checks) can each be switched off in Settings, and one master switch turns them all off.
 
-> 🚀 **v1.0.6, Windows first.** Download it from the public [releases page](https://github.com/KhensuLabs/khensu-mixing/releases/latest). macOS has an installer build (`packaging/macos/`, `release-macos.yml`) that becomes a verified release in v1.1.
+> 🚀 **v1.0.7, Windows first.** Download it from the public [releases page](https://github.com/KhensuLabs/khensu-mixing/releases/latest). macOS has an installer build (`packaging/macos/`, `release-macos.yml`) that becomes a verified release in v1.1.
 >
 > **How this is verified.** Every number in the badges comes from local runs of `scripts/verify_all.ps1`. It builds everything and runs the three Catch2 suites, the full pytest suite with the analyzer golden gate, pluginval in fixed and random order, a Debug run with its debug output captured, an installer smoke test (silent install, version and secret checks, uninstall) and the doc-drift, lint and string-template gates. Last full pass: 2026-11-22, for v1.0.2. An 8-hour soak (786 analyse / fix / delete cycles) kept memory, handles and GUI objects flat.
 
@@ -66,7 +66,7 @@ Khensu listens to a mix or a master and tells you what is wrong, why it matters 
 - 🎧 **Honest A/B** at matched loudness, with Delta and Blind modes.
 - 🌍 **185 genres** with targets measured from released music.
 - 💿 **Masters and delivers**: platform masters, streaming preview, compliance, DDP, album masters.
-- 🎛️ **In your DAW**: the Khensu Copilot plugin (VST3 / CLAP / ARA2).
+- 🎛️ **In your DAW**: the Khensu Copilot plugin (VST3 / CLAP / ARA2), release-audited and pluginval-clean at strictness 10.
 - 🔄 **Updates itself**: downloads a new release in the background and installs it on restart.
 
 | 🎯 Made for | What Khensu gives them |
@@ -172,12 +172,13 @@ The **Copilot plugin** builds as **VST3**, **CLAP** and an **ARA2** VST3 (AU on 
 - live meters and the current recommendations for the desktop session you choose, graded against that session's genre from the measurements the desktop stored (no second analysis), with an RMS-matched A/B and a Blind mode;
 - its own correction chain: six EQ bands (bell, shelf, notch, high- or low-pass; stereo, mid or side; optionally dynamic), compressor, de-esser, limiter, transient shaper, saturation, bass mono and width - so **Apply all safe fixes** covers width, low-end and masking fixes too;
 - a **Hosted** tab that runs your own VST3 effects in the copilot's chain, latency-compensated;
-- a **Mix Hub** across every Copilot instance in the session ("Kick vs Bass at 58 Hz"), with **Unmask** to cut the masked band on the other track;
+- a **Mix Hub** across every Copilot instance of the same format in the session ("Kick vs Bass at 58 Hz"), with **Unmask** to cut the masked band on the other track;
 - a **Reference** tab: a reference track played loudness-matched, with its tonal balance beside yours; mono / side / sub / band **solo** for listening; **Apply all safe fixes** in one step; a high-contrast view;
 - an issue timeline that seeks the host, and fixes written back as plugin automation (or exported as MIDI CC / REAPER envelopes);
 - with ARA, analysis reads the audio straight from the host; no bounce needed;
-- **Capture...**: record the next 4, 8 or 16 bars, or the loop region, and the desktop app opens it as a new session with the followed session's target - no bounce and drop;
+- **Capture...**: record the next 4, 8 or 16 bars, or the loop region (up to 15 minutes), and the desktop app opens it as a new session, even if the plugin window was closed, with the followed session's target - no bounce and drop;
 - one plugin-chain model: the plugin's DSP tab (and the desktop's Signal Flow Rack) edit it, and the mixer-chain generators and onboarding hand it a chain to apply rather than pushing their own.
+- **Safe to open and to leave running.** A project or preset can only auto-load a hosted plug-in from a local plug-in folder or one you have loaded before; anything else (and every network path) waits for you to confirm it, and a plug-in that crashed while loading is skipped next time. Hostile or corrupt saved state is rejected before parsing. Host bypass is fully transparent, the desktop's parameter pushes are saved with the project, removing the plug-in never freezes the host, and the audio thread never allocates or posts messages. Checked by pluginval at strictness 10 (fixed and random order) and 343 processor tests; the [release audit](<docs/opus audit.md>) lists every finding and its fix.
 
 ### 🧰 Around the edges
 
@@ -251,7 +252,7 @@ Each of the 185 genres has its own target profile in `resources/genre_norms/genr
 
 Three tiers, and the UI always says which one produced a number:
 
-1. **Rule-based DSP (the default).** Most of the 80 analyzer modules and the whole C++ recommendation engine: real measurements with documented formulas and no training data.
+1. **Rule-based DSP (the default).** Most of the 82 analyzer modules and the whole C++ recommendation engine: real measurements with documented formulas and no training data.
 2. **Trained models (opt-in), only where DSP can't do the job.** Each ships with a model card (held-out accuracy, calibration, per-source breakdown) and an explicit `intervention_validated` flag, and stays off until enabled.
 3. **Language models (optional).** Local servers (llama.cpp, Ollama, LM Studio) are detected and preferred; Anthropic, Google, OpenAI-compatible, DeepSeek and Moonshot work with your own key. Every feature that can use one has a deterministic offline path.
 
@@ -299,7 +300,7 @@ graph TD
 | **Shared core** | `shared-core/` | C++17 library: native meters, analyzers, the rule-based recommendation engine, genre targets, and the service client. The client is generated from the service's OpenAPI schema, so renaming a field is a compile error, not a panel that silently shows 0. |
 | **Desktop app** | `desktop-app/` | 11 screens and 90+ panels. A thin `AppController` hub over eight services (playback, renders, stems, vocal edits, analysis, sessions, service lifecycle, cloud chat); panels depend on the narrowest interface. Background work runs on owned pools and is tagged with a session epoch, so a late result never lands in the wrong session. |
 | **Copilot plugin** | `plugin-copilot/` | Meters, recommendations, honest A/B, hosted VST3 chain and the multi-instance Mix hub inside the DAW. |
-| **Analysis service** | `local-services/` | 80 analyzer modules behind 39 routers (the plain file analyses are one table). Every route has a typed request and response model; long work runs as jobs on bounded executors; shared modules own loudness, stereo, note names and harmony so every screen reports the same number. |
+| **Analysis service** | `local-services/` | 82 analyzer modules behind 39 routers (the plain file analyses are one table). Every route has a typed request and response model; long work runs as jobs on bounded executors; shared modules own loudness, stereo, note names and harmony so every screen reports the same number. |
 
 **Service lifecycle.** The app starts the service (`local-services/launch_service.py`) and checks it every couple of seconds with an HMAC-proved `/health` that also carries the `SERVICE_VERSION` handshake, so a stale build on the port is replaced. While it starts or is down, one banner says so and offers a restart. You never start it by hand.
 
@@ -479,6 +480,7 @@ pwsh scripts/verify_all.ps1          # -Fast for the pre-push subset
 - **Seeing the UI without a person.** `"Khensu Mixing.exe" --screenshot=<dir>` writes every screen (add `--screenshot-audio=<wav>` to analyse a file first), `--a11y-audit=<file>` checks every control has a spoken name, `--ui-bench=<file>` fails on a mis-laid-out screen.
 - **Evidence on released music.** `scripts/measure_genre_norms.py` runs the app's own analysis over the genre corpus (`measure` / `dynamics` for the native pass, `full` for the full pipeline against the running service, `fixcheck` for the app's fixes) and writes `resources/calibration/finding_evidence.json` with `report`. Re-run it when a finding's threshold or fix changes.
 - **Soak and stress.** `"Khensu Mixing.exe" --soak-audio=<folder> --soak-minutes=N` repeats analyse / fix / delete and logs memory and handles; `scripts/stress_long_files.py` drives every route with long, hi-res and surround files.
+- **Plugin release audit.** [docs/opus audit.md](<docs/opus audit.md>) is a static release-readiness review of the Copilot plugin (audio thread, state, concurrency, UI, host compatibility, supply chain); each finding names the test that confirms it and is tracked in `TODO.md` section 18. `pwsh scripts/verify_all.ps1 -Only pluginval` runs pluginval at strictness 10 in fixed and random order; on macOS `packaging/macos/build_and_package.sh` runs `auval -strict`.
 - **Each pytest run needs its own `--basetemp`** when two run at once; pytest wipes it on start.
 
 ---

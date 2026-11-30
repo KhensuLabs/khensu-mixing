@@ -31,6 +31,10 @@ set(KHENSU_COPILOT_SOURCES
     Source/CopilotTransportController.cpp
     Source/HostedPluginChainManager.cpp
     Source/HostedPluginEditorWindow.cpp
+    # LOW-18 self-hosting guard, MED-08 crash quarantine
+    Source/hosting/SelfHostingGuard.cpp
+    Source/hosting/HostedLoadQuarantine.cpp
+    Source/hosting/ProcessAlive.cpp
     Source/ModuleLifetime.cpp
     Source/PluginWorkerPool.cpp
     Source/PluginCrashHandler.cpp  # CE-ENG-4 local crash records
@@ -116,7 +120,7 @@ endfunction()
 
 juce_add_plugin(KhensuCopilot
     PRODUCT_NAME        "Khensu Copilot"
-    VERSION             "1.0.6"
+    VERSION             "1.0.7"
     BUNDLE_ID           "com.khensu.mixing.copilot"
     COMPANY_NAME        "Khensu"
     PLUGIN_MANUFACTURER_CODE KhMx
@@ -146,7 +150,7 @@ endif()
 if(KHENSU_ARA_AVAILABLE)
     juce_add_plugin(KhensuCopilotARA
         PRODUCT_NAME        "Khensu Copilot ARA"
-        VERSION             "1.0.6"
+        VERSION             "1.0.7"
         BUNDLE_ID           "com.khensu.mixing.copilot.ara"
         COMPANY_NAME        "Khensu"
         PLUGIN_MANUFACTURER_CODE KhMx

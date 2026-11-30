@@ -151,6 +151,11 @@ class CopilotCorrectiveDsp final {
     /// the stage fades, the chain dry/wet - is delayed by it, so toggling a
     /// stage never combs. Any thread.
     int activeLatencySamples() const noexcept { return activeLatency_.load(std::memory_order_relaxed); }
+    /// LOW-04: the gain the corrective output had at the end of the last
+    /// process() around an oversampling switch (0 while the new path fills,
+    /// then fading back to 1; 1 when no switch is running). Audio thread:
+    /// lets the processor hold its other paths in step with the gate.
+    float oversamplingGateGain() const noexcept { return osGateHold_ > 0 ? 0.0f : osGate_.value; }
 
     /// De-esser ratio above the threshold (fixed 4:1) and envelope times.
     static constexpr float kDeessRatio = 4.0f;
@@ -215,6 +220,10 @@ class CopilotCorrectiveDsp final {
     /// The band's filter type: its kind, else its v3 shape.
     int bandType(int index) const noexcept;
     int bandMode(int index) const noexcept;
+    /// MH-1: the design the eq_vintage switch asks for.
+    dsp::EqDesign wantedEqDesign() const noexcept;
+    /// LOW-03: a band adopted a new type / channels / design this sub-block.
+    bool bandShapeAdopted_ = false;
     dsp::RealtimeEqBand::Dynamics bandDynamics(int index) const noexcept;
     static void applyCoefficientValues(StereoIIR& filter, const CoefficientValues& values) noexcept;
 

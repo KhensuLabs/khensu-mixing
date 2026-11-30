@@ -17,6 +17,7 @@ juce::String fmtDb(float db, int decimals = 1)
 
 MixHubPanel::MixHubPanel(KhensuCopilotProcessor& processor) : processor_(processor)
 {
+    setOpaque(true); // LOW-12: paint() fills the whole bounds
     setTitle(TRANS("Mix Hub"));
     setHelpText(TRANS("Every Khensu Copilot instance in this process, their masking conflicts and the summed balance"));
 
@@ -149,7 +150,7 @@ void MixHubPanel::visibilityChanged()
     // Masking is recomputed at 4 Hz: only while the tab is actually shown.
     if (isVisible()) {
         refresh(MixHub::nowMs());
-        startTimerHz(4);
+        startTimerHz(kShownHz);
     } else {
         stopTimer();
     }
@@ -157,8 +158,9 @@ void MixHubPanel::visibilityChanged()
 
 juce::String MixHubPanel::scopeNote()
 {
-    return TRANS("Shows Copilot instances running in this process. Hosts that sandbox or bridge plugins "
-                 "into separate processes show each instance only itself.");
+    return TRANS("Shows Copilot instances of this plugin format (VST3, CLAP or ARA) running in this process. "
+                 "Instances of another format, or in hosts that sandbox or bridge plugins into separate "
+                 "processes, are not shown.");
 }
 
 void MixHubPanel::refresh(double nowMs)

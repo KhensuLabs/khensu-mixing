@@ -1,13 +1,67 @@
 // desktop-app/Source/ui/shared/ModalCardHost.cpp
 #include "ModalCardHost.h"
 #include "KhensuLookAndFeel.h"
+#include <algorithm>
+#include <vector>
 
 namespace khensu {
 
-ModalCardHost::ModalCardHost() : cardColour_(KhensuTheme::bgSurface) {}
+namespace {
+// Live dialogs (message thread only); anyModalShowing() walks them.
+std::vector<ModalCardHost*>& liveHosts()
+{
+    static std::vector<ModalCardHost*> hosts;
+    return hosts;
+}
+} // namespace
+
+ModalCardHost::ModalCardHost() : cardColour_(KhensuTheme::bgSurface)
+{
+    liveHosts().push_back(this);
+    // Tab / Shift+Tab stay inside the dialog (focus trap).
+    setFocusContainerType(juce::Component::FocusContainerType::keyboardFocusContainer);
+    setTitle(TRANS("Dialog"));
+}
+
+ModalCardHost::~ModalCardHost()
+{
+    auto& hosts = liveHosts();
+    hosts.erase(std::remove(hosts.begin(), hosts.end(), this), hosts.end());
+    restorePreviousFocus();
+}
+
+bool ModalCardHost::anyModalShowing()
+{
+    for (auto* host : liveHosts())
+        if (host != nullptr && host->isShowing()) return true;
+    return false;
+}
+
+bool ModalCardHost::swallowsUnhandledKey(const juce::KeyPress& key) noexcept
+{
+    // Tab must fall through: JUCE's peer only moves focus for a Tab nobody
+    // consumed (and the focus container keeps that traversal inside).
+    return key.getKeyCode() != juce::KeyPress::tabKey;
+}
+
+std::unique_ptr<juce::AccessibilityHandler> ModalCardHost::createAccessibilityHandler()
+{
+    return std::make_unique<juce::AccessibilityHandler>(*this, juce::AccessibilityRole::dialogWindow);
+}
+
+void ModalCardHost::restorePreviousFocus()
+{
+    if (auto* prev = previousFocus_.getComponent()) {
+        previousFocus_ = nullptr;
+        if (prev->isShowing() && prev->getWantsKeyboardFocus()) prev->grabKeyboardFocus();
+    }
+}
 
 void ModalCardHost::grabModalFocus()
 {
+    // Remember who had focus, to hand it back when the dialog closes.
+    auto* focused = juce::Component::getCurrentlyFocusedComponent();
+    if (focused != nullptr && focused != this && !isParentOf(focused)) previousFocus_ = focused;
     setWantsKeyboardFocus(true);
     // Every overlay calls this from its constructor, before it is added to a
     // parent - grabKeyboardFocus() then silently did nothing (a jassert in
@@ -26,7 +80,13 @@ void ModalCardHost::takePendingFocus()
 
 void ModalCardHost::parentHierarchyChanged() { takePendingFocus(); }
 
-void ModalCardHost::visibilityChanged() { takePendingFocus(); }
+void ModalCardHost::visibilityChanged()
+{
+    if (!isVisible())
+        restorePreviousFocus();
+    else
+        takePendingFocus();
+}
 
 void ModalCardHost::paint(juce::Graphics& g)
 {
@@ -61,7 +121,9 @@ bool ModalCardHost::keyPressed(const juce::KeyPress& key)
         dismiss();
         return true;
     }
-    return false;
+    // Keys the dialog's controls didn't use stop here, so B / F / Space / N
+    // and the other app shortcuts don't act on the screen behind it.
+    return swallowsUnhandledKey(key);
 }
 
 } // namespace khensu

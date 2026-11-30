@@ -47,6 +47,12 @@ class HostedChainMiniPanel final : public juce::Component, private juce::Timer {
     /// loop turn (the clicked row is rebuilt) and resolve the slot by its id.
     void editSlot(int slotIndex);
     void moveSlot(int slotIndex, int delta);
+    /// CRIT-04 / MED-08: loads a placeholder the user confirmed (a plugin the
+    /// project named outside the known plugin folders, or one quarantined
+    /// after it crashed while loading) through
+    /// KhensuCopilotProcessor::approveAndLoadHostedSlot; refreshes when the
+    /// load completes. Deferred and resolved by id like the other actions.
+    void loadSlot(int slotIndex);
 
   private:
     using SlotInfo = HostedPluginChainManager::SlotInfo;
@@ -64,10 +70,14 @@ class HostedChainMiniPanel final : public juce::Component, private juce::Timer {
         juce::TextButton editButton{"Edit"};
         juce::TextButton upButton{juce::CharPointer_UTF8("\xe2\x96\xb2")};   // up triangle
         juce::TextButton downButton{juce::CharPointer_UTF8("\xe2\x96\xbc")}; // down triangle
+        /// "Load..." (needs confirmation) or "Try again" (quarantined); only
+        /// on those placeholders, in place of the wet slider.
+        juce::TextButton loadButton;
         bool missing = false;
+        bool showLoad = false;
     };
 
-    void timerCallback() override { refreshFromProcessor(); }
+    void timerCallback() override;
     void launchAddChooser();
     void rebuildRows(const std::vector<SlotInfo>& slots);
     void setStatus(const juce::String& text, juce::Colour colour);

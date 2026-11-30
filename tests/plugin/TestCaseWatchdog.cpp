@@ -26,6 +26,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <string>
 #include <thread>
 
 #ifdef _WIN32
@@ -118,6 +120,18 @@ class TestCaseWatchdog final : public Catch::EventListenerBase {
         _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #endif
         if (g_started.exchange(true)) return;
+        // Hosted-load crash markers go to a per-run temp file, never the user's.
+        {
+            const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+            const auto markers = (std::filesystem::temp_directory_path() /
+                                  ("khensu-plugin-tests-" + std::to_string(stamp) + "-load-markers.txt"))
+                                     .string();
+#ifdef _WIN32
+            _putenv_s("KHENSU_HOSTED_LOAD_MARKERS", markers.c_str());
+#else
+            setenv("KHENSU_HOSTED_LOAD_MARKERS", markers.c_str(), 1);
+#endif
+        }
         // Lives until the process exits. On Windows a plain CreateThread: a
         // detached std::thread heap-allocates its state, which the never-ending
         // thread never frees, so the Debug CRT reported a leak in every case.

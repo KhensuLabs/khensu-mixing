@@ -8,6 +8,9 @@
 #include "ui/shared/AbxTrialOverlay.h"
 #include "ui/shared/ChainReasoningOverlay.h"
 #include "ui/shared/ExplainerOverlay.h"
+#include "ui/shared/ModalCardHost.h"
+#include "ui/shared/TransportKeys.h"
+#include "ui/shared/ErrorBannerTiming.h"
 #include "ui/shared/MetricDiffOverlay.h"
 #include "ui/shared/OnboardingWizard.h"
 #include "ui/shared/ReferenceTrackRitualOverlay.h"
@@ -507,6 +510,7 @@ void AppController::buildChrome()
     intakeProgressHud_.setVisible(false);
     intakeProgressHud_.setDetailed(reportMode_ == ReportMode::EngineerDetail);
     intakeProgressHud_.onClicked = [this] { showScreen(ScreenType::Dashboard); };
+    intakeProgressHud_.onCancelStems = [this] { stems_.cancelSeparation(); };
     addChildComponent(intakeProgressHud_);
 
     reportModeButton_.setTooltip(TRANS("Toggle app-wide detail level. Engineer Detail auto-embeds the "
@@ -522,7 +526,12 @@ void AppController::buildChrome()
     serviceErrorBanner_.setJustificationType(juce::Justification::centred);
     serviceErrorBanner_.setFont(khensu::KhensuTheme::uiFont(khensu::type::secondary, juce::Font::bold));
     serviceErrorBanner_.setVisible(false);
+    serviceErrorBanner_.setTitle(TRANS("Error"));
     addChildComponent(serviceErrorBanner_);
+    serviceErrorCloseButton_.setTitle(TRANS("Close the error message"));
+    serviceErrorCloseButton_.setTooltip(TRANS("Close this message"));
+    serviceErrorCloseButton_.onClick = [this] { hideServiceError(); };
+    addChildComponent(serviceErrorCloseButton_);
 
     addChildComponent(noticeBar_);
     noticeBar_.onVisibilityChanged = [this] { resized(); };
@@ -553,6 +562,12 @@ AppController::~AppController()
     stopTimer();
     bounceWatcher_.stop(); // ENH-1: no poll reaches a half-destroyed controller
     analysis_.removeVerificationListener(&bounceWatcher_);
+    // A running stem separation is cancelled on the service too, not left
+    // keeping Demucs busy for minutes after the window closed. Its poll loop
+    // sees the new generation at once (the drain below then joins it); no
+    // HUD update while tearing down.
+    stems_.onStemProgress = nullptr;
+    stems_.cancelSeparation();
     // Raise isShuttingDown() and drain every pool before anything else is
     // torn down, so a queued/running background job never touches a
     // half-destroyed AppController (BackgroundRunner::shutdown).
@@ -610,9 +625,15 @@ void AppController::timerCallback()
         if (pos >= loopEnd_ || pos < loopStart_ - 0.25) playback_.setPlaybackPosition(loopStart_);
     }
 
-    // ---- Auto-hide the service-error banner after ~6 s ----
-    if (serviceErrorBanner_.isVisible() && (juce::Time::getMillisecondCounter() - lastServiceErrorMs_) > 6000) {
-        serviceErrorBanner_.setVisible(false);
+    // ---- Auto-hide the service-error banner: longer for a longer message,
+    // never while the pointer rests on it (someone is reading) ----
+    if (serviceErrorBanner_.isVisible()) {
+        const juce::int64 now = juce::Time::getMillisecondCounter();
+        const bool hovered = serviceErrorBanner_.isMouseOver(true) || serviceErrorCloseButton_.isMouseOver(true);
+        if (hovered)
+            lastServiceErrorMs_ = now; // the hold restarts once the pointer leaves
+        else if (error_banner::shouldHide(now - lastServiceErrorMs_, lastServiceError_.length(), false))
+            hideServiceError();
     }
 
     // ---- Service health (32 ticks), plugin playhead (4), events (16) ----
@@ -734,8 +755,13 @@ void AppController::resized()
     if (coachCard_ != nullptr) coachCard_->toFront(false);
 
     // Error banner overlays the top of the content area.
-    serviceErrorBanner_.setBounds(contentContainer.getBounds().removeFromTop(28));
-    serviceErrorBanner_.toFront(false);
+    {
+        auto bannerArea = contentContainer.getBounds().removeFromTop(28);
+        serviceErrorBanner_.setBounds(bannerArea);
+        serviceErrorCloseButton_.setBounds(bannerArea.removeFromRight(72).reduced(KhensuTheme::sp1, 2));
+        serviceErrorBanner_.toFront(false);
+        serviceErrorCloseButton_.toFront(false);
+    }
 
     // The intake HUD sits above the content strip - keep it on top of the
     // screen components that share the region.
@@ -755,12 +781,25 @@ void AppController::showServiceError(const juce::String& message)
 
     serviceErrorBanner_.setText(juce::String(juce::CharPointer_UTF8("  \xe2\x9a\xa0  ")) + message, juce::dontSendNotification);
     serviceErrorBanner_.setVisible(true);
+    serviceErrorCloseButton_.setVisible(true);
     serviceErrorBanner_.toFront(false);
+    serviceErrorCloseButton_.toFront(false);
     resized();
+}
+
+void AppController::hideServiceError()
+{
+    serviceErrorBanner_.setVisible(false);
+    serviceErrorCloseButton_.setVisible(false);
 }
 
 bool AppController::keyPressed(const juce::KeyPress& key)
 {
+    // While a dialog (explainer, reasoning, ABX, onboarding...) is open the
+    // app's shortcuts stay off: Ctrl+K over the onboarding wizard opened the
+    // palette underneath it, and B / Space / N acted on the screen behind.
+    if (ModalCardHost::anyModalShowing()) return true;
+
     // Ctrl/Cmd+K - toggle the command palette. Handled before the other
     // Cmd chords so it works regardless of which screen has focus.
     if (commandPaletteController_.handleKeyPress(key)) return true;
@@ -820,6 +859,11 @@ bool AppController::keyPressed(const juce::KeyPress& key)
         }
         if (code == 'F') {
             runCoreVerb(CoreVerb::FixTopIssue);
+            return true;
+        }
+        // Left / Right seek, Home to the start, L loop (FEAT-8).
+        if (const auto transportVerb = transport_keys::verbFor(key, false)) {
+            runCoreVerb(*transportVerb);
             return true;
         }
     }
@@ -1091,14 +1135,35 @@ void AppController::runCoreVerb(CoreVerb verb)
     case CoreVerb::Settings:
         showScreen(ScreenType::Settings);
         return;
+    case CoreVerb::SeekBack:
+    case CoreVerb::SeekForward: {
+        if (!hasActiveSession()) return;
+        const double step = verb == CoreVerb::SeekBack ? -kSeekStepSeconds : kSeekStepSeconds;
+        playback_.setPlaybackPosition(transport_keys::seekTarget(playback_.getPlaybackPosition(), step,
+                                                                 playback_.getPlaybackDuration()));
+        return;
+    }
+    case CoreVerb::GoToStart:
+        if (!hasActiveSession()) return;
+        playback_.setPlaybackPosition(transport_keys::startTarget(loopEnd_ > loopStart_, loopStart_));
+        return;
+    case CoreVerb::ToggleLoop:
+        // FEAT-8: off while looping; else the last range looped (a drag on a
+        // timeline, a finding's region) again.
+        if (!hasActiveSession()) return;
+        if (loopEnd_ > loopStart_)
+            stopLoopRegion();
+        else if (lastLoopEnd_ > lastLoopStart_)
+            loopRegion(lastLoopStart_, lastLoopEnd_);
+        return;
     }
 }
 
 void AppController::loopRegion(double startSec, double endSec)
 {
     if (endSec <= startSec) return stopLoopRegion();
-    loopStart_ = startSec;
-    loopEnd_ = endSec;
+    loopStart_ = lastLoopStart_ = startSec;
+    loopEnd_ = lastLoopEnd_ = endSec;
     playback_.setPlaybackPosition(startSec);
     if (!playback_.isPlaying()) playback_.playAudio();
 }
@@ -1381,6 +1446,9 @@ void AppController::showKeyboardHelp()
                   "Space or Ctrl+Space  play / pause\n"
                   "Ctrl+O  open an audio file;  Ctrl+R  analyse again\n"
                   "F  fix the top issue;  Shift+F  fix all safe issues;  B  switch A/B (original / fix)\n"
+                  "Left / Right  seek back / forward 5 seconds;  Home  go to the start (or the loop start)\n"
+                  "L  loop on / off (drag across a timeline to choose the range)\n"
+                  "(Single-key shortcuts are off while typing in a text field or while a dialog is open.)\n"
                   "Ctrl+E  export;  Ctrl+,  settings\n"
                   "Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z  undo / redo: the focused editor, else the render history (vocal edits on Vocal)\n"
                   "Drop an audio file on any screen  open it as a session\n"
@@ -1449,21 +1517,33 @@ void AppController::showChainReasoning(const Recommendation& rec)
     const juce::String issueCode(issueCodeOf(rec, fileId));
     const juce::String what(rec.what), action(rec.suggested_action), why(rec.why_helps), note(rec.engineer_note);
     const float severity01 = juce::jlimit(0.0f, 1.0f, rec.severity / 100.0f);
-    juce::String genre;
+    // The engine's confidence (0..1), only when it set one.
+    const float confidence01 = rec.confidence > 0.0f ? juce::jlimit(0.0f, 1.0f, rec.confidence) : -1.0f;
+    // The advice is relative to the genre the findings were judged against
+    // (the session's stated target, else the detected blend - BUG-1); the
+    // raw detected genre only when neither is known.
+    juce::String genre, mood;
     double bpm = 0.0;
-    if (hasAnalysis()) {
-        genre = juce::String(currentAnalysis().python_data.genre_detected);
-        bpm = currentAnalysis().python_data.bpm_detected;
+    const AnalysisResult* result = hasAnalysis() ? &currentAnalysis() : nullptr;
+    if (const auto* s = getActiveSession()) {
+        genre = genre_in_use::resolve(s->target.primary_genre, result, genreDatabase()).name;
+        mood = juce::String(juce::CharPointer_UTF8(s->target.mood.c_str()));
+    }
+    if (result != nullptr) {
+        if (genre.isEmpty()) genre = juce::String(result->python_data.genre_detected);
+        bpm = result->python_data.bpm_detected;
     }
     juce::Component::SafePointer<ChainReasoningOverlay> overlay(activeReasoningOverlay_.get());
-    runInBackground([overlay, issueCode, what, action, why, note, severity01, genre, bpm]() {
+    runInBackground([overlay, issueCode, what, action, why, note, severity01, genre, bpm, confidence01, mood]() {
         ipc::HttpServiceBridge bridge;
-        auto result = bridge.explainRecommendation(issueCode, what, action, severity01, why, note, genre, bpm);
-        if (result.is_err()) return;
-        juce::MessageManager::callAsync([overlay, r = result.value()]() {
+        auto reply =
+            bridge.explainRecommendation(issueCode, what, action, severity01, why, note, genre, bpm, confidence01, mood);
+        if (reply.is_err()) return;
+        juce::MessageManager::callAsync([overlay, r = reply.value()]() {
             if (overlay == nullptr) return; // closed meanwhile
+            // Alternatives fill the section only when the engine named none.
             overlay->setPlainLanguage(r.explanation, r.isMythAdjacent ? r.mythClarification : juce::String(),
-                                      r.mostLikelyCause, r.tradeOff, r.howToVerify);
+                                      r.mostLikelyCause, r.tradeOff, r.howToVerify, r.alternativeStrategies);
         });
     });
 }
@@ -1718,6 +1798,7 @@ void AppController::updateResultsOverlay()
         resultsOverlay_.setBounds(contentContainer.getBounds());
         resultsOverlay_.toFront(false);
         serviceErrorBanner_.toFront(false);
+        serviceErrorCloseButton_.toFront(false);
     }
     if (show != resultsOverlay_.isVisible()) resultsOverlay_.setVisible(show);
 }

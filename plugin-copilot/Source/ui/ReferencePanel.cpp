@@ -24,6 +24,7 @@ juce::String deltaText(float track, float ref, bool valid)
 
 ReferencePanel::ReferencePanel(KhensuCopilotProcessor& processor) : processor_(processor)
 {
+    setOpaque(true); // LOW-12: paint() fills the whole bounds
     setTitle(TRANS("Reference"));
     setHelpText(TRANS("Load a reference track, hear it loudness matched against this track, and compare loudness, "
                       "dynamics and tonal balance."));
@@ -90,7 +91,7 @@ void ReferencePanel::visibilityChanged()
 {
     if (isVisible()) {
         refresh();
-        startTimerHz(4);
+        startTimerHz(kShownHz);
     } else {
         stopTimer();
     }

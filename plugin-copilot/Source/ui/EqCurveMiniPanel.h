@@ -30,7 +30,19 @@ class EqCurveMiniPanel final : public juce::Component, private juce::Timer {
     /// themselves always come from the APVTS (see class comment), not here.
     void pushAnalysis(const AnalysisResult& analysis);
 
+    /// LOW-07: the band a drag holds a host gesture for (-1 = none).
+    int draggingBandForTest() const noexcept { return draggingBand_; }
+    /// LOW-07 (tests): what the curve does on a band drag's start / end.
+    void simulateBandDragStartForTest(int index);
+    void simulateBandDragEndForTest(int index);
+    /// MED-14 (tests): the poll's interval in ms (0 = stopped) and one tick.
+    int timerIntervalForTest() const noexcept { return getTimerInterval(); }
+    void tickForTest() { timerCallback(); }
+    static constexpr int kShownHz = 8;
+
   private:
+    void beginBandGesture(int index, const EqBand& band);
+    void endBandGesture(int index, const EqBand& band, bool persist);
     void timerCallback() override; // ~8 Hz - polls APVTS band params
     void syncBandsFromApvts();
     std::vector<EqBand> readBandsFromApvts() const;
@@ -40,6 +52,7 @@ class EqCurveMiniPanel final : public juce::Component, private juce::Timer {
     EqCurveComponent eqCurve_;
     std::vector<EqBand> lastSyncedBands_;
     EqBand dragBaseline_{};
+    int draggingBand_ = -1; ///< LOW-07: ended by the destructor if still open
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(EqCurveMiniPanel)
 };

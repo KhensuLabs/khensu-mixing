@@ -1,5 +1,6 @@
 // plugin-copilot/Source/PluginCrashHandler.cpp - see the header for the contract.
 #include "PluginCrashHandler.h"
+#include "ModuleLifetime.h"
 
 #include <atomic>
 #include <cstdio>
@@ -69,7 +70,10 @@ bool writeRecord(const wchar_t* prefix, EXCEPTION_POINTERS* pointers, const char
         info.ThreadId = ::GetCurrentThreadId();
         info.ExceptionPointers = pointers;
         info.ClientPointers = FALSE;
-        // No heap memory: the host's data (and other plugins') stays private.
+        // LOW-11: no heap memory, but MiniDumpNormal holds the stack memory of
+        // EVERY thread in the process - the host's and other plugins' threads
+        // too - so the dump can contain their data (paths, strings, audio
+        // fragments). It stays on this machine (nothing is uploaded).
         const auto type = static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpWithThreadInfo |
                                                      MiniDumpWithUnloadedModules);
         wrote = g_writeDump(::GetCurrentProcess(), ::GetCurrentProcessId(), dmp, type,
@@ -114,15 +118,31 @@ LONG WINAPI filter(EXCEPTION_POINTERS* pointers) noexcept
                               : nullptr;
     if (addressInThisModule(address) && !g_written.exchange(true))
         writeRecord(g_prefix, pointers, "unhandled exception in the Khensu Copilot module");
-    // Always hand on: the host's own crash handling runs exactly as before.
-    if (g_previous != nullptr) return g_previous(pointers);
+    // Always hand on: the host's own crash handling runs exactly as before -
+    // unless the filter we displaced belonged to a module that has since been
+    // unloaded (MED-11 b: another plugin installed it, then the host freed
+    // that plugin). Calling into unmapped code would fault again inside crash
+    // handling and lose the host's own report, so check the address is still
+    // inside a loaded module first. (A different module mapped at the same
+    // address cannot be told apart; nothing short of not chaining can.)
+    const auto previous = g_previous;
+    if (previous != nullptr) {
+        HMODULE owner = nullptr;
+        if (::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                 reinterpret_cast<LPCWSTR>(previous), &owner)
+            && owner != nullptr)
+            return previous(pointers);
+    }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
 void loadDbgHelp() noexcept
 {
+    // LOW-24: System32's copy only. dbghelp.dll is not a KnownDLL, so a bare
+    // LoadLibrary searched the host EXE's folder first, where a planted copy
+    // (a portable or per-user host install) would run inside the host.
     if (g_writeDump == nullptr)
-        if (HMODULE dbghelp = ::LoadLibraryW(L"dbghelp.dll"))
+        if (HMODULE dbghelp = ::LoadLibraryExW(L"dbghelp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
             g_writeDump = reinterpret_cast<MiniDumpWriteDumpFn>(
                 reinterpret_cast<void*>(::GetProcAddress(dbghelp, "MiniDumpWriteDump")));
 }
@@ -163,6 +183,16 @@ void acquire(const char* pluginVersion) noexcept
     const std::lock_guard<std::mutex> lock(g_mutex);
     if (g_refs++ > 0) return;
 #if JUCE_WINDOWS
+    // MED-11: the filter is process-wide, and whatever installs a filter after
+    // ours saves &filter as ITS previous one and calls it on the next crash -
+    // even after our last instance is gone and release() has (correctly) left
+    // that newer filter in place. If the host then unloaded this module, that
+    // call would land in unmapped code. So the module is pinned for the rest of
+    // the process the first time the filter goes in (the same last-resort pin
+    // the worker pool uses). Chosen over "never install when hosted" because
+    // the records are the only crash evidence a hosted plugin gets, and the
+    // cost is one module staying mapped after the host has finished with it.
+    pinPluginModuleForProcessLifetime();
     prepare(pluginVersion);
     g_previous = ::SetUnhandledExceptionFilter(&filter);
     if (g_previous == &filter) g_previous = nullptr; // never chain to ourselves

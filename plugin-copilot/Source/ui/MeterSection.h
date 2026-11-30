@@ -6,6 +6,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include <khensu/ui/StudioMeters.h>
+#include "CachedBackground.h"
 
 namespace khensu {
 class KhensuCopilotProcessor;
@@ -31,6 +32,10 @@ class MeterSection final : public juce::Component {
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    /// A palette switch redraws the cached glass background.
+    void lookAndFeelChanged() override;
+    /// LOW-12 (tests): how many times the glass background was rasterised.
+    int backgroundRedrawsForTest() const noexcept { return background_.redrawCount(); }
 
   private:
     KhensuCopilotProcessor& processor_;
@@ -39,6 +44,9 @@ class MeterSection final : public juce::Component {
     ui::CorrelationMeter correlation_;
     ui::Vectorscope scope_;
     bool compact_ = false;
+    /// LOW-12: the glass panel, drawn once per size / scale / palette - the
+    /// meters repaint at display rate on top of it.
+    CachedBackground background_;
     juce::VBlankAttachment vblank_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MeterSection)

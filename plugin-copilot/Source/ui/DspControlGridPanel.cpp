@@ -5,14 +5,19 @@
 #include <khensu/ui/KhensuPalette.h>
 #include <khensu/ui/StudioStyle.h>
 #include <khensu/ui/TypeScale.h>
+#include <algorithm>
 #include <cmath>
 #include "../CopilotUndoHistory.h"
 #include "../PluginProcessor.h"
+#include "TimerGate.h"
 
 namespace khensu {
 
 DspControlGridPanel::DspControlGridPanel(KhensuCopilotProcessor& proc, Page page) : processor_(proc), page_(page)
 {
+    // LOW-12: paint() fills the whole bounds, so the editor's gradients are
+    // not repainted under every 30 Hz meter update.
+    setOpaque(true);
     if (page_ == Page::Core)
         buildCore();
     else
@@ -116,6 +121,7 @@ void DspControlGridPanel::buildMore()
     bandSelector_.setColour(juce::ComboBox::arrowColourId, PluginLookAndFeel::textMuted);
     bandSelector_.setSelectedId(selectedBand_, juce::dontSendNotification);
     bandSelector_.onChange = [this] { selectBand(bandSelector_.getSelectedId()); };
+    bandSelector_.setMouseClickGrabsKeyboardFocus(false); // LOW-14
     addAndMakeVisible(bandSelector_);
 
     // MH-1: one switch for every band's bell / shelf design, beside the band
@@ -213,14 +219,32 @@ void DspControlGridPanel::selectBand(int number)
 
 void DspControlGridPanel::visibilityChanged()
 {
-    // Only poll while the Chain tab is shown (hidden-tab timers paused).
+    // This panel's own flag: a sub-tab switch. A hidden parent (another
+    // section, the Compact view) leaves the flag set - timerCallback() gates
+    // on isShowing() for that (MED-14).
     if (isVisible())
-        startTimerHz(30); // VIZ-6b: the live reduction meters
+        startTimerHz(kShownHz); // VIZ-6b: the live reduction meters
     else
         stopTimer();
 }
 
-DspControlGridPanel::~DspControlGridPanel() { stopTimer(); }
+DspControlGridPanel::~DspControlGridPanel()
+{
+    stopTimer();
+    // LOW-07: a drag or wheel burst still open ends its host gesture now,
+    // before the attachments stop listening.
+    for (auto& row : knobs_) {
+        if (row.knob != nullptr) row.knob->endWheelGesture();
+        row.guard.reset();
+    }
+}
+
+bool DspControlGridPanel::anyGestureOpenForTest() const noexcept
+{
+    for (const auto& row : knobs_)
+        if (row.guard != nullptr && row.guard->isGestureOpen()) return true;
+    return false;
+}
 
 ui::KhensuKnob* DspControlGridPanel::knobForTest(const juce::String& paramId) const
 {
@@ -232,7 +256,7 @@ ui::KhensuKnob* DspControlGridPanel::knobForTest(const juce::String& paramId) co
 void DspControlGridPanel::addKnob(const char* paramId, const juce::String& labelText)
 {
     KnobRow row;
-    row.knob = std::make_unique<ui::KhensuKnob>(labelText);
+    row.knob = std::make_unique<PluginKnob>(labelText); // LOW-14 / LOW-15
     addAndMakeVisible(*row.knob);
     bindKnob(row, paramId);
     // The AI-set dot clears on ANY value change that is not an AI write
@@ -243,11 +267,14 @@ void DspControlGridPanel::addKnob(const char* paramId, const juce::String& label
 
 void DspControlGridPanel::bindKnob(KnobRow& row, const char* paramId)
 {
+    row.knob->endWheelGesture(); // a burst on the old parameter ends on it
+    row.guard.reset();
     row.attachment.reset();
     row.paramId = paramId;
     auto* param = processor_.getAPVTS().getParameter(paramId);
     // The undo history (UX2-6b) records the gesture, not the APVTS.
     row.attachment = std::make_unique<juce::SliderParameterAttachment>(*param, *row.knob, nullptr);
+    row.guard = std::make_unique<SliderGestureGuard>(*row.knob, *param);
 
     // After the attachment, which installs the parameter's own (raw float)
     // text functions: the unit-aware readout and typed-value parser.
@@ -268,6 +295,7 @@ void DspControlGridPanel::addToggle(const char* paramId, const juce::String& lab
 {
     ToggleRow row;
     row.button = std::make_unique<juce::ToggleButton>(labelText);
+    row.button->setMouseClickGrabsKeyboardFocus(false); // LOW-14
     addAndMakeVisible(*row.button);
     bindToggle(row, paramId);
     into.push_back(std::move(row));
@@ -287,6 +315,7 @@ void DspControlGridPanel::addShape(const char* paramId)
 {
     ShapeRow row;
     row.box = std::make_unique<juce::ComboBox>();
+    row.box->setMouseClickGrabsKeyboardFocus(false); // LOW-14: arrows stay with the host
     row.box->setColour(juce::ComboBox::backgroundColourId, PluginLookAndFeel::bgDark);
     row.box->setColour(juce::ComboBox::textColourId, PluginLookAndFeel::textPrimary);
     row.box->setColour(juce::ComboBox::outlineColourId, PluginLookAndFeel::controlOutline);
@@ -309,21 +338,30 @@ void DspControlGridPanel::bindShape(ShapeRow& row, const char* paramId)
 
 void DspControlGridPanel::timerCallback()
 {
+    // MED-14: nothing to do while another section, sub-tab or the Compact
+    // view hides this one (an idle tick until it shows again).
+    if (!timer_gate::runWhileShowing(*this, *this, kShownHz)) return;
     // Repaint only when an AI-set dot actually changed (it used to repaint the
-    // whole grid 33 times a second, shown or not).
-    std::vector<bool> flags;
-    flags.reserve(knobs_.size() + stageToggles_.size());
+    // whole grid 33 times a second, shown or not). The scratch vector keeps
+    // its capacity, so a tick does not allocate.
+    auto& flags = aiFlagsScratch_;
+    flags.clear();
     for (const auto& row : knobs_) flags.push_back(processor_.isAiSet(row.paramId.toRawUTF8()));
     for (const auto& row : stageToggles_) flags.push_back(processor_.isAiSet(row.paramId.toRawUTF8()));
     if (flags != lastAiFlags_) {
-        lastAiFlags_ = std::move(flags);
+        lastAiFlags_.swap(flags);
         repaint();
     }
     if (page_ != Page::Core) return;
     // VIZ-6b: the live meters move every tick.
     auto push = [](std::vector<float>& h, float v) {
-        h.push_back(v);
-        if (h.size() > kHistory) h.erase(h.begin());
+        // Full: shift left in place (capacity is kept, no allocation).
+        if (h.size() >= kHistory) {
+            std::move(h.begin() + 1, h.end(), h.begin());
+            h.back() = v;
+        } else {
+            h.push_back(v);
+        }
     };
     push(limiterHistory_, processor_.getLimiterReductionDb());
     push(deessHistory_, processor_.getDeessReductionDb());

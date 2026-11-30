@@ -26,7 +26,9 @@ class ChainReasoningView final : public juce::Component {
     /// fill only sections the recommendation left empty.
     void setPlainLanguage(const juce::String& explanation, const juce::String& mythClarification,
                           const juce::String& cause = {}, const juce::String& tradeOff = {},
-                          const juce::String& howToVerify = {});
+                          const juce::String& howToVerify = {}, const juce::StringArray& alternatives = {});
+    /// The Alternatives section's text: one bullet per strategy.
+    static juce::String alternativesText(const juce::StringArray& alternatives);
     void resized() override;
     void paint(juce::Graphics& g) override;
 

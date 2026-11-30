@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -170,7 +171,8 @@ def check_todo_links(errors: list[str]) -> None:
         target = target.strip()
         if target.startswith(("http://", "https://", "mailto:", "#")):
             continue
-        rel = target.split("#", 1)[0].strip()
+        # CommonMark allows <path with spaces> and %20-encoded paths.
+        rel = urllib.parse.unquote(target.split("#", 1)[0].strip().strip("<>").strip())
         if not rel:
             continue
         if not (ROOT / rel).exists():

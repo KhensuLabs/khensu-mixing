@@ -2,13 +2,94 @@
 #include <khensu/ui/KhensuPalette.h>
 #include "PluginLookAndFeel.h"
 #include <khensu/recommendations/RecommendationType.h>
+#include "SuggestionFeedLogic.h"
 
 namespace khensu {
+
+namespace {
+constexpr int kCheckW = 28;  // the issue-state marker on the far right
+constexpr int kButtonW = 84; // Auto-Apply / Copy Envelope
+constexpr int kButtonGap = 4;
+
+juce::Colour severityColour(plugin_ui::SeverityBand band)
+{
+    switch (band) {
+    case plugin_ui::SeverityBand::Severe:
+        return PluginLookAndFeel::statusBad;
+    case plugin_ui::SeverityBand::Moderate:
+        return PluginLookAndFeel::statusWarn;
+    case plugin_ui::SeverityBand::Minor:
+        return PluginLookAndFeel::accentBlue;
+    case plugin_ui::SeverityBand::Strength:
+    default:
+        return PluginLookAndFeel::statusGood;
+    }
+}
+} // namespace
+
+// ---- IssueStateMarker ----
+
+IssueStateMarker::IssueStateMarker() : juce::Button("issueState")
+{
+    setWantsKeyboardFocus(true);
+    setMouseClickGrabsKeyboardFocus(false); // LOW-14: arrows stay with the host
+    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    setIssueState(issue_state::State::Open);
+}
+
+juce::String IssueStateMarker::titleFor(issue_state::State state)
+{
+    switch (state) {
+    case issue_state::State::Done:
+        return TRANS("Done - press to reopen this finding");
+    case issue_state::State::Dismissed:
+        return TRANS("Dismissed on the desktop - press to reopen this finding");
+    case issue_state::State::Open:
+    default:
+        return TRANS("Open - press to mark this finding done");
+    }
+}
+
+void IssueStateMarker::setIssueState(issue_state::State state)
+{
+    state_ = state;
+    setTitle(titleFor(state));
+    setTooltip(titleFor(state));
+    repaint();
+}
+
+void IssueStateMarker::paintButton(juce::Graphics& g, bool isMouseOver, bool)
+{
+    // Done (check), dismissed on the desktop (cross), open.
+    const auto dot = getLocalBounds().withSizeKeepingCentre(16, 16).toFloat();
+    const bool done = state_ == issue_state::State::Done;
+    const bool dismissed = state_ == issue_state::State::Dismissed;
+    auto fill = done        ? PluginLookAndFeel::statusGood
+                : dismissed ? PluginLookAndFeel::textMuted
+                            : PluginLookAndFeel::controlOutline;
+    if (isMouseOver) fill = fill.brighter(0.15f);
+    g.setColour(fill);
+    g.fillEllipse(dot);
+    if (done || dismissed) {
+        g.setColour(PluginLookAndFeel::textPrimary);
+        g.setFont(khensu::ui::Palette::uiFont(khensu::type::caption, juce::Font::bold));
+        g.drawText(done ? juce::String(juce::CharPointer_UTF8("\xe2\x9c\x93"))
+                        : juce::String(juce::CharPointer_UTF8("\xe2\x9c\x95")),
+                   dot, juce::Justification::centred);
+    }
+    if (hasKeyboardFocus(false)) {
+        g.setColour(PluginLookAndFeel::accentTeal);
+        g.drawEllipse(dot.expanded(2.5f), 1.4f);
+    }
+}
 
 // ---- SuggestionRow ----
 
 SuggestionRow::SuggestionRow()
 {
+    // LOW-17: the marker toggles the state (a dismissed finding reopens).
+    stateMarker_.onClick = [this] { changeState(issue_state::toggled(state_)); };
+    addAndMakeVisible(stateMarker_);
     automateButton.setButtonText("Auto-Apply");
     automateButton.onClick = [this]() {
         // OVH-8: a fix the plugin did not apply (not safe to auto-apply,
@@ -19,32 +100,23 @@ SuggestionRow::SuggestionRow()
     addAndMakeVisible(automateButton);
 
     copyEnvelopeButton.setButtonText("Copy Envelope");
+    copyEnvelopeButton.setTooltip("Copy a time/value automation envelope for this suggestion to the clipboard.");
     copyEnvelopeButton.onClick = [this]() {
-        juce::String envelopeText;
-        envelopeText << "// Khensu Automation Envelope\n"
-                     << "// Time (s)\tValue (dB)\n";
-        if (rec_.time_range.has_value()) {
-            float tStart = rec_.time_range->start_sec;
-            float tEnd = rec_.time_range->end_sec;
-            float targetVal = -2.0f; // default reduction
-            for (const auto& [k, v] : rec_.suggested_parameters) {
-                if (k.find("gain") != std::string::npos || k.find("thresh") != std::string::npos) {
-                    targetVal = v;
-                    break;
-                }
-            }
-            envelopeText << juce::String(0.0f, 2) << "\t0.00\n"
-                         << juce::String(tStart, 2) << "\t0.00\n"
-                         << juce::String(tStart + 0.1f, 2) << "\t" << juce::String(targetVal, 2) << "\n"
-                         << juce::String(tEnd, 2) << "\t" << juce::String(targetVal, 2) << "\n"
-                         << juce::String(tEnd + 0.1f, 2) << "\t0.00\n";
-        } else {
-            // No time range: emit a flat envelope at the first suggested value.
-            const float val = rec_.suggested_parameters.empty() ? 0.0f : rec_.suggested_parameters.begin()->second;
-            envelopeText << "0.00\t" << juce::String(val, 2) << "\n"
-                         << "120.00\t" << juce::String(val, 2) << "\n";
-        }
-        juce::SystemClipboard::copyTextToClipboard(envelopeText);
+        const auto env = plugin_ui::buildEnvelope(rec_);
+        juce::SystemClipboard::copyTextToClipboard(env.text);
+        // Say what landed on the clipboard - the copy used to be silent.
+        copyEnvelopeButton.setButtonText("Copied!");
+        copyEnvelopeButton.setTooltip("Copied an envelope for " +
+                                      (env.parameterName.isNotEmpty() ? env.parameterName : juce::String("gain")) +
+                                      " (" + env.unit +
+                                      ") - paste it into a text file or your DAW's automation import.");
+        juce::Component::SafePointer<SuggestionRow> self(this);
+        juce::Timer::callAfterDelay(1500, [self] {
+            if (self == nullptr) return;
+            self->copyEnvelopeButton.setButtonText("Copy Envelope");
+            self->copyEnvelopeButton.setTooltip(
+                "Copy a time/value automation envelope for this suggestion to the clipboard.");
+        });
     };
     addAndMakeVisible(copyEnvelopeButton);
 }
@@ -53,12 +125,16 @@ void SuggestionRow::setRecommendation(const Recommendation& rec)
 {
     rec_ = rec;
     severity_ = rec.severity;
+    isStrength_ = rec.type == RecommendationType::Strength;
     typeLabel_ = juce::String(to_string(rec.type)).toUpperCase();
     whatText_ = juce::String(rec.what);
     actionText_ = juce::String(rec.suggested_action);
 
     automateButton.setVisible(!rec.suggested_parameters.empty());
     copyEnvelopeButton.setVisible(!rec.suggested_parameters.empty());
+    setDescription(juce::String(plugin_ui::severityName(plugin_ui::severityBand(severity_, isStrength_))) + ". " +
+                   actionText_);
+    resized();
     repaint();
 }
 
@@ -66,14 +142,14 @@ void SuggestionRow::paint(juce::Graphics& g)
 {
     auto b = getLocalBounds().reduced(6, 3);
 
-    // Severity bar on left
+    // Severity bar on left - the shared red / amber / blue / green system.
     auto sev = b.removeFromLeft(4);
-    const juce::Colour sevCol = severity_ >= 70.0f   ? PluginLookAndFeel::statusBad
-                                : severity_ >= 40.0f ? PluginLookAndFeel::statusWarn
-                                                     : PluginLookAndFeel::statusGood;
-    g.setColour(sevCol);
+    g.setColour(severityColour(plugin_ui::severityBand(severity_, isStrength_)));
     g.fillRoundedRectangle(sev.toFloat(), 2.0f);
-    b.removeFromLeft(8);
+
+    // Text stays clear of Auto-Apply / Copy Envelope and the state marker
+    // (it used to be drawn underneath the buttons).
+    b = textArea();
 
     // Type chip
     auto chipBounds = b.removeFromTop(14);
@@ -100,54 +176,46 @@ void SuggestionRow::paint(juce::Graphics& g)
     g.setColour(PluginLookAndFeel::controlOutline);
     g.drawHorizontalLine(getHeight() - 1, 0.0f, (float)getWidth());
 
-    // Issue-state marker: done (check), dismissed on the desktop (cross), open.
-    {
-        auto checkBounds = getLocalBounds().removeFromRight(24).withSizeKeepingCentre(16, 16);
-        const bool done = state_ == issue_state::State::Done;
-        const bool dismissed = state_ == issue_state::State::Dismissed;
-        g.setColour(done        ? PluginLookAndFeel::statusGood
-                    : dismissed ? PluginLookAndFeel::textMuted
-                                : PluginLookAndFeel::controlOutline);
-        g.fillEllipse(checkBounds.toFloat());
-        if (done || dismissed) {
-            g.setColour(PluginLookAndFeel::textPrimary);
-            g.setFont(khensu::ui::Palette::uiFont(khensu::type::caption, juce::Font::bold));
-            g.drawText(done ? juce::String(juce::CharPointer_UTF8("\xe2\x9c\x93"))
-                            : juce::String(juce::CharPointer_UTF8("\xe2\x9c\x95")),
-                       checkBounds, juce::Justification::centred);
-        }
-    }
+    // The issue-state marker is its own button (stateMarker_, LOW-17).
+}
+
+juce::Rectangle<int> SuggestionRow::textArea() const
+{
+    auto b = getLocalBounds().reduced(6, 3);
+    b.removeFromLeft(12); // severity bar + gap
+    int reserve = kCheckW;
+    if (automateButton.isVisible()) reserve += kButtonW + kButtonGap;
+    if (copyEnvelopeButton.isVisible()) reserve += kButtonW + kButtonGap;
+    b.removeFromRight(juce::jmin(reserve, b.getWidth()));
+    return b;
 }
 
 void SuggestionRow::resized()
 {
+    stateMarker_.setBounds(getLocalBounds().removeFromRight(kCheckW));
     auto b = getLocalBounds().reduced(6, 3);
-    auto rightArea = b.removeFromRight(190);
-    rightArea.removeFromRight(28); // reserve checkmark space
-    if (automateButton.isVisible()) {
-        automateButton.setBounds(rightArea.removeFromLeft(76).withSizeKeepingCentre(76, 20));
-    }
+    b.removeFromRight(kCheckW); // the state marker
     if (copyEnvelopeButton.isVisible()) {
-        rightArea.removeFromLeft(4);
-        copyEnvelopeButton.setBounds(rightArea.removeFromLeft(76).withSizeKeepingCentre(76, 20));
+        copyEnvelopeButton.setBounds(b.removeFromRight(kButtonW).withSizeKeepingCentre(kButtonW, 20));
+        b.removeFromRight(kButtonGap);
     }
+    if (automateButton.isVisible())
+        automateButton.setBounds(b.removeFromRight(kButtonW).withSizeKeepingCentre(kButtonW, 20));
 }
 
 void SuggestionRow::mouseUp(const juce::MouseEvent& e)
 {
-    // A click in the right 28px toggles the state (a dismissed finding reopens).
-    if (e.x >= getWidth() - 28) {
-        changeState(issue_state::toggled(state_));
-    } else {
-        if (!automateButton.getBounds().contains(e.getPosition())) {
-            if (on_row_clicked_) on_row_clicked_();
-        }
-    }
+    // The marker and the buttons are children and take their own clicks.
+    if (stateMarker_.getBounds().contains(e.getPosition()) || automateButton.getBounds().contains(e.getPosition())
+        || copyEnvelopeButton.getBounds().contains(e.getPosition()))
+        return;
+    if (on_row_clicked_) on_row_clicked_();
 }
 
 void SuggestionRow::changeState(issue_state::State next)
 {
     state_ = next;
+    stateMarker_.setIssueState(next);
     repaint();
     if (on_state_changed_) on_state_changed_(next);
 }

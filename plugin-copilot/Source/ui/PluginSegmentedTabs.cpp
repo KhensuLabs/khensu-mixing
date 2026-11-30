@@ -18,6 +18,9 @@ class PluginSegmentedTabs::Segment final : public juce::Button {
         setButtonText(name);
         setTitle(name);
         setWantsKeyboardFocus(true);
+        // LOW-14: a click selects without taking focus, so the arrow keys
+        // stay with the host; Tab still reaches the segments.
+        setMouseClickGrabsKeyboardFocus(false);
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
         setTriggeredOnMouseDown(true);
         onClick = [this] { owner_.setCurrentTabIndex(index_); };

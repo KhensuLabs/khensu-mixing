@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include "../mixhub/MixHub.h"
 #include "PluginLookAndFeel.h"
+#include "TimerGate.h"
 
 #include <array>
 #include <vector>
@@ -46,7 +47,12 @@ class MixHubPanel final : public juce::Component, private juce::Timer {
     juce::String unmaskNoteForTest() const { return unmaskNote_; }
 
   private:
-    void timerCallback() override { refresh(mixhub::MixHub::nowMs()); }
+    void timerCallback() override
+    {
+        // MED-14: the Compact view hides the sections without hiding this page.
+        if (timer_gate::runWhileShowing(*this, *this, kShownHz)) refresh(mixhub::MixHub::nowMs());
+    }
+    static constexpr int kShownHz = 4;
     void paintInstances(juce::Graphics& g, juce::Rectangle<int> area) const;
     void paintConflicts(juce::Graphics& g, juce::Rectangle<int> area) const;
     void paintBalance(juce::Graphics& g, juce::Rectangle<int> area) const;

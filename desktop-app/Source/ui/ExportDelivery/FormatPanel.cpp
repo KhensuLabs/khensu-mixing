@@ -18,6 +18,13 @@ void FormatPanel::applyThemeColours()
     bitDepthLabel_.setColour(juce::Label::textColourId, KhensuTheme::textPrimary);
     sampleRateLabel_.setColour(juce::Label::textColourId, KhensuTheme::textPrimary);
     bitrateLabel_.setColour(juce::Label::textColourId, KhensuTheme::textPrimary);
+    tagsLabel_.setColour(juce::Label::textColourId, KhensuTheme::textPrimary);
+    titleEditor_.setTextToShowWhenEmpty(TRANS("Title"), KhensuTheme::textTertiary);
+    artistEditor_.setTextToShowWhenEmpty(TRANS("Artist"), KhensuTheme::textTertiary);
+    isrcEditor_.setTextToShowWhenEmpty(TRANS("ISRC (optional)"), KhensuTheme::textTertiary);
+    for (auto* e : {&titleEditor_, &artistEditor_})
+        e->applyColourToAllText(KhensuTheme::textPrimary, true);
+    updateIsrcValidity();
 }
 
 FormatPanel::FormatPanel(IAppController& c) : PanelCard(c, "FORMAT & OUTPUT")
@@ -137,7 +144,102 @@ FormatPanel::FormatPanel(IAppController& c) : PanelCard(c, "FORMAT & OUTPUT")
     chooseOutputButton_.onClick = [this]() { onChooseOutput(); };
     addAndMakeVisible(chooseOutputButton_);
 
+    // ---- Embedded tags (WAV: RIFF INFO + the BWF aXML ISRC; MP3: ID3) ----
+    setupLabel(tagsLabel_, TRANS("Tags:"));
+    const juce::String tagsTip = TRANS("Written into WAV and MP3 files (title, artist, ISRC; a reliably detected "
+                                       "tempo and key go in the comment). AIFF, FLAC and AAC exports carry no tags. "
+                                       "Empty fields write nothing.");
+    tagsLabel_.setTooltip(tagsTip);
+    addAndMakeVisible(tagsLabel_);
+    titleEditor_.setTitle(TRANS("Title tag"));
+    titleEditor_.setTooltip(tagsTip);
+    artistEditor_.setTitle(TRANS("Artist tag"));
+    artistEditor_.setTooltip(tagsTip);
+    isrcEditor_.setTitle(TRANS("ISRC tag"));
+    isrcEditor_.setTooltip(TRANS("International Standard Recording Code, e.g. US-ABC-25-00001 (spaces and hyphens "
+                                 "optional). Leave it empty for none."));
+    isrcEditor_.setInputRestrictions(15, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789- ");
+    isrcEditor_.onTextChange = [this] { updateIsrcValidity(); };
+    for (auto* e : {&titleEditor_, &artistEditor_, &isrcEditor_}) {
+        e->setMultiLine(false);
+        e->setFont(khensu::KhensuTheme::uiFont(khensu::type::secondary, juce::Font::plain));
+        addAndMakeVisible(*e);
+    }
+    applyThemeColours(); // the editors' placeholder and text colours
+
     updateFormatVisibility();
+    loadLastOutput();
+}
+
+bool FormatPanel::isrcValid() const { return export_plan::isAcceptableIsrc(isrcEditor_.getText()); }
+
+void FormatPanel::setTagsForTesting(const juce::String& title, const juce::String& artist, const juce::String& isrc)
+{
+    titleEditor_.setText(title, false);
+    artistEditor_.setText(artist, false);
+    isrcEditor_.setText(isrc, false);
+    updateIsrcValidity();
+}
+
+void FormatPanel::updateIsrcValidity()
+{
+    // A transient state tint: red while the text is not a valid ISRC.
+    const bool ok = isrcValid();
+    isrcEditor_.applyColourToAllText(ok ? KhensuTheme::textPrimary : KhensuTheme::accentRed, true);
+    isrcEditor_.setHelpText(ok ? juce::String()
+                               : TRANS("Not a valid ISRC - the export will not start until it is fixed or cleared."));
+}
+
+void FormatPanel::setFormat(AudioExportOptions::Format format)
+{
+    juce::TextButton* button = &wavButton_;
+    FormatType type = FormatType::WAV;
+    switch (format) {
+    case AudioExportOptions::Format::AIFF: button = &aiffButton_; type = FormatType::AIFF; break;
+    case AudioExportOptions::Format::FLAC: button = &flacButton_; type = FormatType::FLAC; break;
+    case AudioExportOptions::Format::MP3: button = &mp3Button_; type = FormatType::MP3; break;
+    case AudioExportOptions::Format::AAC: button = &aacButton_; type = FormatType::AAC; break;
+    case AudioExportOptions::Format::WAV: break;
+    }
+    button->setToggleState(true, juce::dontSendNotification);
+    selectedFormat_ = type;
+    followFormatExtension();
+    updateFormatVisibility();
+    resized();
+}
+
+void FormatPanel::loadLastOutput()
+{
+    auto db = controller_.sessions().sessionManagerPtr();
+    if (db == nullptr) return;
+    juce::Component::SafePointer<FormatPanel> self(this);
+    controller_.runInBackground([self, db] {
+        auto r = db->getUserPreference(export_presets::kLastOutputPreferenceKey);
+        const juce::String json = r.is_ok() ? juce::String(r.value()) : juce::String();
+        juce::MessageManager::callAsync([self, json] {
+            if (self == nullptr) return; // the user's choice, not the session's: no epoch check
+            const auto last = export_presets::parseLastOutput(json);
+            if (last.folder.isNotEmpty() && self->lastFolder_.isEmpty()) self->lastFolder_ = last.folder;
+            // A format the user picked meanwhile wins over the remembered one.
+            if (last.format.has_value() && !self->formatTouched_) self->setFormat(*last.format);
+        });
+    });
+}
+
+void FormatPanel::rememberOutput()
+{
+    formatTouched_ = true;
+    auto db = controller_.sessions().sessionManagerPtr();
+    if (db == nullptr) return;
+    export_presets::LastOutput last;
+    last.folder = lastFolder_;
+    last.format = getState().format;
+    const std::string json = export_presets::serializeLastOutput(last).toStdString();
+    if (controller_.isShuttingDown()) {
+        db->setUserPreference(export_presets::kLastOutputPreferenceKey, json);
+        return;
+    }
+    controller_.runInBackground([db, json] { db->setUserPreference(export_presets::kLastOutputPreferenceKey, json); });
 }
 
 void FormatPanel::applyPreset(int presetId)
@@ -198,6 +300,7 @@ void FormatPanel::applyPreset(int presetId)
             presetNoteLabel_.setText(TRANS("Your preset - its extra files end in %s.").replace("%s", p.suffix),
                                      juce::dontSendNotification);
             deletePresetButton_.setEnabled(true);
+            rememberOutput();
             return;
         }
         presetNoteLabel_.setText({}, juce::dontSendNotification);
@@ -207,6 +310,7 @@ void FormatPanel::applyPreset(int presetId)
     followFormatExtension();
     updateFormatVisibility();
     resized();
+    if (presetId > 1) rememberOutput(); // a built-in delivery preset sets the format
 }
 
 void FormatPanel::followFormatExtension()
@@ -226,6 +330,11 @@ void FormatPanel::resetForSession(const juce::String& sessionName)
     outputPath_ = {};
     outputPathLabel_.setText(TRANS("(no output path chosen)"), juce::dontSendNotification);
     outputPathLabel_.setColour(juce::Label::textColourId, KhensuTheme::textSecondary);
+    // Tags are per track: the title starts as the session's name and the
+    // ISRC empty; the artist carries over (usually the same act).
+    titleEditor_.setText(sessionName.trim(), false);
+    isrcEditor_.setText({}, false);
+    updateIsrcValidity();
 }
 
 void FormatPanel::updateFormatVisibility()
@@ -254,6 +363,7 @@ void FormatPanel::onFormatToggle(FormatType format)
     followFormatExtension();
     updateFormatVisibility();
     resized();
+    rememberOutput();
 }
 
 void FormatPanel::onChooseOutput()
@@ -261,10 +371,13 @@ void FormatPanel::onChooseOutput()
     const auto format = getState().format;
     const juce::String ext = export_plan::extensionFor(format);
     // Default name from the session (legal on every OS), next to the last
-    // chosen file when there is one.
-    const juce::File dir = outputPath_.isNotEmpty()
-                               ? juce::File(outputPath_).getParentDirectory()
-                               : juce::File::getSpecialLocation(juce::File::userDesktopDirectory);
+    // chosen file when there is one, else in the folder used last time
+    // (remembered across launches), else on the desktop.
+    juce::File dir = juce::File::getSpecialLocation(juce::File::userDesktopDirectory);
+    if (outputPath_.isNotEmpty())
+        dir = juce::File(outputPath_).getParentDirectory();
+    else if (juce::File::isAbsolutePath(lastFolder_) && juce::File(lastFolder_).isDirectory())
+        dir = juce::File(lastFolder_);
     chooser_ = std::make_unique<juce::FileChooser>(
         TRANS("Save Export As..."), dir.getChildFile(export_plan::defaultFileName(sessionName_, format)), "*" + ext);
 
@@ -279,6 +392,8 @@ void FormatPanel::onChooseOutput()
             self->outputPath_ = export_plan::withFormatExtension(result.getFullPathName(), self->getState().format);
             self->outputPathLabel_.setText(juce::File(self->outputPath_).getFileName(), juce::dontSendNotification);
             self->outputPathLabel_.setColour(juce::Label::textColourId, KhensuTheme::textPrimary);
+            self->lastFolder_ = juce::File(self->outputPath_).getParentDirectory().getFullPathName();
+            self->rememberOutput();
         }
     });
 }
@@ -342,6 +457,9 @@ FormatPanelState FormatPanel::getState() const noexcept
         s.mp3Bitrate = AudioExportOptions::Mp3Bitrate::kbps320;
         break;
     }
+    s.title = titleEditor_.getText().trim();
+    s.artist = artistEditor_.getText().trim();
+    s.isrc = isrcEditor_.getText().trim();
     return s;
 }
 
@@ -405,6 +523,18 @@ void FormatPanel::resized()
         extrasButton_.setBounds(extrasRow.removeFromLeft(labelW + 30).reduced(0, 3));
         extrasRow.removeFromLeft(6);
         extrasLabel_.setBounds(extrasRow);
+        b.removeFromTop(gap);
+    }
+
+    {
+        auto tagsRow = b.removeFromTop(rowH);
+        tagsLabel_.setBounds(tagsRow.removeFromLeft(labelW));
+        const int w = tagsRow.getWidth();
+        titleEditor_.setBounds(tagsRow.removeFromLeft(w * 38 / 100).reduced(0, 3));
+        tagsRow.removeFromLeft(4);
+        artistEditor_.setBounds(tagsRow.removeFromLeft(w * 32 / 100).reduced(0, 3));
+        tagsRow.removeFromLeft(4);
+        isrcEditor_.setBounds(tagsRow.reduced(0, 3));
         b.removeFromTop(gap);
     }
 

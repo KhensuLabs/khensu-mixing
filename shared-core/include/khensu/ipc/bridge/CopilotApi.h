@@ -257,11 +257,15 @@ class CopilotApi : public virtual BridgeTransport {
         bool isMythAdjacent = false;
         juce::String mythClarification;
         juce::String mostLikelyCause, tradeOff, howToVerify;
+        juce::StringArray alternativeStrategies; ///< other valid approaches
     };
+    /// `confidence01` < 0 and an empty `mood` are left out of the request
+    /// (the service's defaults); `genreContext` is the session's target genre.
     khensu::Result<ExplainResult, BridgeError>
     explainRecommendation(const juce::String& issueCode, const juce::String& what, const juce::String& suggestedAction,
                           float severity01, const juce::String& whyHelps, const juce::String& engineerNote,
-                          const juce::String& genreContext, double bpm);
+                          const juce::String& genreContext, double bpm, float confidence01 = -1.0f,
+                          const juce::String& mood = {});
 
     // ---- Feedback mirror extension ----
     /// POST /feedback - mirrors recommendation acted-on state into the Python

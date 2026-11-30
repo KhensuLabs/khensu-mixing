@@ -59,7 +59,23 @@ class ICommandPaletteHost {
 
     /// UX-11: the core verbs, shared by the palette and the keyboard
     /// shortcuts (default no-op for test hosts).
-    enum class CoreVerb { OpenFile, Analyse, FixTopIssue, FixAllSafe, ToggleAb, Export, Settings };
+    /// The transport verbs (FEAT-8 loop, seek) share the path so the keys,
+    /// the palette and F1's list can't drift apart.
+    enum class CoreVerb {
+        OpenFile,
+        Analyse,
+        FixTopIssue,
+        FixAllSafe,
+        ToggleAb,
+        Export,
+        Settings,
+        SeekBack,    ///< Left: 5 s back
+        SeekForward, ///< Right: 5 s forward
+        GoToStart,   ///< Home: the loop's start while looping, else 0
+        ToggleLoop   ///< L: loop the timeline selection on / off
+    };
+    /// Seconds Left / Right move the playhead.
+    static constexpr double kSeekStepSeconds = 5.0;
     virtual void runCoreVerb(CoreVerb) {}
     /// ENH-1: turns watching for new bounces on / off - the session's file
     /// itself, or (`folder`) newer versions beside it (default no-op).
@@ -117,8 +133,22 @@ class CommandPaletteController {
     /// Handle Ctrl/Cmd+K toggle. Returns true if consumed.
     bool handleKeyPress(const juce::KeyPress& key);
 
+    /// The word "Delete ALL Khensu data" needs typed before it runs.
+    static constexpr const char* kDeleteAllConfirmWord = "DELETE";
+    /// Whether the typed confirmation matches (exact word, surrounding
+    /// spaces ignored; case matters so it can't be typed by accident).
+    static bool deleteAllConfirmed(const juce::String& typed)
+    {
+        return typed.trim() == juce::String(kDeleteAllConfirmWord);
+    }
+
   private:
     void buildCommands();
+    /// Destructive confirms: Cancel is the Return / Esc default (the palette
+    /// itself runs a command on Return, so a held Return used to confirm).
+    void confirmDeleteSession();
+    /// Delete-everything also needs DELETE typed and offers a backup first.
+    void confirmDeleteAll();
 
     ICommandPaletteHost& host_;
     juce::Component& parent_;

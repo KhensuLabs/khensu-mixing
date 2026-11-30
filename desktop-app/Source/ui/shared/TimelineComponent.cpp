@@ -4,6 +4,8 @@
 #include "KhensuLookAndFeel.h"
 #include "KhensuTheme.h"
 #include "ChartKitDesktop.h"
+#include "GenreInUse.h"
+#include <khensu/session/Session.h>
 #include <khensu/ui/KhensuPalette.h>
 
 namespace khensu {
@@ -114,6 +116,22 @@ juce::Colour TimelineComponent::lufsColour(float lufs) const noexcept
     return KhensuTheme::vizSequential(static_cast<float>(axis.norm(lufs)));
 }
 
+loudness_corridor::Corridor TimelineComponent::corridor()
+{
+    if (controller_ == nullptr) return {};
+    const auto now = juce::Time::getMillisecondCounter();
+    if (corridorCached_ && now - corridorStampMs_ < 500) return corridorCache_;
+    corridorCached_ = true;
+    corridorStampMs_ = now;
+    corridorCache_ = {};
+    if (const auto* session = controller_->getActiveSession()) {
+        const AnalysisResult* result = controller_->hasAnalysis() ? &controller_->currentAnalysis() : nullptr;
+        corridorCache_ = loudness_corridor::forGenre(
+            genre_in_use::entry(session->target.primary_genre, result, controller_->genreDatabase()));
+    }
+    return corridorCache_;
+}
+
 ui::chart::Axis TimelineComponent::timeAxis() const
 {
     return ui::chart::scales::time(total_);
@@ -202,10 +220,12 @@ void TimelineComponent::paint(juce::Graphics& g)
         return (float)b.getBottom() - ratio * (float)b.getHeight();
     };
 
-    // --- Shaded target corridor (-16 to -11 LUFS, streaming genre targets) ---
+    // --- Shaded target corridor: the genre's loudness window (the generic
+    // -16 .. -11 LUFS without one) ---
+    const auto band = corridor();
     {
-        float targetTop = lufsToY(-11.0f);
-        float targetBottom = lufsToY(-16.0f);
+        float targetTop = lufsToY(band.high);
+        float targetBottom = lufsToY(band.low);
         g.setColour(KhensuTheme::vizSpreadInner);
         g.fillRect((float)b.getX(), targetTop, (float)b.getWidth(), targetBottom - targetTop);
         g.setColour(style.axis);
@@ -213,7 +233,7 @@ void TimelineComponent::paint(juce::Graphics& g)
         g.drawHorizontalLine(juce::roundToInt(targetBottom), (float)b.getX(), (float)b.getRight());
         g.setColour(style.muted);
         g.setFont(ui::Palette::uiFont(style.fontSize * 0.85f));
-        g.drawText("-16 .. -11 LUFS", juce::Rectangle<float>((float)b.getRight() - 96.0f, targetTop - 12.0f, 92.0f, 11.0f),
+        g.drawText(loudness_corridor::label(band), juce::Rectangle<float>((float)b.getRight() - 96.0f, targetTop - 12.0f, 92.0f, 11.0f),
                    juce::Justification::centredRight, false);
     }
 
@@ -221,7 +241,7 @@ void TimelineComponent::paint(juce::Graphics& g)
     // colour - with its name written on it (VIS-4) ---
     for (size_t i = 0; i < sections_.size(); ++i) {
         if (sections_[i].lufs_integrated != 0.0f) {
-            const bool tooLoud = sections_[i].lufs_integrated > -11.0f;
+            const bool tooLoud = sections_[i].lufs_integrated > band.high;
             const bool tooSquashed = sections_[i].crest_db > 0.0f && sections_[i].crest_db < 6.5f;
             if (tooLoud || tooSquashed) {
                 float rx0 = xFor(sections_[i].start_sec);
@@ -240,9 +260,11 @@ void TimelineComponent::paint(juce::Graphics& g)
     if (loopStartSec_ >= 0.0f && loopEndSec_ >= 0.0f) {
         float rx0 = xFor(std::min(loopStartSec_, loopEndSec_));
         float rx1 = xFor(std::max(loopStartSec_, loopEndSec_));
-        g.setColour(KhensuTheme::accentTeal.withAlpha(0.18f));
+        // Fainter once the loop is off (L, another region, a new session).
+        const float emphasis = selectionIsLooping() ? 1.0f : 0.5f;
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.18f * emphasis));
         g.fillRect((float)b.getX() + rx0, (float)b.getY(), rx1 - rx0, (float)b.getHeight());
-        g.setColour(KhensuTheme::accentTeal.withAlpha(0.6f));
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.6f * emphasis));
         g.drawVerticalLine(juce::roundToInt(b.getX() + rx0), (float)b.getY(), (float)b.getBottom());
         g.drawVerticalLine(juce::roundToInt(b.getX() + rx1), (float)b.getY(), (float)b.getBottom());
     }
@@ -386,9 +408,9 @@ void TimelineComponent::paint(juce::Graphics& g)
                 if (hoverTimeSec_ >= sections_[i].start_sec && hoverTimeSec_ < nextStart) {
                     r.lines.push_back({sections_[i].label, KhensuTheme::textSecondary});
                     if (sections_[i].lufs_integrated != 0.0f) {
-                        const float dev = sections_[i].lufs_integrated - (-14.0f); // the streaming reference
+                        const float dev = sections_[i].lufs_integrated - band.reference; // the genre's target
                         r.lines.push_back({juce::String(sections_[i].lufs_integrated, 1) + " LUFS (" + (dev >= 0.0f ? "+" : "") +
-                                               juce::String(dev, 1) + " LU " + TRANS("vs -14") + ")",
+                                               juce::String(dev, 1) + " LU " + TRANS("vs") + " " + loudness_corridor::figure(band.reference) + ")",
                                            lufsColour(sections_[i].lufs_integrated)});
                     }
                     if (sections_[i].crest_db > 0.0f)
@@ -397,7 +419,7 @@ void TimelineComponent::paint(juce::Graphics& g)
                     break;
                 }
             }
-            r.lines.push_back({TRANS("Click to play from here"), style.muted});
+            r.lines.push_back({TRANS("Click to play from here, drag to loop a range"), style.muted});
         }
         ui::chart::ChartView::paintReadout(g, r, {hx, (float)b.getY() + 8.0f}, getLocalBounds().toFloat(), style);
     }
@@ -463,9 +485,32 @@ void TimelineComponent::mouseUp(const juce::MouseEvent& e)
     if (loopEndSec_ - loopStartSec_ < 0.2f) {
         loopStartSec_ = -1.0f;
         loopEndSec_ = -1.0f;
+        stopOwnLoop(); // the loop would pull the playhead straight back
         if (!e.mouseWasDraggedSinceMouseDown()) seekTo(timeForX((float)e.x));
+    } else if (controller_ != nullptr) {
+        // FEAT-8: a drag loops the range through the shell (L toggles it,
+        // Home goes to its start); A/B keeps looping it.
+        loopedStartSec_ = loopStartSec_;
+        loopedEndSec_ = loopEndSec_;
+        controller_->shell().loopRegion(loopStartSec_, loopEndSec_);
+    } else if (seekCallback_) {
+        seekCallback_(loopStartSec_);
     }
     repaint();
+}
+
+void TimelineComponent::stopOwnLoop()
+{
+    if (controller_ != nullptr && loopedEndSec_ > loopedStartSec_ &&
+        controller_->shell().isLoopingRegion(loopedStartSec_, loopedEndSec_))
+        controller_->shell().stopLoopRegion();
+    loopedStartSec_ = loopedEndSec_ = -1.0f;
+}
+
+bool TimelineComponent::selectionIsLooping() const
+{
+    if (controller_ == nullptr || isDraggingLoop_) return true; // drawn as the live selection
+    return loopedEndSec_ > loopedStartSec_ && controller_->shell().isLoopingRegion(loopedStartSec_, loopedEndSec_);
 }
 
 void TimelineComponent::recreateWaveformCache(juce::Rectangle<int> bounds)

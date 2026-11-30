@@ -5,7 +5,9 @@
 #include <khensu/ipc/ServiceHealthTracker.h>
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 
 namespace khensu {
 
@@ -27,6 +29,36 @@ class ITransportBridge {
     virtual PluginParamsResult pollPluginParams(const juce::String& instanceId) = 0;
 };
 
+/// MED-10: one GET /transport/seek per process per window, shared by every
+/// instance's transport worker. A seek's answer does not depend on the asking
+/// instance (each compares the generation itself), so N instances need one
+/// request, not N. The fetch is made with since=0 and `pending` is recomputed
+/// for each caller's `since`. The cache holds no thread and only plain data,
+/// so the process-wide copy is safe to destroy at module unload.
+class SharedSeekPoll {
+  public:
+    using SeekResult = ITransportBridge::SeekResult;
+    static constexpr int kMaxAgeMs = 180; ///< a little under one active tick
+
+    /// Returns a result fetched by `bridge` (or another caller's bridge) no
+    /// more than kMaxAgeMs ago. Concurrent callers wait for one fetch.
+    SeekResult poll(ITransportBridge& bridge, int sinceGeneration);
+
+    /// The process-wide instance every worker shares.
+    static SharedSeekPoll& processWide();
+
+    int fetchCount() const noexcept { return fetches_.load(std::memory_order_relaxed); }
+
+  private:
+    std::mutex mutex_;
+    bool haveResult_ = false;
+    bool lastOk_ = false;
+    ITransportBridge::SeekState last_;
+    ipc::BridgeError lastError_{};
+    juce::uint32 fetchedAtMs_ = 0;
+    std::atomic<int> fetches_{0};
+};
+
 /// Owns the desktop/plugin transport polling lifecycle. Processor audio state
 /// stays in the processor; this worker receives a snapshot provider and sends
 /// updates back through narrow sinks, so the bridge/thread policy is isolated.
@@ -46,6 +78,17 @@ class CopilotTransportController final : public juce::Thread {
     /// itself. The worker calls this with its injected bridge; tests can call it
     /// with a fake bridge to cover health and sink behavior deterministically.
     void pollOnce(ITransportBridge& bridge);
+
+    /// MED-10: how long the worker waits before its next poll, from the last
+    /// poll's outcome: kActiveIntervalMs while the host plays or the playhead
+    /// moved, kIdleIntervalMs while it sits still, and a failure backoff (up to
+    /// kMaxBackoffMs) while the service does not answer. Worker thread (tests
+    /// call it after pollOnce).
+    int nextPollIntervalMs() const noexcept;
+    static int pollIntervalMs(bool active, int consecutiveFailures) noexcept;
+    static constexpr int kActiveIntervalMs = 200;
+    static constexpr int kIdleIntervalMs = 1000; ///< well inside the service's 10 s live window
+    static constexpr int kMaxBackoffMs = 2000;
 
     ipc::ServiceHealthStatus serviceHealthStatus() const noexcept
     {
@@ -76,6 +119,17 @@ class CopilotTransportController final : public juce::Thread {
     bool paramBaselineSet_ = false; ///< worker-only: first param poll is baseline-only
     int lastSeekGeneration_ = -1;   ///< worker-only: last seek generation seen
     bool seekBaselineSet_ = false;  ///< worker-only: first seek poll is baseline-only
+    /// MED-07, worker-only: the params the service held at the last param
+    /// poll, and whether the service stopped answering since then. Together
+    /// they tell a restarted service's first push (its counter starts again
+    /// at 1, possibly equal to the stale generation) from a repeat.
+    std::map<juce::String, float> lastSeenParams_;
+    bool outageSinceParamPoll_ = false;
+    /// MED-10, worker-only: the last posted playhead, for the idle backoff.
+    bool lastTickActive_ = true;
+    bool havePostedPlayhead_ = false;
+    bool lastPostedPlaying_ = false;
+    float lastPostedPosition_ = 0.0f;
     mutable juce::CriticalSection instanceIdLock_;
     juce::String instanceId_;
     std::atomic<ipc::ServiceHealthStatus> serviceHealthStatus_{ipc::ServiceHealthStatus::NeverConnected};

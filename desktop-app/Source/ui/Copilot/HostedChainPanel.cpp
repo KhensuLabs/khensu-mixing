@@ -70,23 +70,25 @@ HostedChainPanel::HostedChainPanel(IAppController& c) : controller_(c)
 
     struct B {
         juce::TextButton* button;
-        const char* tip;
+        juce::String tip;
         std::function<void()> action;
     };
     for (auto& b : std::vector<B>{
-             {&addButton_, "Add a scanned plugin, or browse for a .vst3 file.", [this] { showAddMenu(); }},
-             {&removeButton_, "Remove the selected plugin (Delete).", [this] { removeSelected(); }},
-             {&upButton_, "Move the selected plugin earlier in the chain.", [this] { moveSelected(-1); }},
-             {&downButton_, "Move the selected plugin later in the chain.", [this] { moveSelected(1); }},
-             {&bypassButton_, "Bypass or re-enable the selected plugin.", [this] { toggleBypassSelected(); }},
-             {&editButton_, "Open the selected plugin's own editor (Return).",
+             {&addButton_, TRANS("Add a scanned plugin, or browse for a .vst3 file."), [this] { showAddMenu(); }},
+             {&removeButton_, TRANS("Remove the selected plugin (Delete)."), [this] { removeSelected(); }},
+             {&upButton_, TRANS("Move the selected plugin earlier in the chain."), [this] { moveSelected(-1); }},
+             {&downButton_, TRANS("Move the selected plugin later in the chain."), [this] { moveSelected(1); }},
+             {&bypassButton_, TRANS("Bypass or re-enable the selected plugin."), [this] { toggleBypassSelected(); }},
+             {&editButton_, TRANS("Open the selected plugin's own editor (Return)."),
               [this] { openEditor(list_.getSelectedRow()); }},
-             {&midiButton_, "Choose a MIDI file that plays instrument plugins during render.",
+             {&midiButton_, TRANS("Choose a MIDI file that plays instrument plugins during render."),
               [this] { chooseMidi(); }},
-             {&renderButton_, "Render the session audio through the chain and load it as the A/B \"B\" side.",
+             {&renderButton_,
+              TRANS("Render the session audio through the chain and load it as the A/B \"B\" side."),
               [this] { render(); }},
-             {&saveButton_, "Save this chain (order, bypass, plugin settings).", [this] { saveChain(); }},
-             {&restoreButton_, "Reload the last saved chain.", [this] { restoreChain(); }},
+             {&saveButton_, TRANS("Save this chain (order, bypass, plugin settings)."), [this] { saveChain(); }},
+             {&restoreButton_, TRANS("Reload the last saved chain (replaces the current one)."),
+              [this] { restoreChain(); }},
          }) {
         b.button->setTooltip(b.tip);
         b.button->onClick = b.action;
@@ -161,11 +163,12 @@ void HostedChainPanel::showAddMenu()
                           juce::String(p.category).containsIgnoreCase("synth");
         (inst ? instruments : effects).addItem(id++, label);
     }
-    if (effects.getNumItems() > 0) menu.addSubMenu("Effects", effects);
-    if (instruments.getNumItems() > 0) menu.addSubMenu("Instruments", instruments);
-    if (scanned.empty()) menu.addItem(-2, "No scanned plugins - use Mixer Chain Generator > Scan My Plugins", false);
+    if (effects.getNumItems() > 0) menu.addSubMenu(TRANS("Effects"), effects);
+    if (instruments.getNumItems() > 0) menu.addSubMenu(TRANS("Instruments"), instruments);
+    if (scanned.empty())
+        menu.addItem(-2, TRANS("No scanned plugins - use Mixer Chain Generator > Scan My Plugins"), false);
     menu.addSeparator();
-    menu.addItem(-1, "Browse for a plugin file...");
+    menu.addItem(-1, TRANS("Browse for a plugin file..."));
     juce::Component::SafePointer<HostedChainPanel> self(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&addButton_), [self, scanned](int result) {
         if (self == nullptr || result == 0) return;
@@ -181,7 +184,7 @@ void HostedChainPanel::showAddMenu()
 void HostedChainPanel::browseForPlugin()
 {
     chooser_ = std::make_unique<juce::FileChooser>(
-        "Choose a plugin", juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory),
+        TRANS("Choose a plugin"), juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory),
         "*.vst3;*.component");
     juce::Component::SafePointer<HostedChainPanel> self(this);
     chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
@@ -194,11 +197,12 @@ void HostedChainPanel::browseForPlugin()
 
 void HostedChainPanel::loadPluginFile(const juce::File& file)
 {
-    setBusy(true, "Loading " + file.getFileNameWithoutExtension() + "...");
+    setBusy(true, TRANS("Loading %s...").replace("%s", file.getFileNameWithoutExtension()));
     juce::Component::SafePointer<HostedChainPanel> self(this);
     chain_.loadPluginAsync(file, [self](bool ok, juce::String message) {
         if (self == nullptr) return;
-        self->setBusy(false, ok ? "Added " + message + "." : "Could not load plugin: " + message);
+        self->setBusy(false, ok ? TRANS("Added %s.").replace("%s", message)
+                                : TRANS("Could not load plugin: ") + message);
         self->refresh();
         if (ok) self->list_.selectRow(self->chain_.size() - 1);
     });
@@ -207,15 +211,15 @@ void HostedChainPanel::loadPluginFile(const juce::File& file)
 void HostedChainPanel::chooseMidi()
 {
     chooser_ =
-        std::make_unique<juce::FileChooser>("Choose a MIDI file for instrument plugins", juce::File(), "*.mid;*.midi");
+        std::make_unique<juce::FileChooser>(TRANS("Choose a MIDI file for instrument plugins"), juce::File(), "*.mid;*.midi");
     juce::Component::SafePointer<HostedChainPanel> self(this);
     chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                           [self](const juce::FileChooser& fc) {
                               if (self == nullptr) return;
                               self->midiFile_ = fc.getResult();
                               self->statusLabel_.setText(self->midiFile_.existsAsFile()
-                                                             ? "Instruments will play " + self->midiFile_.getFileName()
-                                                             : juce::String("No MIDI file - instruments stay silent."),
+                                                             ? TRANS("Instruments will play ") + self->midiFile_.getFileName()
+                                                             : TRANS("No MIDI file - instruments stay silent."),
                                                          juce::dontSendNotification);
                           });
 }
@@ -230,7 +234,23 @@ void HostedChainPanel::closeEditorFor(juce::AudioPluginInstance* instance)
 void HostedChainPanel::removeSelected()
 {
     const int row = list_.getSelectedRow();
-    if (busy_ || row < 0) return;
+    if (busy_ || row < 0 || row >= chain_.size()) return;
+    // Removing a plugin throws away its settings: ask first (Delete reaches here too).
+    const auto name = chain_.slots()[static_cast<size_t>(row)].name;
+    juce::Component::SafePointer<HostedChainPanel> self(this);
+    juce::AlertWindow::showOkCancelBox(
+        juce::AlertWindow::WarningIcon, TRANS("Remove plugin?"),
+        TRANS("Remove %s from the chain? Its settings are lost unless the chain was saved.").replace("%s", name),
+        TRANS("Remove"), TRANS("Cancel"), this, juce::ModalCallbackFunction::create([self, row, name](int result) {
+            if (result != 1 || self == nullptr || self->busy_) return;
+            // The chain may have changed while the dialog was up.
+            if (row >= self->chain_.size() || self->chain_.slots()[static_cast<size_t>(row)].name != name) return;
+            self->removeRow(row);
+        }));
+}
+
+void HostedChainPanel::removeRow(int row)
+{
     closeEditorFor(chain_.instanceAt(row));
     chain_.remove(row);
     refresh();
@@ -292,7 +312,7 @@ void HostedChainPanel::render()
     const auto output = uniqueRenderFile(juce::File(juce::String(s->files[0].path)), "_hostedchain");
     const juce::String sessionId(s->id);
     const auto midi = midiFile_;
-    setBusy(true, "Rendering through " + juce::String(chain_.size()) + " plugin(s)...");
+    setBusy(true, TRANS("Rendering through %n plugin(s)...").replace("%n", juce::String(chain_.size())));
     cancelRender_->store(false);
     juce::Component::SafePointer<HostedChainPanel> self(this);
     auto cancel = cancelRender_;
@@ -320,7 +340,7 @@ void HostedChainPanel::render()
         juce::MessageManager::callAsync([self, result, controllerPtr, sessionId, source] {
             if (self == nullptr) return;
             if (!result.ok) {
-                self->setBusy(false, "Render failed: " + result.error);
+                self->setBusy(false, TRANS("Render failed: ") + result.error);
                 return;
             }
             const auto* active = controllerPtr->getActiveSession();
@@ -330,9 +350,9 @@ void HostedChainPanel::render()
             }
             controllerPtr->renders().registerRenderOf(result.output.getFullPathName(), source.getFullPathName(),
                                                       sessionId); // AUDIT-002
-            self->setBusy(false, "Rendered " + result.output.getFileName() + " (" +
-                                     juce::String(result.compensatedLatencySamples) +
-                                     " samples latency compensated) - use the transport A/B.");
+            self->setBusy(false, TRANS("Rendered %f (%n samples latency compensated) - use the transport A/B.")
+                                     .replace("%f", result.output.getFileName())
+                                     .replace("%n", juce::String(result.compensatedLatencySamples)));
         });
     });
 }
@@ -342,7 +362,8 @@ void HostedChainPanel::saveChain()
     const auto xml = chain_.toValueTree().toXmlString();
     const auto json = juce::JSON::toString(juce::var(xml));
     const auto saved = controller_.sessions().sessionManager().setUserPreference(kChainPrefKey, json.toStdString());
-    statusLabel_.setText(saved.is_ok() ? "Chain saved." : "Could not save the chain.", juce::dontSendNotification);
+    statusLabel_.setText(saved.is_ok() ? TRANS("Chain saved.") : TRANS("Could not save the chain."),
+                         juce::dontSendNotification);
 }
 
 void HostedChainPanel::restoreChain()
@@ -357,13 +378,33 @@ void HostedChainPanel::restoreChain()
         statusLabel_.setText(TRANS("The saved chain is unreadable."), juce::dontSendNotification);
         return;
     }
+    if (chain_.size() == 0) {
+        restoreTree(tree);
+        return;
+    }
+    // Restoring replaces the chain on screen, settings and all: ask first.
+    juce::Component::SafePointer<HostedChainPanel> self(this);
+    juce::AlertWindow::showOkCancelBox(
+        juce::AlertWindow::WarningIcon, TRANS("Replace the current chain?"),
+        TRANS("Restoring loads the last saved chain in place of the %n plugin(s) here now. Changes since the last "
+              "save are lost.")
+            .replace("%n", juce::String(chain_.size())),
+        TRANS("Restore"), TRANS("Cancel"), this, juce::ModalCallbackFunction::create([self, tree](int result) {
+            if (result == 1 && self != nullptr && !self->busy_) self->restoreTree(tree);
+        }));
+}
+
+void HostedChainPanel::restoreTree(const juce::ValueTree& tree)
+{
     editors_.clear();
-    setBusy(true, "Restoring chain...");
+    setBusy(true, TRANS("Restoring chain..."));
     juce::Component::SafePointer<HostedChainPanel> self(this);
     const auto expected = static_cast<int>(DesktopPluginChain::savedSlotPaths(tree).size());
     chain_.restoreAsync(tree, [self, expected](int loaded) {
         if (self == nullptr) return;
-        self->setBusy(false, "Restored " + juce::String(loaded) + " of " + juce::String(expected) + " plugin(s).");
+        self->setBusy(false, TRANS("Restored %n of %m plugin(s).")
+                                 .replace("%n", juce::String(loaded))
+                                 .replace("%m", juce::String(expected)));
         self->refresh();
     });
 }
@@ -396,25 +437,46 @@ void HostedChainPanel::resized()
     titleLabel_.setBounds(b.removeFromTop(26));
     statusLabel_.setBounds(b.removeFromBottom(20));
     b.removeFromBottom(4);
-    auto row2 = b.removeFromBottom(28);
-    b.removeFromBottom(4);
-    auto row1 = b.removeFromBottom(28);
-    b.removeFromBottom(6);
+
+    // Two groups of buttons (edit the chain / use it); each wraps onto more
+    // rows when the panel is too narrow, instead of running off the edge.
+    struct Item {
+        juce::Component* c;
+        int w;
+    };
+    const std::vector<std::vector<Item>> groups{
+        {{&addButton_, 110}, {&removeButton_, 80}, {&upButton_, 85}, {&downButton_, 95}, {&bypassButton_, 75},
+         {&editButton_, 105}},
+        {{&midiButton_, 170}, {&renderButton_, 220}, {&saveButton_, 95}, {&restoreButton_, 110}},
+    };
+    constexpr int kRowH = 28, kRowGap = 4;
+    const int width = juce::jmax(1, b.getWidth());
+    // Rows, top to bottom: each a list of (component, width) that fits.
+    std::vector<std::vector<Item>> rows;
+    for (const auto& group : groups) {
+        rows.emplace_back();
+        int used = 0;
+        for (const auto& item : group) {
+            const int w = juce::jmin(item.w, width);
+            if (!rows.back().empty() && used + w > width) {
+                rows.emplace_back();
+                used = 0;
+            }
+            rows.back().push_back({item.c, w});
+            used += w;
+        }
+    }
+    const int rowsH = static_cast<int>(rows.size()) * (kRowH + kRowGap);
+    auto buttons = b.removeFromBottom(juce::jmin(rowsH, juce::jmax(0, b.getHeight())));
+    b.removeFromBottom(juce::jmin(2, juce::jmax(0, b.getHeight())));
     list_.setBounds(b);
 
-    auto place = [](juce::Rectangle<int>& row, juce::Component& c, int w) {
-        c.setBounds(row.removeFromLeft(w).reduced(2, 0));
-    };
-    place(row1, addButton_, 110);
-    place(row1, removeButton_, 80);
-    place(row1, upButton_, 85);
-    place(row1, downButton_, 95);
-    place(row1, bypassButton_, 75);
-    place(row1, editButton_, 105);
-    place(row2, midiButton_, 170);
-    place(row2, renderButton_, 220);
-    place(row2, saveButton_, 95);
-    place(row2, restoreButton_, 110);
+    for (const auto& row : rows) {
+        auto r = buttons.removeFromTop(kRowH);
+        buttons.removeFromTop(kRowGap);
+        for (const auto& item : row)
+            item.c->setBounds(r.removeFromLeft(item.w).reduced(2, 0));
+    }
 }
 
 } // namespace khensu

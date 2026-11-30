@@ -65,6 +65,10 @@ class SectionIntensityPanel final : public juce::Component {
     void layoutRows();
 
     juce::String currentJobId_;
+    /// /start in flight (no job id yet); a Cancel then bumps startToken_ so
+    /// the id that arrives is cancelled server-side, not polled.
+    bool starting_ = false;
+    uint64_t startToken_ = 0;
     /// Session the running job was started for (AUDIT-002); see pollJob().
     juce::String jobSessionId_;
     juce::String jobInputPath_; ///< WF-1: what the job processed

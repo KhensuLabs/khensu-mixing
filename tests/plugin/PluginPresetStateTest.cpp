@@ -96,8 +96,9 @@ TEST_CASE("A user preset round-trips through its file (UI-9)", "[plugin][ui9][pr
     CHECK(files[0].preset.name == "My Bus: glue/2");
     CHECK(files[0].file.getFileName().endsWith(khensu::presets::kChainPresetExtension));
     CHECK(files[0].preset.source == "Khensu Copilot");
-    // Every DSP parameter (+ chain mix) is in the file, by its plugin id.
-    CHECK(files[0].preset.params.size() == static_cast<size_t>(KhensuCopilotProcessor::kNumDspParams) + 1);
+    // Every DSP parameter (+ chain mix, and since MED-06 eq_vintage,
+    // sat_oversampling and lim_link) is in the file, by its plugin id.
+    CHECK(files[0].preset.params.size() == static_cast<size_t>(KhensuCopilotProcessor::kNumDspParams) + 4);
     CHECK(files[0].preset.params.at(P::compThreshDb) == Catch::Approx(-27.5f).margin(0.05f));
 
     f.proc.setCurrentProgram(0);

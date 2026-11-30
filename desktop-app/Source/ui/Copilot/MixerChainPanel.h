@@ -159,6 +159,9 @@ class MixerChainPanel final : public juce::Component {
     /// Session epoch the running generation was started under (AUDIT-042):
     /// a result arriving after a session switch is discarded, not applied.
     uint64_t jobEpoch_ = 0;
+    /// Bumped by each generate() and by a Cancel pressed while /start is in
+    /// flight: a /start reply carrying an older token is cancelled, not polled.
+    uint64_t startToken_ = 0;
 
     void generate();
     void applySessionTarget();

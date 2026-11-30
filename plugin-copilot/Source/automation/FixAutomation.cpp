@@ -75,6 +75,13 @@ const char* stageSwitchFor(const std::string& paramId)
     return nullptr;
 }
 
+/// A two-state parameter (a stage's on switch): automated as steps.
+bool isSwitchParam(const std::string& paramId)
+{
+    constexpr const char* kSuffix = "_on";
+    return paramId.size() > 3 && paramId.compare(paramId.size() - 3, 3, kSuffix) == 0;
+}
+
 } // namespace
 
 FixCurve curveFromFix(const std::map<std::string, float>& suggestedParameters, double startSec, double endSec,
@@ -122,11 +129,20 @@ FixCurve curveFromFix(const std::map<std::string, float>& suggestedParameters, d
     targets.insert(switches.begin(), switches.end());
 
     const double laneStart = std::max(0.0, startSec - rampSec);
+    const double laneEnd = endSec + rampSec;
     for (const auto& [id, target] : targets) {
         const float base = current(id);
         Lane lane;
         lane.paramId = id;
-        lane.points = {{laneStart, base}, {startSec, target}, {endSec, target}, {endSec + rampSec, base}};
+        if (isSwitchParam(id)) {
+            // LOW-20: a stage switch is a step, never a ramp - on for the
+            // whole span including the ramps of the values it enables (a
+            // host recording a 0.5 "on" would otherwise get a half-way
+            // value), back to what it was once they have ramped out.
+            lane.points = {{laneStart, base}, {laneStart, target}, {laneEnd, target}, {laneEnd, base}};
+        } else {
+            lane.points = {{laneStart, base}, {startSec, target}, {endSec, target}, {laneEnd, base}};
+        }
         curve.lanes.push_back(std::move(lane));
     }
     return curve;

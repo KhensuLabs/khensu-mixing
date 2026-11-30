@@ -47,11 +47,20 @@ void MeterSection::pullTelemetry()
 
 void MeterSection::paint(juce::Graphics& g)
 {
-    PluginLookAndFeel::drawGlassPanel(g, getLocalBounds().toFloat(), ui::studio::kRadius); // LG-16
+    // LG-16 glass panel, from the cache (LOW-12).
+    background_.draw(g, {getWidth(), getHeight()}, [this](juce::Graphics& bg) {
+        PluginLookAndFeel::drawGlassPanel(bg, getLocalBounds().toFloat(), ui::studio::kRadius);
+    });
     // Hairline dividers between the meters.
     g.setColour(PluginLookAndFeel::textPrimary.withAlpha(0.10f));
     for (auto* c : {static_cast<juce::Component*>(&truePeak_), static_cast<juce::Component*>(&correlation_)})
         if (c->isVisible() && c->getX() > 0) g.fillRect(c->getX() - 4, 10, 1, getHeight() - 20);
+}
+
+void MeterSection::lookAndFeelChanged()
+{
+    background_.invalidate();
+    repaint();
 }
 
 void MeterSection::resized()

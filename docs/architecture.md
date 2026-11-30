@@ -274,7 +274,14 @@ file: saving is always an offline render plus the fix check.
 
 **Plugin.** Editor-side background work runs on a processor-owned pool, so it
 can't outlive the plugin DLL; the audio thread only ever sees immutable
-snapshots of the hosted chain. Its realtime correction stages
+snapshots of the hosted chain. Session refreshes run on
+`copilot::PluginWorkerPool`: two process-wide threads, shared by every
+instance, that pin the plugin module and are never torn down, so a slow load
+is never joined on the message thread. Beside them a one-thread short lane
+(`PluginWorkerPool::submitShort`, also process-wide and never torn down)
+takes the short, user-facing jobs - capture writes, session lists and
+reference decodes - so they never queue behind other instances' session
+loads. Its realtime correction stages
 (`khensu/dsp/RealtimeStages.h`) allocate only in `prepare()`.
 
 **Shared UI palette.** `khensu::ui::Palette` (shared-core, used by the

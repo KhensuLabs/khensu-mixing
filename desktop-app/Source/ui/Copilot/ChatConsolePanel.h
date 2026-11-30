@@ -61,6 +61,12 @@ class ChatConsolePanel final : public juce::Component, private juce::Timer {
     void saveHistoryForSession() const;
 
     juce::String getVerbosityString() const;
+    /// "engineer" or "producer" - the service's personality value (data).
+    juce::String getPersonaString() const;
+    /// Stores the persona under the session-scoped "chat_persona_<id>" key.
+    void savePersonaForSession();
+    static constexpr int kPersonaEngineer = 1;
+    static constexpr int kPersonaProducer = 2;
     void updateSidebarText();
     void pinLastSuggestion();
     void performApplyChain();
@@ -97,6 +103,7 @@ class ChatConsolePanel final : public juce::Component, private juce::Timer {
     juce::String lastDecisionSource_, lastDecisionModel_, lastDecisionHash_, lastProvenanceReason_;
     double lastDecisionResponseTimeSec_ = 0.0;
     juce::ComboBox verbosityCombo_;
+    juce::ComboBox personaCombo_;
     juce::TextEditor decisionsSidebar_;
     juce::Label statusLabel_;
     HarmonicContentBarChart harmonicChart_;

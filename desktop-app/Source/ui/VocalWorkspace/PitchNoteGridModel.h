@@ -79,6 +79,7 @@ class PitchNoteGridModel {
         notes_.clear();
         curve_.clear();
         undo_.clear();
+        rendered_.clear();
         durationSec_ = hopSec_ = 0.0;
         tuning_ = {};
     }
@@ -229,6 +230,27 @@ class PitchNoteGridModel {
         return out;
     }
 
+    // --- Unrendered edits -----------------------------------------------------
+    /// Records `rendered` (the corrections() taken when a render started) as
+    /// rendered; edits made while that render was in flight stay unrendered.
+    void markRendered(std::vector<Correction> rendered) { rendered_ = std::move(rendered); }
+    /// True when the grid holds corrections the user has not rendered yet -
+    /// Detect Notes would throw them away, so the editor asks first.
+    bool hasUnrenderedEdits() const
+    {
+        const auto now = corrections();
+        if (now.empty()) return false;
+        if (now.size() != rendered_.size()) return true;
+        for (size_t i = 0; i < now.size(); ++i) {
+            const auto& a = now[i];
+            const auto& b = rendered_[i];
+            if (std::abs(a.startSec - b.startSec) > 1e-9 || std::abs(a.endSec - b.endSec) > 1e-9
+                || std::abs(a.shiftSemitones - b.shiftSemitones) > 1e-9)
+                return true;
+        }
+        return false;
+    }
+
     juce::var correctionsAsVar() const
     {
         juce::Array<juce::var> arr;
@@ -276,6 +298,7 @@ class PitchNoteGridModel {
     };
     using Snapshot = std::vector<NoteState>;
     std::vector<Snapshot> undo_;
+    std::vector<Correction> rendered_; ///< what the last successful render applied
     std::optional<theory::ParsedKey> key_;
     bool snapToKey_ = false;
 

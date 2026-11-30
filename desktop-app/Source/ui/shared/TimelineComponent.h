@@ -7,6 +7,7 @@
 #include <JuceHeader.h>
 #include <khensu/ui/ChartKit.h>
 #include <khensu/recommendations/Recommendation.h>
+#include "LoudnessCorridor.h"
 #include <vector>
 #include <functional>
 
@@ -42,7 +43,8 @@ class TimelineComponent final : public juce::Component, public juce::ChangeListe
     void setRecommendations(std::vector<Recommendation> recs);
 
     /// Called on a click at a position when there is no controller (with one,
-    /// a click plays from there through the transport).
+    /// a click plays from there through the transport, and a drag loops the
+    /// selected range through the shell's loop - FEAT-8).
     void onSeekRequest(SeekCallback cb) { seekCallback_ = std::move(cb); }
 
     /// VIS-8: what a screen reader reads.
@@ -92,6 +94,12 @@ class TimelineComponent final : public juce::Component, public juce::ChangeListe
     float loopStartSec_ = -1.0f;
     float loopEndSec_ = -1.0f;
     bool isDraggingLoop_ = false;
+    // The range this time line handed to the shell's loop (FEAT-8), so a
+    // click elsewhere stops that loop and no other (end <= start = none).
+    float loopedStartSec_ = -1.0f;
+    float loopedEndSec_ = -1.0f;
+    void stopOwnLoop();
+    bool selectionIsLooping() const;
 
     juce::Image waveformCache_;
     bool waveformCacheNeedsRepaint_ = true;
@@ -101,6 +109,13 @@ class TimelineComponent final : public juce::Component, public juce::ChangeListe
     void seekTo(float sec);
     float timeForX(float x) const;
     juce::Colour lufsColour(float lufs) const noexcept;
+    /// The genre's loudness corridor (the generic window without a controller,
+    /// a session or a known genre). Looked up at most twice a second: paint()
+    /// also runs for every playhead strip while playing.
+    loudness_corridor::Corridor corridor();
+    loudness_corridor::Corridor corridorCache_;
+    juce::uint32 corridorStampMs_ = 0;
+    bool corridorCached_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TimelineComponent)
 };

@@ -30,6 +30,8 @@
 #   KHENSU_DEPLOYMENT_TARGET    minimum macOS              (default: 11.0)
 #   KHENSU_JOBS                 build parallelism          (default: 4)
 #   KHENSU_BUILD_TESTS          also configure the tests   (default: OFF)
+#   KHENSU_RELEASE              unverifiable dependency pins fail configure
+#                               (default: ON; cmake/VerifyPin.cmake, LOW-27)
 #   KHENSU_PYTHON_RUNTIME_DIR   a relocatable universal2 Python install (e.g.
 #                               python-build-standalone) to stage as
 #                               local-services/runtime. Without it the app
@@ -75,6 +77,7 @@ if [[ "${KHENSU_SKIP_BUILD:-0}" != "1" ]]; then
         -DCMAKE_OSX_ARCHITECTURES="$ARCHS" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY" \
         -DKHENSU_BUILD_TESTS="${KHENSU_BUILD_TESTS:-OFF}" \
+        -DKHENSU_RELEASE="${KHENSU_RELEASE:-ON}" \
         -DFETCHCONTENT_BASE_DIR="${FETCHCONTENT_BASE_DIR:-$ROOT/.fetchcontent}"
 
     log "Build app + plug-ins"
@@ -105,6 +108,21 @@ if [[ -d "$AU_SRC" ]]; then
 else
     skip "no AU bundle was built"
 fi
+
+# MED-21: the licence texts of every library compiled into the binaries
+# (THIRD_PARTY_NOTICES.md lists them), with LICENSE and the notices: inside
+# each bundle - so the .pkg, the .dmg and the plug-in .zip all carry them, and
+# codesign below seals them - and as a Licenses folder beside the plug-ins.
+add_licenses() { # <destination folder>
+    mkdir -p "$1"
+    find "$ROOT/packaging/licenses" -maxdepth 1 -type f ! -name 'desktop.ini' -exec cp {} "$1/" \;
+    cp "$ROOT/LICENSE" "$1/LICENSE.txt"
+    cp "$ROOT/THIRD_PARTY_NOTICES.md" "$1/"
+}
+add_licenses "$APP/Contents/Resources/licenses"
+add_licenses "$DIST_DIR/plugins/Khensu Copilot.vst3/Contents/Resources/licenses"
+[[ $HAVE_AU == 1 ]] && add_licenses "$DIST_DIR/plugins/Khensu Copilot.component/Contents/Resources/licenses"
+add_licenses "$DIST_DIR/plugins/Licenses"
 
 check_universal() {
     local bin="$1" archs
@@ -175,6 +193,27 @@ if [[ -n "${KHENSU_CODESIGN_IDENTITY:-}" ]]; then
     codesign --verify --deep --strict --verbose=2 "$APP"
 else
     skip "KHENSU_CODESIGN_IDENTITY unset - bundles are unsigned (Gatekeeper will block them)"
+fi
+
+# --------------------------------------------------------------------------- #
+# 4b. Validate the Audio Unit (auval)
+# --------------------------------------------------------------------------- #
+# The signed AU is installed for this user (the build does not copy it:
+# COPY_PLUGIN_AFTER_BUILD is off) and must pass Apple's strict validation;
+# Logic Pro refuses an AU that fails it. A failure stops the script.
+if [[ $HAVE_AU == 1 ]]; then
+    log "Install the AU for this user and validate it (auval -strict)"
+    AU_INSTALL_DIR="$HOME/Library/Audio/Plug-Ins/Components"
+    mkdir -p "$AU_INSTALL_DIR"
+    rm -rf "$AU_INSTALL_DIR/Khensu Copilot.component"
+    ditto "$DIST_DIR/plugins/Khensu Copilot.component" "$AU_INSTALL_DIR/Khensu Copilot.component"
+    # Make the component registrar pick up the new bundle (it restarts itself).
+    killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
+    if ! auval -strict -v aufx KCop KhMx; then
+        die "auval -strict failed for the Khensu Copilot AU (aufx KCop KhMx)"
+    fi
+else
+    skip "no AU bundle - auval not run"
 fi
 
 # --------------------------------------------------------------------------- #

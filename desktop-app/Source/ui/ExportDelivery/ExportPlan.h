@@ -3,8 +3,10 @@
 #include <JuceHeader.h>
 #include <cmath>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 #include "../../export/AudioExporter.h"
+#include "AlbumSequence.h"
 #include <khensu/ipc/HttpServiceBridge.h>
 
 /// Pure export-planning helpers for ExportScreen / FormatPanel - no UI, no
@@ -64,12 +66,111 @@ inline juce::String rejectOutputPath(const juce::String& output, const juce::Str
     return {};
 }
 
-/// The gain (dB) the export applies. "As mastered" applies none (UIX-02).
+/// The service reports -70 LUFS (the absolute gate) for silence and for audio
+/// shorter than one 400 ms gating block.
+inline constexpr float kUnmeasurableLufs = -70.0f;
+
+/// Whether an integrated loudness can drive a normalisation gain. At or
+/// below the -70 LUFS gate (or non-finite) it cannot: normalising "-70 LUFS"
+/// to -14 would boost silence by 56 dB.
+inline bool isMeasurableLufs(float lufs) noexcept { return std::isfinite(lufs) && lufs > kUnmeasurableLufs + 0.05f; }
+
+/// The linear gain an export applies toward `targetLufs`, or nullopt when the
+/// measured loudness (or peak) cannot drive one - the export then keeps unity
+/// gain and says so.
+inline std::optional<float> normalizationGain(float measuredLufs, float targetLufs, float truePeakDbtp,
+                                              float ceilingDbtp)
+{
+    if (!isMeasurableLufs(measuredLufs) || !std::isfinite(truePeakDbtp)) return std::nullopt;
+    return AudioExporter::computeGain(measuredLufs, targetLufs, truePeakDbtp, ceilingDbtp);
+}
+
+/// The gain (dB) the export applies. "As mastered" applies none (UIX-02),
+/// and neither does an unmeasurable loudness (unity is written).
 inline float plannedGainDb(bool normalize, float measuredLufs, float targetLufs, float truePeakDbtp, float ceilingDbtp)
 {
     if (!normalize) return 0.0f;
-    const float lin = AudioExporter::computeGain(measuredLufs, targetLufs, truePeakDbtp, ceilingDbtp);
-    return 20.0f * std::log10(juce::jmax(1.0e-6f, lin));
+    const auto lin = normalizationGain(measuredLufs, targetLufs, truePeakDbtp, ceilingDbtp);
+    if (!lin.has_value()) return 0.0f;
+    return 20.0f * std::log10(juce::jmax(1.0e-6f, *lin));
+}
+
+// ---- Embedded metadata --------------------------------------------------------
+
+/// The tags an export writes. Empty fields write nothing.
+struct ExportMetadata {
+    juce::String title;
+    juce::String artist;
+    juce::String isrc;  ///< as typed; canonicalised (or dropped) by metadataMap()
+    float bpm = 0.0f;   ///< 0 = unknown / not reliable enough to write
+    juce::String key;   ///< empty = unknown / not reliable enough to write
+};
+
+/// The confidences above which the detected tempo / key are written - the
+/// Dashboard summary's "Pass" thresholds (SummaryPanel).
+inline constexpr float kReliableBpmConfidence = 0.7f;
+inline constexpr float kReliableKeyConfidence = 0.6f;
+
+/// The detected tempo when it is reliable enough to tag, else 0.
+inline float reliableBpm(float bpm, float confidence) noexcept
+{
+    return std::isfinite(bpm) && bpm > 0.0f && confidence > kReliableBpmConfidence ? bpm : 0.0f;
+}
+
+/// The detected key when it is reliable enough to tag, else empty.
+inline juce::String reliableKey(const juce::String& key, float confidence)
+{
+    return confidence > kReliableKeyConfidence ? key.trim() : juce::String();
+}
+
+/// An ISRC the export may write: empty (none) or a valid code in any spacing.
+/// The rule is the album master's (album_seq::canonicalIsrc).
+inline bool isAcceptableIsrc(const juce::String& raw) { return album_seq::canonicalIsrc(raw).has_value(); }
+
+/// Whether `format`'s writer stores tags: WAV (RIFF INFO + the BWF aXML ISRC)
+/// and MP3 (LAME's ID3). JUCE's AIFF, FLAC and AAC writers store none.
+inline bool formatCarriesMetadata(AudioExportOptions::Format format) noexcept
+{
+    return format == AudioExportOptions::Format::WAV || format == AudioExportOptions::Format::MP3;
+}
+
+/// The writer metadata map for `format` (AudioExportOptions::metadata).
+/// WAV: INAM title, IART artist, ICMT "BPM 120; Key A minor", and the ISRC in
+/// the aXML chunk. MP3: ID3 title, artist and a comment carrying BPM / key /
+/// ISRC (LAME's command line has no ISRC or BPM flag). An invalid ISRC is
+/// left out (the screen refuses the export before that). Empty fields write
+/// nothing, and formats without tags get an empty map.
+inline std::unordered_map<juce::String, juce::String> metadataMap(AudioExportOptions::Format format,
+                                                                  const ExportMetadata& m)
+{
+    std::unordered_map<juce::String, juce::String> out;
+    if (!formatCarriesMetadata(format)) return out;
+
+    const auto title = m.title.trim();
+    const auto artist = m.artist.trim();
+    const auto key = m.key.trim();
+    const juce::String isrc = album_seq::canonicalIsrc(m.isrc).value_or(juce::String());
+    const bool mp3 = format == AudioExportOptions::Format::MP3;
+
+    juce::StringArray comment;
+    if (m.bpm > 0.0f && std::isfinite(m.bpm)) comment.add("BPM " + juce::String(juce::roundToInt(m.bpm)));
+    if (key.isNotEmpty()) comment.add("Key " + key);
+    if (mp3 && isrc.isNotEmpty()) comment.add("ISRC " + isrc);
+    const auto commentText = comment.joinIntoString("; ");
+
+    if (mp3) {
+        // The values go to lame.exe as command-line arguments: no double quotes.
+        auto arg = [](const juce::String& s) { return s.replaceCharacter('"', '\''); };
+        if (title.isNotEmpty()) out["id3title"] = arg(title);
+        if (artist.isNotEmpty()) out["id3artist"] = arg(artist);
+        if (commentText.isNotEmpty()) out["id3comment"] = arg(commentText);
+        return out;
+    }
+    if (title.isNotEmpty()) out[juce::WavAudioFormat::riffInfoTitle] = title;
+    if (artist.isNotEmpty()) out[juce::WavAudioFormat::riffInfoArtist] = artist;
+    if (commentText.isNotEmpty()) out[juce::WavAudioFormat::riffInfoComment] = commentText;
+    if (isrc.isNotEmpty()) out[juce::WavAudioFormat::internationalStandardRecordingCode] = isrc;
+    return out;
 }
 
 /// Re-grades a compliance result measured on the SOURCE as it will read

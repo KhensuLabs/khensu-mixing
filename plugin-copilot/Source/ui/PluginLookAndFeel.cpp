@@ -119,6 +119,14 @@ void PluginLookAndFeel::registerRoot(juce::Component& root)
     roots.add(juce::Component::SafePointer<juce::Component>(&root));
 }
 
+int PluginLookAndFeel::numRegisteredRoots()
+{
+    int n = 0;
+    for (auto& root : registeredRoots())
+        if (root.getComponent() != nullptr) ++n;
+    return n;
+}
+
 void PluginLookAndFeel::unregisterRoot(juce::Component& root)
 {
     auto& roots = registeredRoots();

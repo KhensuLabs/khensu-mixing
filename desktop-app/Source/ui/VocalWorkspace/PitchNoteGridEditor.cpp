@@ -155,6 +155,28 @@ juce::String PitchNoteGridEditor::targetFilePath() const
 
 void PitchNoteGridEditor::analyze()
 {
+    if (targetFilePath().isEmpty()) {
+        statusLabel_.setText(TRANS("No active session."), juce::dontSendNotification);
+        return;
+    }
+    // Detecting again replaces the grid and its undo history: ask before
+    // throwing away corrections that were never rendered.
+    if (!model_.hasUnrenderedEdits()) {
+        detectNotes();
+        return;
+    }
+    juce::Component::SafePointer<PitchNoteGridEditor> self(this);
+    juce::AlertWindow::showOkCancelBox(
+        juce::AlertWindow::WarningIcon, TRANS("Discard pitch corrections?"),
+        TRANS("Detecting notes again replaces the grid. The corrections you have not rendered yet, and their "
+              "undo history, will be lost."),
+        TRANS("Detect again"), TRANS("Cancel"), this, juce::ModalCallbackFunction::create([self](int result) {
+            if (result == 1 && self != nullptr) self->detectNotes();
+        }));
+}
+
+void PitchNoteGridEditor::detectNotes()
+{
     const auto target = targetFilePath();
     if (target.isEmpty()) {
         statusLabel_.setText(TRANS("No active session."), juce::dontSendNotification);
@@ -195,6 +217,7 @@ void PitchNoteGridEditor::render()
 {
     const auto target = targetFilePath();
     const auto corrections = model_.correctionsAsVar();
+    auto renderedSet = model_.corrections(); // marked rendered once the render lands
     if (target.isEmpty()) return;
     if (corrections.size() == 0) {
         statusLabel_.setText(TRANS("Nothing to render - move a note or raise Retune first."),
@@ -215,14 +238,15 @@ void PitchNoteGridEditor::render()
     // The vocal STEM's correction is not a version of the mix (UIX-01): the
     // scope is decided by what was rendered, at start.
     const auto scope = session_audio::scopeForInput(controller_, target);
-    controller_.runInBackground([self, target, corrections, outPath, controllerPtr, sessionId, scope] {
+    controller_.runInBackground([self, target, corrections, renderedSet, outPath, controllerPtr, sessionId, scope] {
         auto* body = new juce::DynamicObject();
         body->setProperty(af::PitchCorrectRequest::file_path, target);
         body->setProperty(af::PitchCorrectRequest::corrections, corrections);
         body->setProperty(af::PitchCorrectRequest::output_path, outPath);
         ipc::HttpServiceBridge bridge;
         auto result = bridge.postAnalyzeJson("/render/pitch_correct", juce::var(body));
-        postIfCurrent(self, *controllerPtr, [result, controllerPtr, sessionId, scope, target](PitchNoteGridEditor& panel) {
+        postIfCurrent(self, *controllerPtr, [result, controllerPtr, sessionId, scope, target,
+                                             renderedSet](PitchNoteGridEditor& panel) {
             if (result.is_err()) {
                 panel.statusLabel_.setText(TRANS("Render failed: ") + serviceErrorLine(result.error()),
                                            juce::dontSendNotification);
@@ -233,6 +257,7 @@ void PitchNoteGridEditor::render()
                 panel.statusLabel_.setText(TRANS("Render produced no file."), juce::dontSendNotification);
                 return;
             }
+            panel.model_.markRendered(renderedSet);
             // A stem render is auditioned directly, never registered as the
             // session's accepted mix (UIX-01).
             const bool isMix = session_audio::applyRender(*controllerPtr, rendered, sessionId, scope, target);

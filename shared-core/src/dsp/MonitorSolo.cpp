@@ -35,9 +35,14 @@ void MonitorSolo::prepare(double sampleRate, int maxBlockSize)
         f->setType(Filter::Type::lowpass);
         f->prepare(spec);
     }
-    subSplit_.setCutoffFrequency(kSubHz);
-    lowSplit_.setCutoffFrequency(kLowMidHz);
-    highSplit_.setCutoffFrequency(kMidHighHz);
+    // LOW-05: keep every crossover under 0.45 x the rate, as the other stages
+    // do. At 8 kHz the 4 kHz split sat on Nyquist (a JUCE assertion, and a
+    // degenerate tan(pi/2) filter in Release); there the "High" solo is the
+    // band above 3.6 kHz.
+    const auto maxHz = static_cast<float>(spec.sampleRate * 0.45);
+    subSplit_.setCutoffFrequency(juce::jmin(kSubHz, maxHz));
+    lowSplit_.setCutoffFrequency(juce::jmin(kLowMidHz, maxHz));
+    highSplit_.setCutoffFrequency(juce::jmin(kMidHighHz, maxHz));
     fadeSamples_ = juce::jmax(1, static_cast<int>(std::lround(spec.sampleRate * kFadeSeconds)));
     from_ = to_ = Mode::Off;
     fadePos_ = fadeSamples_;

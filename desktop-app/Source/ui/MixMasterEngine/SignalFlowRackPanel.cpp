@@ -605,6 +605,8 @@ void SignalFlowRackPanel::visibilityChanged()
 
 void SignalFlowRackPanel::timerCallback()
 {
+    // Hidden (another screen or step page): don't poll the service every second.
+    if (!isShowing()) return;
     // Don't overwrite parameters while the user is physically interacting.
     if (!isUserInteracting()) loadParamsFromServer();
 }

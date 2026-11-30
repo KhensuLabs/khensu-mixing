@@ -1,5 +1,7 @@
 #include "HostedChainMiniPanel.h"
 #include "../PluginProcessor.h"
+#include "ClickFocusPolicy.h"
+#include "TimerGate.h"
 #include <khensu/ui/KhensuPalette.h>
 #include <khensu/ui/StudioStyle.h>
 #include <algorithm>
@@ -22,17 +24,42 @@ HostedChainMiniPanel::Row::Row(HostedChainMiniPanel& owner, int slotIndex, int n
     const auto displayName = info.name.isNotEmpty() ? info.name : juce::File(info.filePath).getFileNameWithoutExtension();
     const auto slotLabel = "Slot " + juce::String(slotIndex + 1) + " (" + displayName + ")";
     missing = info.missing;
+    const bool quarantined = missing && info.quarantined;
+    const bool needsConfirmation = missing && info.needsConfirmation && !quarantined;
+    showLoad = quarantined || needsConfirmation;
 
     // A placeholder (plugin not found on this machine) keeps its saved state
-    // in the project; it can only be removed (audit M5).
-    nameLabel.setText(juce::String(slotIndex + 1) + ". " + (missing ? "missing: " + displayName : displayName),
-                      juce::dontSendNotification);
+    // in the project; it can only be removed (audit M5). One the user may
+    // still load - named outside the known plugin folders (CRIT-04), or
+    // quarantined after it crashed while loading (MED-08) - gets a button.
+    juce::String nameText = juce::String(slotIndex + 1) + ". ";
+    if (quarantined)
+        nameText += displayName + " - " + TRANS("Crashed while loading");
+    else
+        nameText += missing ? "missing: " + displayName : displayName;
+    nameLabel.setText(nameText, juce::dontSendNotification);
     nameLabel.setFont(ui::Palette::uiFont(type::secondary, juce::Font::bold));
-    nameLabel.setColour(juce::Label::textColourId, missing ? PluginLookAndFeel::statusBad : PluginLookAndFeel::textPrimary);
-    nameLabel.setTooltip(missing ? "Not found: " + info.filePath
-                                       + " - its saved settings are kept with the project. Remove it to drop them."
-                                 : (info.filePath.isNotEmpty() ? info.filePath : displayName));
-    nameLabel.setTitle(missing ? slotLabel + " missing" : slotLabel);
+    nameLabel.setColour(juce::Label::textColourId,
+                        quarantined || needsConfirmation ? PluginLookAndFeel::statusWarn
+                        : missing                        ? PluginLookAndFeel::statusBad
+                                                         : PluginLookAndFeel::textPrimary);
+    juce::String nameTip;
+    if (quarantined)
+        nameTip = TRANS("Loading this plug-in crashed or hung the host last time, so it was skipped: ") + info.filePath
+                  + TRANS(" - its saved settings are kept with the project. Try again to load it, or remove it.");
+    else if (needsConfirmation)
+        nameTip = TRANS("Not loaded: the project names a plug-in outside the known plug-in folders: ") + info.filePath
+                  + TRANS(" - load it only if you trust it. Its saved settings are kept with the project.");
+    else if (missing)
+        nameTip = "Not found: " + info.filePath
+                  + " - its saved settings are kept with the project. Remove it to drop them.";
+    else
+        nameTip = info.filePath.isNotEmpty() ? info.filePath : displayName;
+    if (missing && info.placeholderDetail.isNotEmpty()) nameTip += "\n" + info.placeholderDetail;
+    nameLabel.setTooltip(nameTip);
+    nameLabel.setTitle(quarantined ? slotLabel + " " + TRANS("crashed while loading")
+                       : missing   ? slotLabel + " missing"
+                                   : slotLabel);
     addAndMakeVisible(nameLabel);
 
     latencyLabel.setFont(ui::Palette::uiFont(type::caption, juce::Font::plain));
@@ -103,6 +130,23 @@ HostedChainMiniPanel::Row::Row(HostedChainMiniPanel& owner, int slotIndex, int n
     wetSlider.setEnabled(!missing);
     editButton.setEnabled(!missing);
 
+    if (showLoad) {
+        loadButton.setButtonText(quarantined ? TRANS("Try again") : TRANS("Load..."));
+        loadButton.setComponentID("hostedLoad" + juce::String(slotIndex));
+        loadButton.setTitle((quarantined ? TRANS("Try loading") : TRANS("Load")) + " " + slotLabel);
+        loadButton.setTooltip(quarantined
+                                  ? TRANS("Load ") + displayName
+                                        + TRANS(" again. It crashed or hung the host while loading last time; "
+                                                "save your project first.")
+                                  : TRANS("Load ") + displayName + TRANS(" from ") + info.filePath
+                                        + TRANS(". Loading a plug-in runs its code - only load one you trust."));
+        loadButton.setColour(juce::TextButton::buttonColourId, PluginLookAndFeel::bgDark);
+        loadButton.setColour(juce::TextButton::textColourOffId, PluginLookAndFeel::accentTeal);
+        loadButton.onClick = [&owner, slotIndex] { owner.loadSlot(slotIndex); };
+        addAndMakeVisible(loadButton);
+        wetSlider.setVisible(false); // the button takes its place
+    }
+
     sync(info);
 }
 
@@ -112,8 +156,13 @@ void HostedChainMiniPanel::Row::sync(const SlotInfo& info)
     // Don't fight the user mid-drag; the next refresh after release catches up.
     if (!wetSlider.isMouseButtonDown())
         wetSlider.setValue(juce::roundToInt(info.wetMix * 100.0f), juce::dontSendNotification);
-    latencyLabel.setText(info.missing ? juce::String("--") : latencyText(info.latencySamples),
+    // CRIT-01: a live slot waiting for its message-thread prepare.
+    latencyLabel.setText(info.missing     ? juce::String("--")
+                         : info.preparing ? TRANS("Preparing...")
+                                          : latencyText(info.latencySamples),
                          juce::dontSendNotification);
+    // One load at a time: confirmPlaceholder() has handed this slot out.
+    if (showLoad) loadButton.setEnabled(!info.loadRequested);
     const auto alpha = info.bypassed || info.missing ? 0.5f : 1.0f;
     nameLabel.setAlpha(alpha);
     wetSlider.setAlpha(alpha);
@@ -129,7 +178,11 @@ void HostedChainMiniPanel::Row::resized()
     b.removeFromRight(4);
     editButton.setBounds(b.removeFromRight(44));
     b.removeFromRight(6);
-    wetSlider.setBounds(b.removeFromRight(juce::jmin(200, juce::jmax(90, b.getWidth() / 3))));
+    const auto wetArea = b.removeFromRight(juce::jmin(200, juce::jmax(90, b.getWidth() / 3)));
+    if (showLoad)
+        loadButton.setBounds(wetArea);
+    else
+        wetSlider.setBounds(wetArea);
     b.removeFromRight(6);
     bypassToggle.setBounds(b.removeFromRight(76));
     b.removeFromRight(4);
@@ -179,8 +232,17 @@ HostedChainMiniPanel::HostedChainMiniPanel(KhensuCopilotProcessor& processor) : 
     viewport_.setTitle("Hosted plugin slots");
     addAndMakeVisible(viewport_);
 
+    setOpaque(true); // LOW-12: paint() fills the whole bounds
     refreshFromProcessor();
     visibilityChanged();
+}
+
+void HostedChainMiniPanel::timerCallback()
+{
+    // MED-14: the Plugins section or the Compact view can hide this view
+    // without changing its own visible flag.
+    if (!timer_gate::runWhileShowing(*this, *this, kRefreshHz)) return;
+    refreshFromProcessor();
 }
 
 void HostedChainMiniPanel::visibilityChanged()
@@ -243,6 +305,9 @@ void HostedChainMiniPanel::refreshFromProcessor()
     bool structural = !hasSnapshot_ || slots.size() != lastSlots_.size() || slots.size() != rows_.size();
     for (size_t i = 0; !structural && i < slots.size(); ++i)
         structural = slots[i].id != lastSlots_[i].id || slots[i].missing != lastSlots_[i].missing
+                     || slots[i].quarantined != lastSlots_[i].quarantined
+                     || slots[i].needsConfirmation != lastSlots_[i].needsConfirmation
+                     || slots[i].placeholderDetail != lastSlots_[i].placeholderDetail
                      || slots[i].name != lastSlots_[i].name || slots[i].filePath != lastSlots_[i].filePath;
 
     if (structural)
@@ -270,6 +335,7 @@ void HostedChainMiniPanel::rebuildRows(const std::vector<SlotInfo>& slots)
     }
     emptyLabel_.setVisible(rows_.empty());
     viewport_.setVisible(!rows_.empty());
+    click_focus::release(rowsContent_); // LOW-14: new rows' controls too
     layoutRows();
     repaint();
 }
@@ -369,6 +435,46 @@ void HostedChainMiniPanel::moveSlot(int slotIndex, int delta)
         if (self->processor_.moveHostedPlugin(from, from + delta)) {
             self->refreshFromProcessor();
             self->setStatus("Moved " + expected.name + (delta < 0 ? " up" : " down"), PluginLookAndFeel::textMuted);
+        }
+    });
+}
+
+void HostedChainMiniPanel::loadSlot(int slotIndex)
+{
+    if (slotIndex < 0 || slotIndex >= static_cast<int>(lastSlots_.size())) return;
+    const auto expected = lastSlots_[static_cast<size_t>(slotIndex)];
+    // Deferred like removeSlot(): a load that fails at once completes inside
+    // approveAndLoadHostedSlot, and its refresh rebuilds the clicked row.
+    juce::Component::SafePointer<HostedChainMiniPanel> safeThis(this);
+    juce::MessageManager::callAsync([safeThis, expected] {
+        auto* self = safeThis.getComponent();
+        if (self == nullptr) return;
+        const auto current = self->processor_.getHostedPluginSlots();
+        const auto it = std::find_if(current.begin(), current.end(),
+                                     [&expected](const SlotInfo& slot) { return slot.id == expected.id; });
+        if (it == current.end()) return;
+        const auto displayName = expected.name.isNotEmpty()
+                                     ? expected.name
+                                     : juce::File(expected.filePath).getFileNameWithoutExtension();
+        ++self->pendingLoads_;
+        self->setStatus(TRANS("Loading") + " " + displayName + "...", PluginLookAndFeel::accentTeal);
+        juce::Component::SafePointer<HostedChainMiniPanel> panel(self);
+        const bool started = self->processor_.approveAndLoadHostedSlot(
+            static_cast<int>(std::distance(current.begin(), it)), [panel, displayName](bool ok) {
+                // Completes on the message thread (or at once on failure).
+                auto* p = panel.getComponent();
+                if (p == nullptr) return;
+                p->pendingLoads_ = juce::jmax(0, p->pendingLoads_ - 1);
+                p->refreshFromProcessor();
+                if (ok)
+                    p->setStatus(TRANS("Loaded") + " " + displayName, PluginLookAndFeel::statusGood);
+                else
+                    p->setStatus(TRANS("Could not load") + " " + displayName, PluginLookAndFeel::statusBad);
+            });
+        if (!started) {
+            self->pendingLoads_ = juce::jmax(0, self->pendingLoads_ - 1);
+            self->refreshFromProcessor();
+            self->setStatus(TRANS("Could not load") + " " + displayName, PluginLookAndFeel::statusBad);
         }
     });
 }

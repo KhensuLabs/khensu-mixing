@@ -28,13 +28,28 @@ class IntakeProgressHud final : public juce::Component, private juce::Timer {
 
     IntakeProgressHud()
     {
-        setInterceptsMouseClicks(true, false);
+        setInterceptsMouseClicks(true, true); // the Cancel stems button takes its own clicks
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
         slots_.fill(Slot::Pending);
+        cancelStemsButton_.setTooltip(TRANS("Stop the stem separation (the analysis keeps its results)."));
+        cancelStemsButton_.onClick = [this] {
+            if (onCancelStems) onCancelStems();
+        };
+        addChildComponent(cancelStemsButton_); // shown only while stems separate
     }
 
     /// Fired when the strip is clicked (host jumps to the Dashboard).
     std::function<void()> onClicked;
+    /// Fired by "Cancel stems" (host cancels the separation, IStems).
+    std::function<void()> onCancelStems;
+
+    /// For tests: is "Cancel stems" offered?
+    bool offersCancelStems() const noexcept { return cancelStemsButton_.isVisible(); }
+
+    void resized() override
+    {
+        cancelStemsButton_.setBounds(getLocalBounds().removeFromRight(kCancelW).reduced(2, 1));
+    }
 
     /// UI-10: the six-stage strip (Engineer Detail) or the one calm line.
     void setDetailed(bool detailed)
@@ -98,6 +113,7 @@ class IntakeProgressHud final : public juce::Component, private juce::Timer {
             if (auto* p = getParentComponent()) p->resized();
         }
         if (!isTimerRunning()) startTimerHz(4);
+        updateCancelButton();
         repaint();
     }
 
@@ -113,12 +129,14 @@ class IntakeProgressHud final : public juce::Component, private juce::Timer {
         overallFrac_ = 1.0f;
         lastActivityMs_ = juce::Time::getMillisecondCounter();
         if (!isTimerRunning()) startTimerHz(4);
+        updateCancelButton();
         repaint();
     }
 
     void reset()
     {
         stemsActive_ = false;
+        updateCancelButton();
         slots_.fill(Slot::Pending);
         currentSlot_ = 0;
         overallFrac_ = 0.0f;
@@ -162,6 +180,7 @@ class IntakeProgressHud final : public juce::Component, private juce::Timer {
         g.drawHorizontalLine(getHeight() - 1, 0.0f, (float)getWidth());
 
         auto b = getLocalBounds().reduced(8, 3);
+        if (cancelStemsButton_.isVisible()) b.removeFromRight(kCancelW);
         g.setColour(KhensuTheme::textSecondary);
         g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontLabel));
         auto labelArea = b.removeFromLeft(110);
@@ -207,6 +226,16 @@ class IntakeProgressHud final : public juce::Component, private juce::Timer {
 
   private:
     static constexpr int kNumSlots = 6;
+    static constexpr int kCancelW = 96;
+
+    void updateCancelButton()
+    {
+        const bool show = stemsActive_ && !showsDone();
+        if (show != cancelStemsButton_.isVisible()) {
+            cancelStemsButton_.setVisible(show);
+            repaint();
+        }
+    }
     static constexpr const char* kSlotLabels[kNumSlots] = {"Fast", "Deep", "Sections", "Drums", "Chords/Ref", "Stems"};
 
   public:
@@ -262,6 +291,7 @@ class IntakeProgressHud final : public juce::Component, private juce::Timer {
     bool stemsActive_ = false; // a stem separation is reporting and not yet terminal
     bool detailed_ = true;
     juce::uint32 lastActivityMs_ = 0;
+    juce::TextButton cancelStemsButton_{TRANS("Cancel stems")};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(IntakeProgressHud)
 };

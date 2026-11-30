@@ -316,6 +316,8 @@ class AppController final : public juce::Component,
     bool helpDrawerOpen_ = false;
     // FEAT-8: the looped region (end <= start = none), wrapped in the tick.
     double loopStart_ = 0.0, loopEnd_ = 0.0;
+    // The last region looped, so L can turn it back on after turning it off.
+    double lastLoopStart_ = 0.0, lastLoopEnd_ = 0.0;
     // UX-15: the first session's three steps (shown once, ever).
     std::unique_ptr<CoachMarkCard> coachCard_;
     bool suppressCoach_ = false; ///< diagnostics sessions never show it
@@ -346,6 +348,8 @@ class AppController final : public juce::Component,
     IntakeProgressHud intakeProgressHud_;          // analysis progress on every screen (spec 9.1)
 
     juce::Label serviceErrorBanner_; // top-of-window toast
+    juce::TextButton serviceErrorCloseButton_{TRANS("Close")}; // ends the banner early
+    void hideServiceError();
     juce::String lastServiceError_;
     juce::int64 lastServiceErrorMs_ = 0;
     AppNoticeBar noticeBar_; // crash report saved, update out (AppController_Notices.cpp)

@@ -3,6 +3,7 @@
 #include "../PluginProcessor.h"
 #include "../CopilotServiceClient.h"
 #include "PluginLookAndFeel.h"
+#include "TimerGate.h"
 #include <khensu/ipc/HttpServiceBridge.h>
 #include <khensu/ipc/generated/ApiSchema.h>
 #include <khensu/ui/KhensuPalette.h>
@@ -94,8 +95,9 @@ IssueTimelinePanel::IssueTimelinePanel(KhensuCopilotProcessor& processor) : proc
     statusLabel_.setColour(juce::Label::textColourId, PluginLookAndFeel::textMuted);
     addAndMakeVisible(statusLabel_);
 
+    setOpaque(true); // LOW-12: paint() fills the whole bounds
     refresh();
-    startTimerHz(5);
+    startTimerHz(kShownHz);
 }
 
 IssueTimelinePanel::~IssueTimelinePanel() { stopTimer(); }
@@ -155,6 +157,9 @@ void IssueTimelinePanel::refresh()
 
 void IssueTimelinePanel::timerCallback()
 {
+    // MED-14: it used to run at 5 Hz whatever section was shown. Hidden, it
+    // idles; the first tick after it shows catches up (generations compared).
+    if (!timer_gate::runWhileShowing(*this, *this, kShownHz)) return;
     const bool liveMoved = processor_.getIssueTimeline().generation() != lastLiveGeneration_;
     auto* session = processor_.getAraSession();
     const bool araMoved = session != nullptr && session->generation() != lastAraGeneration_;

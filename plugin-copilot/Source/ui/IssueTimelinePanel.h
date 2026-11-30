@@ -37,6 +37,7 @@ class IssueTimelinePanel final : public juce::Component,
     /// Seeks the host to the selected issue (a little pre-roll before it).
     void jumpToSelected();
     static constexpr double kPreRollSec = 1.0;
+    static constexpr int kShownHz = 5; ///< the generation poll while showing
 
     /// Severity colour shared with the strip: red severe, amber moderate,
     /// blue minor (the project-wide severity system).

@@ -134,6 +134,8 @@ class ExportScreen final : public juce::Component, private juce::Timer {
         /// AUTO-2: the extra presets this press also writes, and their paths.
         std::vector<export_presets::Preset> extras;
         std::vector<juce::String> extraPaths;
+        /// The tags written into each file (rebuilt per format for the extras).
+        export_plan::ExportMetadata meta;
     };
     /// The export target a preset's loudness key names (see ExportPresets.h).
     SelectedTarget targetForKey(const juce::String& key) const;
@@ -189,7 +191,16 @@ class ExportScreen final : public juce::Component, private juce::Timer {
     float exportProgress_ = 0.0f;
     bool isExporting_ = false;
     juce::String exportStatusText_;
+    bool exportFailed_ = false; ///< the status line reports a failure (drawn in the severe colour)
     juce::TextButton cancelButton_{TRANS("CANCEL")};
+    // Shown only after a successful export: reveals the written file.
+    juce::TextButton revealButton_{TRANS("Show in folder")};
+    juce::File lastExportFile_;
+    /// Sets the status line under the pages; it is painted whenever it has
+    /// text, not only while a write runs (a rejected, aborted or failed
+    /// export used to show nothing).
+    void setStatus(const juce::String& text, bool failed);
+    void setRevealVisible(bool visible);
 
     void updateState();
     void pushDataToPanels(const AnalysisResult& r);

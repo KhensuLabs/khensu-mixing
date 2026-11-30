@@ -59,6 +59,12 @@ int CopilotCorrectiveDsp::bandMode(int index) const noexcept
     return juce::jlimit(0, 2, juce::roundToInt(loadParam(bound_[static_cast<size_t>(index)].ext.mode)));
 }
 
+dsp::EqDesign CopilotCorrectiveDsp::wantedEqDesign() const noexcept
+{
+    // MH-1: the bells' and shelves' design (matched unless the vintage switch is on).
+    return loadSwitch(parameters_.eqVintage) ? dsp::EqDesign::Vintage : dsp::EqDesign::Matched;
+}
+
 dsp::RealtimeEqBand::Dynamics CopilotCorrectiveDsp::bandDynamics(int index) const noexcept
 {
     const auto& ext = bound_[static_cast<size_t>(index)].ext;
@@ -174,8 +180,10 @@ void CopilotCorrectiveDsp::prepareToPlay(double sampleRate, int samplesPerBlock,
     for (int i = 0; i < kNumBands; ++i) {
         bandType_[static_cast<size_t>(i)] = bandType(i);
         bandMode_[static_cast<size_t>(i)] = bandMode(i);
+        bands_[static_cast<size_t>(i)].setDesign(wantedEqDesign());
         bands_[static_cast<size_t>(i)].setDynamics(bandDynamics(i));
     }
+    bandShapeAdopted_ = false;
 
     // Stage switches start at their current state: a project loaded with a
     // stage on must not fade it in on the first block.
@@ -349,22 +357,14 @@ void CopilotCorrectiveDsp::advanceSmoothers(int numSamples)
         filtersMoved |= advance(smBandQ_[i], legacy ? loadParam(bound_[i].q) : loadOr(bound_[i].q, kDefaultBandQ));
     }
     filtersMoved |= advance(smDeessFreq_, loadOr(parameters_.deessFreq, 6500.0f));
-    // MH-1: the bells' and shelves' design (matched unless the vintage switch
-    // is on); a change re-designs each band at once.
-    const auto design = loadSwitch(parameters_.eqVintage) ? dsp::EqDesign::Vintage : dsp::EqDesign::Matched;
-    for (auto& band : bands_)
-        band.setDesign(design);
-    // A type or channel change rebuilds the band at once (a switch, not a ramp).
-    for (int i = 0; i < kNumBands; ++i) {
-        const auto k = static_cast<size_t>(i);
-        const int type = bandType(i), mode = bandMode(i);
-        if (type != bandType_[k] || mode != bandMode_[k]) {
-            bandType_[k] = type;
-            bandMode_[k] = mode;
-            filtersMoved = true;
-        }
-        bands_[k].setDynamics(bandDynamics(i));
+    // LOW-03: a band's type, channels or design (eq_vintage) is adopted in
+    // readStageTargets() at the band's dry point, never here mid-signal.
+    if (bandShapeAdopted_) {
+        bandShapeAdopted_ = false;
+        filtersMoved = true;
     }
+    for (int i = 0; i < kNumBands; ++i)
+        bands_[static_cast<size_t>(i)].setDynamics(bandDynamics(i));
     // A ramp that just finished reports isSmoothing() == false, so rebuild
     // every filter whenever any of them moved this sub-block.
     if (filtersMoved) updateCoefficients(true);
@@ -420,8 +420,27 @@ void CopilotCorrectiveDsp::readStageTargets() noexcept
     };
     target(hpfFade_, loadSwitch(parameters_.hpfOn), [this] { hpf_.reset(); });
     target(lpfFade_, loadSwitch(parameters_.lpfOn), [this] { lpf_.reset(); });
-    for (size_t i = 0; i < bandFades_.size(); ++i)
-        target(bandFades_[i], loadSwitch(bound_[i].on), [this, i] { bands_[i].reset(); });
+    // LOW-03: a new type (shape / kind), channel mode or design (eq_vintage)
+    // is a switch, not a ramp: re-designing a band with gain under the signal
+    // (or clearing its state for a new channel mode) stepped the waveform. Like
+    // the saturation's shape below, the band fades to dry (kStageFadeSeconds),
+    // adopts the change at silence, restarts its state and fades back in.
+    const auto design = wantedEqDesign();
+    for (size_t i = 0; i < bandFades_.size(); ++i) {
+        bool on = loadSwitch(bound_[i].on);
+        const int type = bandType(static_cast<int>(i)), mode = bandMode(static_cast<int>(i));
+        if (type != bandType_[i] || mode != bandMode_[i] || design != bands_[i].design()) {
+            if (bandFades_[i].value <= 0.0f) {
+                bandType_[i] = type;
+                bandMode_[i] = mode;
+                bands_[i].setDesign(design);
+                bandShapeAdopted_ = true; // advanceSmoothers re-designs every band now
+            } else {
+                on = false;
+            }
+        }
+        target(bandFades_[i], on, [this, i] { bands_[i].reset(); });
+    }
     target(deessFade_, loadSwitch(parameters_.deessOn), [this] {
         deessSplit_.reset();
         deessEnv_ = 0.0f;

@@ -8,6 +8,8 @@
 #include <khensu/feedback/IssueState.h>
 #include <khensu/recommendations/Recommendation.h>
 #include <khensu/ui/KhensuKnob.h>
+#include "GestureGuard.h"
+#include "PluginKnob.h"
 
 #include <functional>
 #include <optional>
@@ -67,8 +69,9 @@ class TopFixControl final : public juce::Component {
     juce::TextButton applyAllButton_;
     std::vector<Recommendation> openFindings_;
     int safeFixCount_ = 0;
-    ui::KhensuKnob amountKnob_{"Amount"};
+    PluginKnob amountKnob_{"Amount"}; ///< LOW-14 / LOW-15
     std::unique_ptr<juce::SliderParameterAttachment> amountAttachment_;
+    std::unique_ptr<SliderGestureGuard> amountGuard_; ///< LOW-07: after the attachment
     bool compact_ = false;
     void updateTexts();
 

@@ -46,6 +46,9 @@ void ChatConsolePanel::applyThemeColours()
     verbosityCombo_.setColour(juce::ComboBox::backgroundColourId, KhensuTheme::bgRaised);
     verbosityCombo_.setColour(juce::ComboBox::outlineColourId, KhensuTheme::borderSubtle);
     verbosityCombo_.setColour(juce::ComboBox::textColourId, KhensuTheme::textPrimary);
+    personaCombo_.setColour(juce::ComboBox::backgroundColourId, KhensuTheme::bgRaised);
+    personaCombo_.setColour(juce::ComboBox::outlineColourId, KhensuTheme::borderSubtle);
+    personaCombo_.setColour(juce::ComboBox::textColourId, KhensuTheme::textPrimary);
     decisionsSidebar_.setColour(juce::TextEditor::backgroundColourId, KhensuTheme::bgRaised);
     decisionsSidebar_.setColour(juce::TextEditor::outlineColourId, KhensuTheme::borderSubtle);
     decisionsSidebar_.setColour(juce::TextEditor::textColourId, KhensuTheme::textPrimary);
@@ -120,6 +123,17 @@ ChatConsolePanel::ChatConsolePanel(IAppController& controller) : controller_(con
     verbosityCombo_.setTitle(TRANS("Answer length"));
     verbosityCombo_.setTooltip(TRANS("How detailed the copilot's answers should be."));
     addAndMakeVisible(verbosityCombo_);
+
+    // Who answers: the mix engineer (default) or the producer (arrangement,
+    // sound selection, songwriting). Saved per session.
+    personaCombo_.addItem(TRANS("Engineer"), kPersonaEngineer);
+    personaCombo_.addItem(TRANS("Producer"), kPersonaProducer);
+    personaCombo_.setSelectedId(kPersonaEngineer, juce::dontSendNotification);
+    personaCombo_.setTitle(TRANS("Copilot persona"));
+    personaCombo_.setTooltip(TRANS("Engineer answers about the mix and its processing; Producer helps with "
+                                   "arrangement, sound selection and songwriting. Remembered for this session."));
+    personaCombo_.onChange = [this] { savePersonaForSession(); };
+    addAndMakeVisible(personaCombo_);
 
     decisionsSidebar_.setMultiLine(true);
     decisionsSidebar_.setReadOnly(true);
@@ -203,6 +217,7 @@ void ChatConsolePanel::refreshForActiveSession()
     pinButton_.setEnabled(false);
     viewReasoningButton_.setEnabled(false);
     lastReferencedRecId_ = {};
+    personaCombo_.setSelectedId(kPersonaEngineer, juce::dontSendNotification); // until the saved one loads
     transcript_.clear();
     appendTranscript(TRANS("Copilot"),
                      TRANS("Hi! Describe what you want to change about your mix and I'll "
@@ -217,6 +232,10 @@ void ChatConsolePanel::refreshForActiveSession()
         auto result = sessionMgr->getUserPreference(("chat_history_" + sessionId).toStdString());
         auto decRes = sessionMgr->getUserPreference(("chat_decisions_" + sessionId).toStdString());
         auto pinRes = sessionMgr->getUserPreference(("chat_pinned_" + sessionId).toStdString());
+        auto personaRes = sessionMgr->getUserPreference(("chat_persona_" + sessionId).toStdString());
+        const juce::String persona = personaRes.is_ok() && !personaRes.value().empty()
+                                         ? juce::JSON::parse(juce::String(personaRes.value())).toString()
+                                         : juce::String();
 
         std::vector<Turn> turns;
         if (result.is_ok() && !result.value().empty()) {
@@ -265,8 +284,11 @@ void ChatConsolePanel::refreshForActiveSession()
         }
 
         juce::MessageManager::callAsync(
-            [self, turns = std::move(turns), decs = std::move(decs), pins = std::move(pins), sessionId]() mutable {
+            [self, turns = std::move(turns), decs = std::move(decs), pins = std::move(pins), sessionId,
+             persona]() mutable {
                 if (self == nullptr || self->loadedSessionId_ != sessionId) return;
+                self->personaCombo_.setSelectedId(persona == "producer" ? kPersonaProducer : kPersonaEngineer,
+                                                  juce::dontSendNotification);
                 self->history_ = turns;
                 // A history persisted before AUDIT-043 can exceed the
                 // service's 200-message cap (every send would 422): window it.
@@ -280,6 +302,22 @@ void ChatConsolePanel::refreshForActiveSession()
                 }
             });
     });
+}
+
+juce::String ChatConsolePanel::getPersonaString() const
+{
+    // Data sent to the service (ChatRequest.personality) - never translated.
+    return personaCombo_.getSelectedId() == kPersonaProducer ? "producer" : "engineer";
+}
+
+void ChatConsolePanel::savePersonaForSession()
+{
+    if (loadedSessionId_.isEmpty()) return;
+    const std::string key = ("chat_persona_" + loadedSessionId_).toStdString();
+    const std::string value = juce::JSON::toString(juce::var(getPersonaString())).toStdString(); // a JSON string
+    auto sessionMgr = controller_.sessions().sessionManagerPtr();
+    if (!sessionMgr) return;
+    controller_.runInBackground([sessionMgr, key, value]() { sessionMgr->setUserPreference(key, value); });
 }
 
 void ChatConsolePanel::saveHistoryForSession() const
@@ -351,6 +389,8 @@ void ChatConsolePanel::resized()
 
     auto optionsRow = chatArea.removeFromBottom(24);
     verbosityCombo_.setBounds(optionsRow.removeFromLeft(120));
+    optionsRow.removeFromLeft(6);
+    personaCombo_.setBounds(optionsRow.removeFromLeft(100));
     optionsRow.removeFromLeft(6);
     pinButton_.setBounds(optionsRow.removeFromLeft(160));
     optionsRow.removeFromLeft(6);
@@ -559,6 +599,7 @@ void ChatConsolePanel::sendMessage()
     const auto currentChain = shareContext ? lastAppliedChain_ : std::vector<ipc::HttpServiceBridge::EffectSpec>{};
     const auto currentTargetStem = shareContext ? lastTargetStem_ : juce::String{};
     const juce::String verbosity = getVerbosityString();
+    const juce::String persona = getPersonaString();
 
     const int generation = ++requestGeneration_;
     auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
@@ -573,11 +614,11 @@ void ChatConsolePanel::sendMessage()
 
     juce::Component::SafePointer<ChatConsolePanel> self(this);
     controller_.runLongInBackground([self, generation, cancelFlag, historyVar, analysisVar, genreContext, bpm, currentChain,
-                 currentTargetStem, verbosity, message, sendSessionId, sendEpoch, tokens]() mutable {
+                 currentTargetStem, verbosity, persona, message, sendSessionId, sendEpoch, tokens]() mutable {
         ipc::HttpServiceBridge bridge;
         bridge.streamChat(
             chat_history::clipForSend(message), historyVar, analysisVar, genreContext, bpm, currentChain,
-            currentTargetStem, "engineer", verbosity,
+            currentTargetStem, persona, verbosity,
             /*onToken*/
             [self, generation, tokens, cancelFlag, sendSessionId, sendEpoch](const juce::String& token) {
                 {

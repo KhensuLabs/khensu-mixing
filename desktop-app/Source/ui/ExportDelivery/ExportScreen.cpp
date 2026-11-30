@@ -156,6 +156,13 @@ ExportScreen::ExportScreen(IAppController& c)
     cancelButton_.setVisible(false);
     addChildComponent(cancelButton_);
 
+    // ---- Show in folder (after a successful export only) ----
+    revealButton_.setTooltip(TRANS("Show the exported file in its folder."));
+    revealButton_.onClick = [this]() {
+        if (lastExportFile_.existsAsFile()) lastExportFile_.revealToUser();
+    };
+    addChildComponent(revealButton_);
+
     // Live refresh while visible (predictions/callouts follow new analyses).
     analysisListener_ = listen(controller_.analysis().analysisModel(), this, &AnalysisResultModel::addListener,
                                &AnalysisResultModel::removeListener, [this](const AnalysisResult& r) {
@@ -439,31 +446,58 @@ ExportScreen::SelectedTarget ExportScreen::currentTarget() const
     return {targetLufsCustom_, -1.0f, TRANS("Custom"), true, {}};
 }
 
+void ExportScreen::setStatus(const juce::String& text, bool failed)
+{
+    exportStatusText_ = text;
+    exportFailed_ = failed;
+    repaint();
+}
+
+void ExportScreen::setRevealVisible(bool visible)
+{
+    if (!visible) lastExportFile_ = juce::File();
+    if (revealButton_.isVisible() == visible) return;
+    revealButton_.setVisible(visible);
+    resized();
+    repaint();
+}
+
 void ExportScreen::paint(juce::Graphics& g)
 {
-    if (isExporting_ || exportProgress_ > 0.0f) {
-        auto progArea = getLocalBounds().removeFromBottom(56).reduced(KhensuTheme::panelPadding, KhensuTheme::sp3);
+    // The status line is painted whenever it says something: a rejected,
+    // aborted or failed export used to leave it blank, because it was drawn
+    // only while a write ran.
+    const bool showBar = isExporting_ || exportProgress_ > 0.0f;
+    if (!showBar && exportStatusText_.isEmpty()) return;
 
-        KhensuLookAndFeel::drawGlassPanel(g, progArea.expanded(0, KhensuTheme::sp3), GlassPanelVariant::Default);
+    auto progArea = getLocalBounds().removeFromBottom(56).reduced(KhensuTheme::panelPadding, KhensuTheme::sp3);
+    // Keep clear of the Cancel / Show in folder buttons on the right.
+    int buttonsW = 0;
+    if (cancelButton_.isVisible()) buttonsW += cancelButton_.getWidth() + KhensuTheme::sp2;
+    if (revealButton_.isVisible()) buttonsW += revealButton_.getWidth() + KhensuTheme::sp2;
+    progArea.removeFromRight(juce::jmin(buttonsW, progArea.getWidth()));
 
+    KhensuLookAndFeel::drawGlassPanel(g, progArea.expanded(0, KhensuTheme::sp3), GlassPanelVariant::Default);
+
+    auto trackRect = progArea.removeFromTop(8).toFloat();
+    if (showBar) {
         // Track background
-        auto trackRect = progArea.removeFromTop(8).toFloat();
         g.setColour(KhensuTheme::bgRaised);
         g.fillRoundedRectangle(trackRect, 4.0f);
 
         // Progress fill
-        float fillW = trackRect.getWidth() * exportProgress_;
+        const float fillW = trackRect.getWidth() * exportProgress_;
         if (fillW > 0.0f) {
             g.setColour(KhensuTheme::accentTeal);
             g.fillRoundedRectangle(trackRect.withWidth(fillW), 4.0f);
         }
-
-        // Status text
-        progArea.removeFromTop(KhensuTheme::sp2);
-        g.setFont(KhensuTheme::monoFont(type::caption));
-        g.setColour(KhensuTheme::textTertiary);
-        g.drawText(exportStatusText_, progArea, juce::Justification::centredLeft, true);
     }
+
+    // Status text: a failure in the severe colour.
+    progArea.removeFromTop(KhensuTheme::sp2);
+    g.setFont(KhensuTheme::monoFont(type::caption));
+    g.setColour(exportFailed_ ? KhensuTheme::accentRed : KhensuTheme::textTertiary);
+    g.drawText(exportStatusText_, progArea, juce::Justification::centredLeft, true);
 }
 
 void ExportScreen::visibilityChanged()
@@ -497,9 +531,9 @@ void ExportScreen::syncSession()
     formatPanel_.resetForSession(s != nullptr ? juce::String(s->name) : juce::String());
     deliveryPackagePanel_.resetForSession(); // CE-DEL-4: clean / ADM picks are per session
     if (!isExporting_) {
-        exportStatusText_ = {};
         exportProgress_ = 0.0f;
-        repaint();
+        setStatus({}, false);
+        setRevealVisible(false); // the previous session's file
     }
 }
 
@@ -523,6 +557,19 @@ void ExportScreen::updatePredictedOutput()
                                   juce::dontSendNotification);
         gainCalloutLabel_.setColour(juce::Label::textColourId, KhensuTheme::accentTeal);
         resized(); // the callout row takes height only with text
+        return;
+    }
+
+    // Silence, or audio shorter than one 400 ms gating block, measures
+    // -70 LUFS: normalising from that would boost it by ~56 dB, so the
+    // export keeps unity gain instead.
+    if (!export_plan::isMeasurableLufs(r.loudness.lufs_integrated)) {
+        gainCalloutLabel_.setText(TRANS("(!)  The loudness is unmeasurable (silent or shorter than 400 ms) - the "
+                                        "export keeps unity gain instead of normalizing toward %t.")
+                                      .replace("%t", target.name),
+                                  juce::dontSendNotification);
+        gainCalloutLabel_.setColour(juce::Label::textColourId, KhensuTheme::accentAmber);
+        resized();
         return;
     }
 
@@ -584,8 +631,16 @@ void ExportScreen::onExport()
     const juce::String rejection =
         export_plan::rejectOutputPath(panelState.outputPath, original, exportSource, renderPaths);
     if (rejection.isNotEmpty()) {
-        exportStatusText_ = rejection;
-        repaint();
+        setRevealVisible(false);
+        setStatus(rejection, true);
+        return;
+    }
+    // An ISRC that is not one would be silently dropped from the tags.
+    if (!export_plan::isAcceptableIsrc(panelState.isrc)) {
+        setRevealVisible(false);
+        setStatus(TRANS("The ISRC %i is not valid (e.g. US-ABC-25-00001) - fix or clear it in the Format panel.")
+                      .replace("%i", panelState.isrc),
+                  true);
         return;
     }
 
@@ -618,11 +673,12 @@ void ExportScreen::startExport()
     exportProgressAtomic_->store(0.0f);
     isExporting_ = true;
     exportProgress_ = 0.0f;
-    exportStatusText_ = TRANS("Checking file integrity...");
+    setRevealVisible(false); // a new export: the last one's file is no longer the subject
+    setStatus(TRANS("Checking file integrity..."), false);
     cancelButton_.setVisible(true);
     exportAudioButton_.setEnabled(false);
     startTimerHz(15);
-    repaint();
+    resized(); // the status line keeps clear of Cancel
 
     // FormatPanel is the single source of truth - previously this read format
     // and depth from a second, conflicting set of controls and ignored the
@@ -644,16 +700,32 @@ void ExportScreen::startExport()
     opts.progressOwner = exportProgressAtomic_;
 
     ExportJob job;
+    // Tags: title / artist / ISRC from the Format panel; tempo and key only
+    // when the analysis detected them confidently (the analysis describes the
+    // original, whose tempo and key a render keeps).
+    job.meta.title = panelState.title;
+    job.meta.artist = panelState.artist;
+    job.meta.isrc = panelState.isrc;
+    if (controller_.hasAnalysis()) {
+        const auto& pd = controller_.currentAnalysis().python_data;
+        job.meta.bpm = export_plan::reliableBpm(pd.bpm_detected, pd.bpm_confidence);
+        job.meta.key = export_plan::reliableKey(juce::String(pd.pitch_key), pd.pitch_confidence);
+    }
+    opts.metadata = export_plan::metadataMap(opts.format, job.meta);
+
     job.target = currentTarget();
     job.complianceTarget = selectedTargetHasCompliance();
     job.gainKnown = !job.target.normalize; // "As mastered": unity, known
     // Normalisation gain toward the selected target, from the session
-    // analysis when exporting the original.
+    // analysis when exporting the original. An unmeasurable loudness
+    // (silence / under 400 ms) leaves unity gain and gainKnown false.
     if (job.target.normalize && controller_.hasAnalysis() && !exportingRender) {
         const auto& r = controller_.currentAnalysis();
-        opts.gainLinear = AudioExporter::computeGain(r.loudness.lufs_integrated, job.target.lufs,
-                                                     r.loudness.true_peak_dbtp, job.target.ceiling());
-        job.gainKnown = true;
+        if (const auto gain = export_plan::normalizationGain(r.loudness.lufs_integrated, job.target.lufs,
+                                                             r.loudness.true_peak_dbtp, job.target.ceiling())) {
+            opts.gainLinear = *gain;
+            job.gainKnown = true;
+        }
     }
     if (controller_.hasAnalysis() && !exportingRender)
         job.levels = std::make_pair(controller_.currentAnalysis().loudness.lufs_integrated,
@@ -680,9 +752,12 @@ void ExportScreen::startExport()
                     job.levels = std::make_pair(static_cast<float>((double)v[af::QuickStatsResponse::integrated_lufs]),
                                                 static_cast<float>((double)v[af::QuickStatsResponse::true_peak_dbtp]));
                     if (job.target.normalize) {
-                        job.opts.gainLinear = AudioExporter::computeGain(job.levels->first, job.target.lufs,
-                                                                         job.levels->second, job.target.ceiling());
-                        job.gainKnown = true;
+                        if (const auto gain = export_plan::normalizationGain(job.levels->first, job.target.lufs,
+                                                                             job.levels->second,
+                                                                             job.target.ceiling())) {
+                            job.opts.gainLinear = *gain;
+                            job.gainKnown = true;
+                        }
                     }
                 }
             }
@@ -738,16 +813,15 @@ void ExportScreen::abortExport(const juce::String& message)
     stopTimer();
     isExporting_ = false;
     exportProgress_ = 0.0f;
-    exportStatusText_ = message;
     exportAudioButton_.setEnabled(controller_.hasActiveSession());
     cancelButton_.setVisible(false);
-    repaint();
+    setStatus(message, false);
+    resized();
 }
 
 void ExportScreen::beginWrite(const ExportJob& job)
 {
-    exportStatusText_ = TRANS("Exporting audio...");
-    repaint();
+    setStatus(TRANS("Exporting audio..."), false);
     const juce::String sessionId =
         controller_.getActiveSession() != nullptr ? juce::String(controller_.getActiveSession()->id) : juce::String();
 
@@ -760,10 +834,13 @@ void ExportScreen::beginWrite(const ExportJob& job)
         self->exportAudioButton_.setEnabled(self->controller_.hasActiveSession());
         self->cancelButton_.setVisible(false);
         if (!success) {
-            self->exportStatusText_ = TRANS("Export failed: ") + msg;
-            self->repaint();
+            self->setStatus(TRANS("Export failed:") + " " + msg, true);
+            self->resized();
             return;
         }
+        self->lastExportFile_ = juce::File(job.opts.outputPath);
+        self->revealButton_.setVisible(true);
+        self->resized();
         // Say what the export did to the level (UIX-02).
         const float gainDb = 20.0f * std::log10(juce::jmax(1.0e-6f, job.opts.gainLinear));
         juce::String status;
@@ -776,8 +853,7 @@ void ExportScreen::beginWrite(const ExportJob& job)
             status = TRANS("Complete - file saved; %g dB applied toward %t.")
                          .replace("%g", (gainDb >= 0.0f ? "+" : "") + juce::String(gainDb, 1))
                          .replace("%t", job.target.name);
-        self->exportStatusText_ = status;
-        self->repaint();
+        self->setStatus(status, false);
 
         // AUTO-2: the extra formats follow, one after the other.
         if (!job.extras.empty()) {
@@ -798,12 +874,11 @@ void ExportScreen::beginWrite(const ExportJob& job)
                 const auto* active = self->controller_.getActiveSession();
                 if (active == nullptr || juce::String(active->id) != sessionId) return;
                 if (result.is_err() || result.value().results.empty()) return;
-                self->exportStatusText_ = status + "  " + TRANS("Written file: %v")
-                                                              .replace("%v", juce::String(result.value()
-                                                                                              .results.front()
-                                                                                              .overall)
-                                                                                 .toUpperCase());
-                self->repaint();
+                self->setStatus(status + "  "
+                                    + TRANS("Written file: %v")
+                                          .replace("%v",
+                                                   juce::String(result.value().results.front().overall).toUpperCase()),
+                                false);
             });
         });
     });
@@ -812,21 +887,23 @@ void ExportScreen::beginWrite(const ExportJob& job)
 void ExportScreen::writeExtras(ExportJob job, size_t index, juce::String status, int written)
 {
     if (index >= job.extras.size() || index >= job.extraPaths.size()) {
-        exportStatusText_ = status + "  " + TRANS("Also wrote %w of %n formats.")
-                                               .replace("%w", juce::String(written))
-                                               .replace("%n", juce::String((int)job.extras.size()));
         isExporting_ = false;
         exportAudioButton_.setEnabled(controller_.hasActiveSession());
         cancelButton_.setVisible(false);
-        repaint();
+        setStatus(status + "  "
+                      + TRANS("Also wrote %w of %n formats.")
+                            .replace("%w", juce::String(written))
+                            .replace("%n", juce::String((int)job.extras.size())),
+                  false);
+        resized();
         return;
     }
     if (job.opts.cancelFlag != nullptr && job.opts.cancelFlag->load()) {
-        exportStatusText_ = status + "  " + TRANS("The other formats were cancelled.");
         isExporting_ = false;
         exportAudioButton_.setEnabled(controller_.hasActiveSession());
         cancelButton_.setVisible(false);
-        repaint();
+        setStatus(status + "  " + TRANS("The other formats were cancelled."), false);
+        resized();
         return;
     }
     const auto& p = job.extras[index];
@@ -837,21 +914,26 @@ void ExportScreen::writeExtras(ExportJob job, size_t index, juce::String status,
                                                                                 : AudioExportOptions::BitDepth::Bits24;
     opts.sampleRate = p.sampleRate;
     opts.mp3Bitrate = p.mp3Bitrate;
+    opts.metadata = export_plan::metadataMap(opts.format, job.meta); // this format's tags (or none)
     const auto target = targetForKey(p.loudness);
     opts.gainLinear = 1.0f;
     if (target.normalize && job.levels.has_value())
-        opts.gainLinear = AudioExporter::computeGain(job.levels->first, target.lufs, job.levels->second, target.ceiling());
-    // An unmeasured source is written at unity rather than at a guessed gain.
+        opts.gainLinear = export_plan::normalizationGain(job.levels->first, target.lufs, job.levels->second,
+                                                         target.ceiling())
+                              .value_or(1.0f);
+    // An unmeasured (or unmeasurable) source is written at unity rather than
+    // at a guessed gain.
     isExporting_ = true;
     cancelButton_.setVisible(true);
     exportAudioButton_.setEnabled(false);
-    exportStatusText_ = TRANS("Writing %p (%i of %n)...")
-                            .replace("%p", juce::File(opts.outputPath).getFileName())
-                            .replace("%i", juce::String((int)index + 1))
-                            .replace("%n", juce::String((int)job.extras.size()));
+    setStatus(TRANS("Writing %p (%i of %n)...")
+                  .replace("%p", juce::File(opts.outputPath).getFileName())
+                  .replace("%i", juce::String((int)index + 1))
+                  .replace("%n", juce::String((int)job.extras.size())),
+              false);
     exportProgressAtomic_->store(0.0f);
     startTimerHz(15);
-    repaint();
+    resized();
     juce::Component::SafePointer<ExportScreen> self(this);
     controller_.renders().exportAudio(opts, [self, job, index, status, written](bool ok, juce::String msg) {
         if (self == nullptr) return;
@@ -897,7 +979,14 @@ void ExportScreen::resized()
 
     // Progress strip (bottom 56px, always reserved)
     auto progStrip = b.removeFromBottom(56);
-    cancelButton_.setBounds(progStrip.removeFromRight(100).reduced(0, KhensuTheme::sp3));
+    // Cancel at the right edge; Show in folder beside it (they are rarely
+    // shown together: Cancel while writing, Show in folder after success).
+    if (cancelButton_.isVisible()) {
+        cancelButton_.setBounds(progStrip.removeFromRight(100).reduced(0, KhensuTheme::sp3));
+        progStrip.removeFromRight(KhensuTheme::sp2);
+    }
+    revealButton_.setBounds(
+        progStrip.removeFromRight(juce::jmin(130, progStrip.getWidth())).reduced(0, KhensuTheme::sp3));
     b.removeFromBottom(KhensuTheme::cardGap);
 
     // Step strip, then the active step's page (CON-2).

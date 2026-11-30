@@ -105,6 +105,14 @@ void CommandPaletteController::buildCommands()
                          verb(Verb::Export)});
     commands_.push_back({TRANS("Settings") + "  (Ctrl+,)", "Go", "preferences options privacy online",
                          verb(Verb::Settings)});
+    commands_.push_back({TRANS("Seek back 5 seconds") + "  (Left)", "Do", "transport rewind playhead back skip",
+                         verb(Verb::SeekBack)});
+    commands_.push_back({TRANS("Seek forward 5 seconds") + "  (Right)", "Do",
+                         "transport forward playhead skip ahead", verb(Verb::SeekForward)});
+    commands_.push_back({TRANS("Go to start (or loop start)") + "  (Home)", "Do",
+                         "transport beginning rewind playhead", verb(Verb::GoToStart)});
+    commands_.push_back({TRANS("Loop on / off (drag on the timeline to set the range)") + "  (L)", "Do",
+                         "transport loop repeat cycle region selection", verb(Verb::ToggleLoop)});
 
     // Actions - always safe to invoke; the underlying methods self-guard when
     // there's no session/analysis/undo state.
@@ -161,20 +169,8 @@ void CommandPaletteController::buildCommands()
                          "python service diagnose doctor health version routes log troubleshoot",
                          [this]() { host_.diagnoseServiceStatus(); }});
     commands_.push_back({TRANS("Delete this session and its derived data"), "Do",
-                         "erase privacy gdpr remove wipe delete session stems", [this]() {
-                             juce::AlertWindow::showOkCancelBox(
-                                 juce::AlertWindow::WarningIcon, "Delete Session?",
-                                 "This permanently deletes the active session, its analysis history, and its "
-                                 "separated stems on disk. This cannot be undone.",
-                                 "Delete", "Cancel", &parent_, juce::ModalCallbackFunction::create([this](int result) {
-                                     if (result != 1) return;
-                                     host_.deleteActiveSessionAndDerivedData([this](bool ok, juce::String error) {
-                                         host_.showExplainer(TRANS("Delete session"), TRANS("Erase"),
-                                                             ok ? "Session and derived data deleted."
-                                                                : "Delete failed: " + error);
-                                     });
-                                 }));
-                         }});
+                         "erase privacy gdpr remove wipe delete session stems",
+                         [this]() { confirmDeleteSession(); }});
     commands_.push_back({TRANS("Export this session's data"), "Do",
                          "export backup portable json save session data privacy", [this]() {
                              host_.exportActiveSessionToFile([this](bool ok, juce::String messageOrPath) {
@@ -205,21 +201,8 @@ void CommandPaletteController::buildCommands()
                              });
                          }});
     commands_.push_back({TRANS("Delete ALL Khensu data"), "Do",
-                         "erase privacy gdpr remove wipe delete everything factory reset", [this]() {
-                             juce::AlertWindow::showOkCancelBox(
-                                 juce::AlertWindow::WarningIcon, "Delete ALL Khensu Data?",
-                                 "This permanently deletes every session, analysis, and feedback record across "
-                                 "the entire app. This cannot be undone.",
-                                 "Delete Everything", "Cancel", &parent_,
-                                 juce::ModalCallbackFunction::create([this](int result) {
-                                     if (result != 1) return;
-                                     host_.deleteAllKhensuData([this](bool ok, juce::String error) {
-                                         host_.showExplainer(TRANS("Delete all Khensu data"), TRANS("Erase"),
-                                                             ok ? "All Khensu data deleted."
-                                                                : "Delete failed: " + error);
-                                     });
-                                 }));
-                         }});
+                         "erase privacy gdpr remove wipe delete everything factory reset",
+                         [this]() { confirmDeleteAll(); }});
 
     // STU-7: cards, the session's open findings and genres - shown once the
     // query is two characters or more, capped per kind (PaletteSearch.h).
@@ -233,6 +216,69 @@ void CommandPaletteController::buildCommands()
     addTargets(host_.searchableCards(), Kind::Card, [this](const std::string& id) { host_.revealCard(id); });
     addTargets(host_.searchableFindings(), Kind::Finding, [this](const std::string& id) { host_.openFinding(id); });
     addTargets(host_.searchableGenres(), Kind::Genre, [this](const std::string& id) { host_.showGenre(id); });
+}
+
+void CommandPaletteController::confirmDeleteSession()
+{
+    auto* aw = new juce::AlertWindow(TRANS("Delete Session?"),
+                                     TRANS("This permanently deletes the active session, its analysis history, and "
+                                           "its separated stems on disk. This cannot be undone."),
+                                     juce::MessageBoxIconType::WarningIcon, &parent_);
+    // Cancel first and the Return / Esc default; Delete needs a click.
+    aw->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::returnKey),
+                  juce::KeyPress(juce::KeyPress::escapeKey));
+    aw->addButton(TRANS("Delete"), 1);
+    aw->enterModalState(true, juce::ModalCallbackFunction::create([this](int result) {
+                            if (result != 1) return;
+                            host_.deleteActiveSessionAndDerivedData([this](bool ok, juce::String error) {
+                                host_.showExplainer(TRANS("Delete session"), TRANS("Erase"),
+                                                    ok ? TRANS("Session and derived data deleted.")
+                                                       : TRANS("Delete failed:") + " " + error);
+                            });
+                        }),
+                        true);
+}
+
+void CommandPaletteController::confirmDeleteAll()
+{
+    auto* aw = new juce::AlertWindow(TRANS("Delete ALL Khensu Data?"),
+                                     TRANS("This permanently deletes every session, analysis, and feedback record "
+                                           "across the entire app. This cannot be undone.") +
+                                         "\n\n" + TRANS("Type DELETE below to confirm."),
+                                     juce::MessageBoxIconType::WarningIcon, &parent_);
+    aw->addTextEditor("confirm", {}, TRANS("Confirmation"));
+    aw->addButton(TRANS("Cancel"), 0, juce::KeyPress(juce::KeyPress::returnKey),
+                  juce::KeyPress(juce::KeyPress::escapeKey));
+    aw->addButton(TRANS("Back up first..."), 2);
+    aw->addButton(TRANS("Delete Everything"), 1);
+    // The callback runs before JUCE deletes the window, so it can still read
+    // the typed confirmation (as the guardrail prompt does).
+    aw->enterModalState(
+        true, juce::ModalCallbackFunction::create([this, aw](int result) {
+            const bool typed = deleteAllConfirmed(aw->getTextEditorContents("confirm"));
+            if (result == 2) {
+                host_.backupDatabaseToFile([this](bool ok, juce::String messageOrPath) {
+                    if (!ok) {
+                        host_.showExplainer(TRANS("Back up database"), TRANS("Backup"),
+                                            TRANS("Backup failed - nothing was deleted:") + " " + messageOrPath);
+                        return;
+                    }
+                    confirmDeleteAll(); // backed up - ask again
+                });
+                return;
+            }
+            if (result != 1) return;
+            if (!typed) {
+                host_.showExplainer(TRANS("Delete all Khensu data"), TRANS("Erase"),
+                                    TRANS("Nothing was deleted - type DELETE exactly to confirm."));
+                return;
+            }
+            host_.deleteAllKhensuData([this](bool ok, juce::String error) {
+                host_.showExplainer(TRANS("Delete all Khensu data"), TRANS("Erase"),
+                                    ok ? TRANS("All Khensu data deleted.") : TRANS("Delete failed:") + " " + error);
+            });
+        }),
+        true);
 }
 
 } // namespace khensu

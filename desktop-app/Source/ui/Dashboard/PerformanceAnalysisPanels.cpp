@@ -275,7 +275,13 @@ void ReverbTailPanel::paint(juce::Graphics& g)
                true);
     g.setFont(KhensuTheme::labelFont(type::caption));
     g.setColour(KhensuTheme::textSecondary);
-    juce::String detail = ft::spaceCharacter(result_.rt60Sec);
+    // The tail in bars at the song's tempo, when the tempo is trusted.
+    double bpm = 0.0;
+    if (app_.analysis().hasAnalysis()) {
+        const auto& pd = app_.analysis().currentAnalysis().python_data;
+        if (pd.bpm_confidence > 0.7f) bpm = static_cast<double>(pd.bpm_detected);
+    }
+    juce::String detail = ft::spaceCharacter(result_.rt60Sec, bpm);
     if (result_.rt60Sec.has_value()) detail << "  (" << TRANS("fit") << " R2 " << juce::String(result_.fitR2, 2) << ")";
     g.drawText(detail, top, juce::Justification::centredLeft, true);
     b.removeFromTop(6);

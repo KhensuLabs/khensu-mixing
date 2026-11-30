@@ -539,19 +539,32 @@ void MixerChainPanel::generate()
     cancelGenerateButton_.setVisible(true);
     resized();
     jobEpoch_ = controller_.sessionEpoch();
+    // Cancel pressed while /start is in flight bumps this, so the job id that
+    // arrives afterwards is cancelled server-side instead of polled.
+    const uint64_t startToken = ++startToken_;
 
     // Capture for background thread
     juce::Component::SafePointer<MixerChainPanel> self(this);
 
-    controller_.runLongInBackground([self, target, genre, energy, mood, bpm, styleDesc, ecosystems, vocalStrategy, vocalMacrosVar,
+    controller_.runLongInBackground([self, startToken, target, genre, energy, mood, bpm, styleDesc, ecosystems, vocalStrategy, vocalMacrosVar,
                  prefLufsOffset, prefLraOffset, prefWidthOffset, prefLowEndOffset]() mutable {
         khensu::ipc::HttpServiceBridge bridge;
         auto result =
             bridge.startMixerChainJob(target, genre, energy, mood, bpm, styleDesc, ecosystems, vocalStrategy,
                                       vocalMacrosVar, prefLufsOffset, prefLraOffset, prefWidthOffset, prefLowEndOffset);
 
-        juce::MessageManager::callAsync([self, result = std::move(result)]() mutable {
+        juce::MessageManager::callAsync([self, startToken, result = std::move(result)]() mutable {
             if (!self) return;
+            if (startToken != self->startToken_) { // cancelled while /start was in flight
+                if (result.is_ok()) {
+                    const juce::String lateJobId = result.value();
+                    self->controller_.runLongInBackground([lateJobId]() mutable {
+                        khensu::ipc::HttpServiceBridge bridge;
+                        bridge.cancelMixerChainJob(lateJobId);
+                    });
+                }
+                return;
+            }
             if (result.is_err()) {
                 self->generating_.store(false);
                 self->generateButton_.setEnabled(true);
@@ -637,7 +650,18 @@ void MixerChainPanel::pollJob(const juce::String& jobId)
 
 void MixerChainPanel::cancelGeneration()
 {
-    if (currentJobId_.isEmpty()) return;
+    if (currentJobId_.isEmpty()) {
+        // /start still in flight: forget it now; its job is cancelled as soon
+        // as the id arrives (see generate()).
+        if (!generating_.load()) return;
+        ++startToken_;
+        generating_.store(false);
+        generateButton_.setEnabled(true);
+        cancelGenerateButton_.setVisible(false);
+        resized();
+        setStatus(TRANS("Generation cancelled."));
+        return;
+    }
     if (pollStop_) pollStop_->store(true);
     juce::String jobId = currentJobId_;
     currentJobId_ = {};

@@ -285,6 +285,7 @@ void AppController::deleteAllKhensuData(std::function<void(bool ok, juce::String
 void AppController::resetSessionScopedState()
 {
     stopLoopRegion(); // FEAT-8: a looped finding belongs to the session being left
+    lastLoopStart_ = lastLoopEnd_ = 0.0; // and L must not loop that range in the next one
     // DSK-21: the ABX overlay borrows the A/B B slot and the loaded side;
     // close it FIRST, while its saved state still belongs to the session
     // being left (it restores into that session), then reset everything.

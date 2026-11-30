@@ -38,11 +38,9 @@ Recommendation rec(const std::string& id)
 
 void clickMarker(SuggestionRow& row)
 {
-    const juce::Point<float> pos(static_cast<float>(row.getWidth() - 10), 20.0f);
-    const auto now = juce::Time::getCurrentTime();
-    juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f,
-                       0.0f, 0.0f, &row, &row, now, pos, now, 1, false);
-    row.mouseUp(e);
+    // The marker is a real button (LOW-17); press it as a user would.
+    auto& marker = row.stateMarker();
+    if (marker.onClick) marker.onClick();
 }
 } // namespace
 

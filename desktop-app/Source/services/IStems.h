@@ -30,6 +30,10 @@ class IStems {
     virtual const std::optional<ipc::StemSeparationResult>& getLastSeparationResult() const noexcept = 0;
     virtual void runStemSeparation(const juce::String& method,
                                    std::function<void(bool success, juce::String message)> callback) = 0;
+    /// Stops a running separation (the user's Cancel stems, app exit): the
+    /// poll loop ends and the service's job is cancelled; its callback says
+    /// it was cancelled. No-op when none is running.
+    virtual void cancelSeparation() = 0;
 
     // ---- Vocal-stem analysis ----
     virtual bool hasVocalAnalysis() const noexcept = 0;

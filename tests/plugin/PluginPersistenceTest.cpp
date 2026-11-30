@@ -79,11 +79,13 @@ TEST_CASE("Worker parameter updates notify the host on the message thread", "[pl
     std::thread worker([&proc] { proc.setParamThreadSafe(KhensuCopilotProcessor::ParamIDs::eqGainDb, -3.0f); });
     worker.join();
 
-    // The audio-facing value is visible immediately, but the listener/host
-    // notification has not executed on the worker thread.
-    CHECK(rawValue->load(std::memory_order_relaxed) == Catch::Approx(-3.0f));
+    // Nothing ran on the worker thread: the listener/host notification - and,
+    // since HIGH-02, the value itself (one write, on the message thread, so
+    // the APVTS flags it for the saved state) - arrive one message-loop turn
+    // later.
     CHECK(listener.callbackCount.load(std::memory_order_relaxed) == 0);
     juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+    CHECK(rawValue->load(std::memory_order_relaxed) == Catch::Approx(-3.0f));
     CHECK(listener.callbackCount.load(std::memory_order_relaxed) == 1);
     CHECK(listener.callbackThread == messageThread);
     parameter->removeListener(&listener);

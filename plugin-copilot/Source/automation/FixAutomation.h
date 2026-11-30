@@ -34,7 +34,9 @@ struct FixCurve {
 /// /automation/export) and ramps them: the current value until
 /// startSec - rampSec, the target over [startSec, endSec], back to the
 /// current value by endSec + rampSec. Gain keys are relative moves of
-/// out_gain_db; the stage switch of every touched stage is turned on.
+/// out_gain_db; the stage switch of every touched stage is turned on - as a
+/// step (on at startSec - rampSec, back at endSec + rampSec), never a ramp
+/// (LOW-20).
 FixCurve curveFromFix(const std::map<std::string, float>& suggestedParameters, double startSec, double endSec,
                       double rampSec, const std::function<float(const std::string&)>& currentValue);
 

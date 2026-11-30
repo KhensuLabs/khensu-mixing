@@ -13,6 +13,7 @@
 #include "../../export/AudioExporter.h"
 #include "ExportPlan.h"
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -249,6 +250,37 @@ inline std::vector<juce::String> plannedOutputs(const juce::String& primaryOutpu
         used.insert(f.getFullPathName().toLowerCase());
         out.push_back(f.getFullPathName());
     }
+    return out;
+}
+
+// ---- The last output folder and format, remembered across launches ----------
+
+/// Preference key of the remembered output folder / format (one JSON object).
+inline constexpr const char* kLastOutputPreferenceKey = "export_last_output";
+
+struct LastOutput {
+    juce::String folder;           ///< empty = none remembered
+    std::optional<Format> format;  ///< nullopt = none remembered
+};
+
+inline juce::String serializeLastOutput(const LastOutput& last)
+{
+    auto* o = new juce::DynamicObject();
+    if (last.folder.isNotEmpty()) o->setProperty("folder", last.folder);
+    if (last.format.has_value()) o->setProperty("format", formatId(*last.format));
+    return juce::JSON::toString(juce::var(o), true);
+}
+
+/// The remembered folder / format in `json`; anything missing or malformed
+/// is left unset (an unknown format id is not read as WAV).
+inline LastOutput parseLastOutput(const juce::String& json)
+{
+    LastOutput out;
+    const auto v = juce::JSON::parse(json);
+    if (!v.isObject()) return out;
+    out.folder = v["folder"].toString().trim();
+    const auto id = v["format"].toString();
+    if (id == "wav" || id == "aiff" || id == "flac" || id == "mp3" || id == "aac") out.format = formatFromId(id);
     return out;
 }
 

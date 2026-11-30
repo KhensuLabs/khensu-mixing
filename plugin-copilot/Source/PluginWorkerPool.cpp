@@ -66,30 +66,39 @@ struct Pool {
     }
 };
 
+Pool* makePool(int workers) noexcept
+{
+    try {
+        // Threads that live for the process run plugin code: the module
+        // must outlive every host unload from here on.
+        pinPluginModuleForProcessLifetime();
+        IntentionalLeakScope leak;
+        auto* p = new Pool();
+        for (int i = 0; i < workers; ++i)
+            p->threads.emplace_back([p] { p->run(); });
+        return p;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+/// Long loads (session refresh: SQLite + the service's deep analysis).
 Pool* pool() noexcept
 {
-    static Pool* instance = []() -> Pool* {
-        try {
-            // Threads that live for the process run plugin code: the module
-            // must outlive every host unload from here on.
-            pinPluginModuleForProcessLifetime();
-            IntentionalLeakScope leak;
-            auto* p = new Pool();
-            for (int i = 0; i < PluginWorkerPool::kWorkers; ++i)
-                p->threads.emplace_back([p] { p->run(); });
-            return p;
-        } catch (...) {
-            return nullptr;
-        }
-    }();
+    static Pool* instance = makePool(PluginWorkerPool::kWorkers);
     return instance;
 }
 
-} // namespace
-
-bool PluginWorkerPool::submit(std::function<void()> job) noexcept
+/// LOW-10: the short lane - its own thread, so a capture write or a reference
+/// decode never queues behind other instances' session loads.
+Pool* shortPool() noexcept
 {
-    Pool* p = pool();
+    static Pool* instance = makePool(PluginWorkerPool::kShortWorkers);
+    return instance;
+}
+
+bool enqueue(Pool* p, std::function<void()>& job) noexcept
+{
     if (p == nullptr || p->threads.empty()) return false;
     try {
         {
@@ -108,12 +117,33 @@ bool PluginWorkerPool::submit(std::function<void()> job) noexcept
     }
 }
 
-int PluginWorkerPool::pendingForTesting() noexcept
+int pending(Pool* p) noexcept
 {
-    Pool* p = pool();
     if (p == nullptr) return 0;
     std::lock_guard<std::mutex> lock(p->mutex);
     return static_cast<int>(p->queue.size()) + p->busy;
+}
+
+} // namespace
+
+bool PluginWorkerPool::submit(std::function<void()> job) noexcept
+{
+    return enqueue(pool(), job);
+}
+
+bool PluginWorkerPool::submitShort(std::function<void()> job) noexcept
+{
+    return enqueue(shortPool(), job);
+}
+
+int PluginWorkerPool::pendingForTesting() noexcept
+{
+    return pending(pool());
+}
+
+int PluginWorkerPool::pendingShortForTesting() noexcept
+{
+    return pending(shortPool());
 }
 
 } // namespace khensu::copilot

@@ -7,27 +7,67 @@
 
 #if JucePlugin_Enable_ARA
 
+#include "AraJobReaper.h"
+#include "AraRegionRender.h"
 #include "AraSession.h"
 #include "../timeline/IssueTimeline.h"
 #include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace khensu::ara {
 
-/// The playback renderer passes the host's audio through untouched: Khensu
-/// analyses, it does not replace the region's audio. The Copilot's own
-/// chain then runs on that audio as it does without ARA.
+/// HIGH-01: renders the playback regions the host assigns to this instance
+/// from their audio sources, as an ARA2 playback renderer must - a host
+/// that has handed a region to the renderer need not play that region
+/// itself, so the old pass-through could leave the Copilot chain, meters and
+/// live analysis running on silence. Readers are made in prepareToPlay
+/// (message thread); realtime reads go through a BufferingAudioReader fed
+/// by a shared read-ahead thread, with no wait (a late block is a short
+/// dropout, never a stall). processBlock never allocates. The model is only
+/// read under a try-lock the document controller holds while the host edits
+/// it; while it is held (or a region's source rate differs from the
+/// playback rate, which this renderer does not resample) the host's audio
+/// is left untouched and processBlock returns false (fallback rendering).
+/// The Copilot's own chain then runs on the rendered audio as it does
+/// without ARA.
 class KhensuAraPlaybackRenderer final : public juce::ARAPlaybackRenderer {
   public:
-    using juce::ARAPlaybackRenderer::ARAPlaybackRenderer;
-    bool processBlock(juce::AudioBuffer<float>&, juce::AudioProcessor::Realtime,
-                      const juce::AudioPlayHead::PositionInfo&) noexcept override
-    {
-        return true;
-    }
+    KhensuAraPlaybackRenderer(ARA::PlugIn::DocumentController* documentController, juce::SpinLock& modelLock);
+    ~KhensuAraPlaybackRenderer() override;
+
+    /// Offline (non-realtime) reads wait this long for the read-ahead.
+    static constexpr int kOfflineReadTimeoutMs = 2000;
+
+    void prepareToPlay(double sampleRate, int maximumSamplesPerBlock, int numChannels,
+                       juce::AudioProcessor::ProcessingPrecision precision,
+                       AlwaysNonRealtime alwaysNonRealtime) override;
+    void releaseResources() override;
+    bool processBlock(juce::AudioBuffer<float>& buffer, juce::AudioProcessor::Realtime realtime,
+                      const juce::AudioPlayHead::PositionInfo& positionInfo) noexcept override;
     using juce::ARAPlaybackRenderer::processBlock;
+
+  private:
+    struct ReadAheadThread; // shared juce::TimeSliceThread for every renderer
+    struct SourceReader {
+        juce::ARAAudioSource* source = nullptr;
+        std::unique_ptr<juce::AudioFormatReader> reader;
+        juce::BufferingAudioReader* buffered = nullptr; ///< reader, when buffered
+    };
+
+    std::size_t readerIndexFor(const juce::ARAAudioSource* source) const noexcept;
+
+    juce::SpinLock& modelLock_;
+    std::unique_ptr<juce::SharedResourcePointer<ReadAheadThread>> readAhead_;
+    std::vector<SourceReader> readers_;
+    std::vector<render::RegionSlice> slices_; ///< capacity = region count, set in prepareToPlay
+    juce::AudioBuffer<float> scratch_;
+    double sampleRate_ = 0.0;
+    bool prepared_ = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(KhensuAraPlaybackRenderer)
 };
 
 /// Reads each audio source through ARAAudioSourceReader on a background job
@@ -74,6 +114,7 @@ class KhensuAraDocumentController final : public juce::ARADocumentControllerSpec
   private:
     struct SharedResult; // job <-> controller, guarded by its own mutex
     class AnalysisJob;
+    struct RetiredAnalysis; // a cancelled job + the reader/result it borrows
 
     struct SourceRecord {
         std::unique_ptr<juce::ARAAudioSourceReader> reader; ///< created/destroyed on the message thread
@@ -89,10 +130,20 @@ class KhensuAraDocumentController final : public juce::ARADocumentControllerSpec
     void scheduleAnalysis(juce::ARAAudioSource* source);
     void startPending();
     void cancelAnalysis(juce::ARAAudioSource* source, bool forget);
+    /// Hands the record's job, reader and result to the reaper (never blocks).
+    void retire(SourceRecord& record);
     void bump() noexcept { generation_.fetch_add(1, std::memory_order_acq_rel); }
 
     std::map<juce::ARAAudioSource*, SourceRecord> sources_; ///< message thread only
-    juce::ThreadPool pool_{1};
+    /// Held by pointer so a teardown overrun can leak it: ~ThreadPool would
+    /// wait again and then kill the worker inside the host (CRIT-03).
+    std::unique_ptr<juce::ThreadPool> pool_ = std::make_unique<juce::ThreadPool>(1);
+    /// Cancelled jobs still running; reaped by the timer (MED-19). Declared
+    /// after pool_ so it is destroyed first.
+    JobReaper<RetiredAnalysis> reaper_{*pool_};
+    /// Held (message thread) from willBeginEditing to didEndEditing; the
+    /// playback renderer only reads the model under a try-lock of it.
+    juce::SpinLock modelLock_;
     bool editing_ = false;
     std::atomic<uint64_t> generation_{1};
 

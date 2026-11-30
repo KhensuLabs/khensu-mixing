@@ -6,9 +6,33 @@
 #include "../../IAppController.h"
 #include "../shared/MetricDiffTable.h"
 #include <khensu/ipc/HttpServiceBridge.h>
-#include "../shared/IsoTime.h"
+#include "../shared/ServiceErrorHint.h"
+#include <optional>
 
 namespace khensu {
+
+namespace {
+/// "2026-11-29 14:05" in local time for a service timestamp (UTC ISO-8601
+/// with microseconds) - a list spanning days needs the date, not just HH:MM.
+/// Falls back to the raw date and clock digits if the string won't parse.
+juce::String localDateTime(const juce::String& iso)
+{
+    const int tIdx = iso.indexOfChar('T');
+    if (tIdx < 0) return iso;
+    juce::String s = iso;
+    const int dot = s.indexOfChar(tIdx, '.');
+    if (dot > 0) {
+        int end = dot + 1;
+        while (end < s.length() && juce::CharacterFunctions::isDigit(s[end]))
+            ++end;
+        s = s.substring(0, dot) + s.substring(end);
+    }
+    const auto t = juce::Time::fromISO8601(s);
+    if (t.toMilliseconds() == 0) return iso.substring(0, tIdx) + " " + iso.substring(tIdx + 1, tIdx + 6);
+    return t.formatted("%Y-%m-%d %H:%M");
+}
+} // namespace
+
 
 struct SnapshotHistoryPanel::RowComp final : public juce::Component {
     Row data;
@@ -76,6 +100,11 @@ struct SnapshotHistoryPanel::RowComp final : public juce::Component {
 void SnapshotHistoryPanel::EmptyStateComponent::paint(juce::Graphics& g)
 {
     // UXR-6: the shared empty state, like every other card.
+    if (errorText.isNotEmpty()) {
+        // A failed load is not an empty history.
+        KhensuEmptyState::paintInto(g, getLocalBounds(), TRANS("Couldn't load snapshots"), errorText);
+        return;
+    }
     KhensuEmptyState::paintInto(g, getLocalBounds(), TRANS("No snapshots yet"),
                                 TRANS("Save one above to start a named revision history for this session."));
 }
@@ -91,7 +120,7 @@ SnapshotHistoryPanel::SnapshotHistoryPanel(IAppController& c) : PanelCard(c, "Sn
 
     saveButton_.onClick = [this]() {
         auto label = labelEditor_.getText().trim();
-        if (label.isEmpty()) label = "Untitled snapshot";
+        if (label.isEmpty()) label = TRANS("Untitled snapshot");
         saveButton_.setEnabled(false);
         controller_.renders().saveNamedSnapshot(label,
                                       [this, self = juce::Component::SafePointer<SnapshotHistoryPanel>(this)](bool ok) {
@@ -100,9 +129,13 @@ SnapshotHistoryPanel::SnapshotHistoryPanel(IAppController& c) : PanelCard(c, "Sn
                                           if (ok) {
                                               labelEditor_.clear();
                                               refresh();
+                                              return;
                                           }
                                           // On failure the label text is left in the editor so the
-                                          // user can retry instead of silently losing what they typed.
+                                          // user can retry, and the app notice says it failed.
+                                          controller_.shell().showServiceError(
+                                              TRANS("Could not save the snapshot - check that the Khensu engine "
+                                                    "is running, then try again."));
                                       });
     };
     addAndMakeVisible(saveButton_);
@@ -121,22 +154,29 @@ void SnapshotHistoryPanel::refresh()
     const auto* s = controller_.getActiveSession();
     if (s == nullptr) {
         rowsSessionId_.clear();
+        emptyState_.errorText.clear();
         rebuild({});
         return;
     }
     const juce::String sessionId(s->id);
 
+    struct Fetched {
+        std::vector<Row> rows;
+        std::optional<ipc::BridgeError> error;
+    };
     fetchQuietly(*this, controller_, [sessionId]() {
         ipc::HttpServiceBridge bridge;
         auto result = bridge.getEvents(sessionId, 50);
 
-        std::vector<Row> rows;
+        Fetched fetched;
+        auto& rows = fetched.rows;
+        if (result.is_err()) fetched.error = result.error();
         if (result.is_ok()) {
             for (const auto& ev : result.value()) {
                 if (ev.event_type != "snapshot_created") continue;
 
                 Row r;
-                r.when = khensu::localHourMinute(ev.created_at); // UTC ISO-8601 -> local HH:MM
+                r.when = localDateTime(ev.created_at); // UTC ISO-8601 -> local date and time
                 r.label = ev.summary;
 
                 if (auto* payloadObj = ev.payload.getDynamicObject()) {
@@ -151,14 +191,15 @@ void SnapshotHistoryPanel::refresh()
             }
         }
 
-        return rows;
-    }, [sessionId](SnapshotHistoryPanel& self, std::vector<Row>&& rows) {
+        return fetched;
+    }, [sessionId](SnapshotHistoryPanel& self, Fetched&& fetched) {
         // AUDIT-042: a slow fetch for the previous session must not
         // list (and offer to Restore) that session's snapshots here.
         const auto* active = self.controller_.getActiveSession();
         if (active == nullptr || juce::String(active->id) != sessionId) return;
         self.rowsSessionId_ = sessionId;
-        self.rebuild(std::move(rows));
+        self.emptyState_.errorText = fetched.error ? serviceErrorLine(*fetched.error) : juce::String();
+        self.rebuild(std::move(fetched.rows));
     });
 }
 
@@ -200,6 +241,7 @@ void SnapshotHistoryPanel::rebuild(std::vector<Row> rows)
 
     const bool empty = rows.empty();
     emptyState_.setVisible(empty);
+    emptyState_.repaint();
     viewport_.setVisible(!empty);
 
     for (auto& r : rows) {

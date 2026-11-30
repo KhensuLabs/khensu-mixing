@@ -27,6 +27,32 @@ inline juce::String offsetLine(const AbLevelOffset& o)
     return TRANS("B is %s vs A").replace("%s", db) + " " + (o.matched ? TRANS("(matched)") : TRANS("(not matched)"));
 }
 
+/// The Delta button's states: idle, rendering (wet - dry is being made),
+/// playing (the transport plays the delta; a click stops it).
+enum class DeltaState { Idle, Rendering, Playing };
+
+/// The Delta button's tooltip for a state.
+inline juce::String deltaTooltip(DeltaState s)
+{
+    switch (s) {
+    case DeltaState::Rendering: return TRANS("Rendering the difference between A and B...");
+    case DeltaState::Playing: return TRANS("Playing only what changed - click to stop and return to A/B.");
+    case DeltaState::Idle: break;
+    }
+    return TRANS("Hear only what changed between A and B.");
+}
+
+/// The strip's line while the delta renders or plays (empty: the A/B line).
+inline juce::String deltaLine(DeltaState s)
+{
+    switch (s) {
+    case DeltaState::Rendering: return TRANS("Rendering the delta...");
+    case DeltaState::Playing: return TRANS("Delta: only what changed (click the Delta button to stop)");
+    case DeltaState::Idle: break;
+    }
+    return {};
+}
+
 } // namespace ab_text
 
 class AbControlStrip final : public juce::Component, private juce::Timer {
@@ -44,16 +70,15 @@ class AbControlStrip final : public juce::Component, private juce::Timer {
         bButton_.setTitle(TRANS("Play B - the current version"));
         bButton_.setTooltip(TRANS("B: the current version with your fixes, level-matched to A."));
         deltaButton_.setTitle(TRANS("Delta"));
-        deltaButton_.setTooltip(TRANS("Hear only what changed between A and B."));
+        deltaButton_.setTooltip(ab_text::deltaTooltip(ab_text::DeltaState::Idle));
+        deltaButton_.setClickingTogglesState(false);
         blindButton_.setTooltip(TRANS("A blind A/B trial: pick the better one without knowing which is which."));
         addAndMakeVisible(deltaButton_);
         addAndMakeVisible(blindButton_);
 
         aButton_.onClick = [this] { select(false); };
         bButton_.onClick = [this] { select(true); };
-        deltaButton_.onClick = [this] {
-            if (controller_.playback().hasAbComparison()) controller_.renders().renderDeltaSolo({}, {});
-        };
+        deltaButton_.onClick = [this] { toggleDelta(); };
         blindButton_.onClick = [this] { controller_.shell().showAbxTrial(); };
         // No controller call here (ENG-2): the owner may still be under
         // construction. The first timer tick fills the strip in.
@@ -85,8 +110,9 @@ class AbControlStrip final : public juce::Component, private juce::Timer {
         }
 
         g.setFont(KhensuTheme::numericFont(KhensuTheme::kFontLabel));
-        g.setColour(offset_.matched ? KhensuTheme::textSecondary : KhensuTheme::textTertiary);
-        g.drawText(line_, textArea_, juce::Justification::centredLeft, true);
+        const auto delta = ab_text::deltaLine(deltaState_);
+        g.setColour(delta.isNotEmpty() || offset_.matched ? KhensuTheme::textSecondary : KhensuTheme::textTertiary);
+        g.drawText(delta.isNotEmpty() ? delta : line_, textArea_, juce::Justification::centredLeft, true);
     }
 
     void resized() override
@@ -105,6 +131,7 @@ class AbControlStrip final : public juce::Component, private juce::Timer {
 
     /// Tests / diagnostics: the line as shown.
     const juce::String& offsetLine() const noexcept { return line_; }
+    ab_text::DeltaState deltaState() const noexcept { return deltaState_; }
 
   private:
     // The A / B halves draw nothing themselves; paint() draws the segment.
@@ -118,11 +145,61 @@ class AbControlStrip final : public juce::Component, private juce::Timer {
     {
         auto& playback = controller_.playback();
         if (!playback.hasAbComparison()) return;
-        if (playback.isPlayingProcessed() != b) playback.setAbSide(b);
+        if (deltaState_ == ab_text::DeltaState::Playing) {
+            // Leaving the delta: reload the chosen side even if it is the
+            // side A/B was already on (the transport holds the delta file).
+            setDeltaState(ab_text::DeltaState::Idle);
+            playback.setAbSide(b);
+        } else if (playback.isPlayingProcessed() != b) {
+            playback.setAbSide(b);
+        }
         update();
     }
 
-    void timerCallback() override { update(); }
+    void toggleDelta()
+    {
+        auto& playback = controller_.playback();
+        if (deltaState_ == ab_text::DeltaState::Rendering) return;
+        if (deltaState_ == ab_text::DeltaState::Playing) {
+            // Stop: back to whichever side A/B was on.
+            setDeltaState(ab_text::DeltaState::Idle);
+            if (playback.hasAbComparison()) playback.setAbSide(playback.isPlayingProcessed());
+            return;
+        }
+        if (!playback.hasAbComparison()) return;
+        setDeltaState(ab_text::DeltaState::Rendering);
+        juce::Component::SafePointer<AbControlStrip> self(this);
+        controller_.renders().renderDeltaSolo({}, [self](bool ok, juce::String pathOrError) {
+            if (self == nullptr) return;
+            if (!ok) {
+                self->setDeltaState(ab_text::DeltaState::Idle);
+                self->controller_.shell().showServiceError(TRANS("Delta failed:") + " " + pathOrError);
+                return;
+            }
+            self->deltaPath_ = pathOrError; // the transport now plays this file
+            self->setDeltaState(ab_text::DeltaState::Playing);
+        });
+    }
+
+    void setDeltaState(ab_text::DeltaState state)
+    {
+        deltaState_ = state;
+        if (state != ab_text::DeltaState::Playing) deltaPath_.clear();
+        deltaButton_.setToggleState(state == ab_text::DeltaState::Playing, juce::dontSendNotification);
+        deltaButton_.setEnabled(state != ab_text::DeltaState::Rendering && available_);
+        deltaButton_.setTooltip(ab_text::deltaTooltip(state));
+        repaint();
+    }
+
+    void timerCallback() override
+    {
+        // The delta ended elsewhere (the transport's A/B, a new version, a
+        // new session): the transport no longer plays its file.
+        if (deltaState_ == ab_text::DeltaState::Playing &&
+            juce::File(controller_.playback().currentAuditionPath()) != juce::File(deltaPath_))
+            setDeltaState(ab_text::DeltaState::Idle);
+        update();
+    }
 
     void update()
     {
@@ -138,7 +215,7 @@ class AbControlStrip final : public juce::Component, private juce::Timer {
         line_ = line;
         lastB_ = playback.isPlayingProcessed();
         bButton_.setEnabled(available);
-        deltaButton_.setEnabled(available);
+        deltaButton_.setEnabled(available && deltaState_ != ab_text::DeltaState::Rendering);
         blindButton_.setEnabled(available);
         repaint();
     }
@@ -152,6 +229,8 @@ class AbControlStrip final : public juce::Component, private juce::Timer {
     AbLevelOffset offset_;
     bool available_ = false;
     bool lastB_ = false;
+    ab_text::DeltaState deltaState_ = ab_text::DeltaState::Idle;
+    juce::String deltaPath_; ///< the delta file the transport plays (Playing)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AbControlStrip)
 };

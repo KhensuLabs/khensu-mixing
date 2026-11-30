@@ -114,6 +114,10 @@ class MasteringAgentPanel final : public juce::Component {
     void layoutCards();
 
     juce::String currentJobId_;
+    /// /start in flight (no job id yet); a Cancel then bumps startToken_ so
+    /// the id that arrives is cancelled server-side, not polled.
+    bool starting_ = false;
+    uint64_t startToken_ = 0;
     /// Session the running job was started for (captured in run(), AUDIT-002):
     /// a poll that finds another session active cancels the job instead of
     /// loading its candidate into the new session's A/B.

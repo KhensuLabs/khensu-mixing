@@ -20,19 +20,110 @@
 
 namespace khensu {
 
+// ---- MED-09: one deep analysis per file per process ------------------------
+
+std::optional<SharedServiceEnrichment::Payload>
+SharedServiceEnrichment::getOrFetch(const std::string& key, const CancelCheck& cancelled, const Fetch& fetch)
+{
+    const auto isCancelled = [&cancelled] { return cancelled && cancelled(); };
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (;;) {
+        if (isCancelled()) return std::nullopt;
+        const auto it = entries_.find(key);
+        if (it == entries_.end()) break;
+        auto& entry = it->second;
+        if (entry.payload) {
+            entry.lastUse = ++useCounter_;
+            return entry.payload;
+        }
+        if (entry.inFlight) {
+            // Another instance is fetching this file: wait for its answer,
+            // checking this caller's own cancel every slice.
+            cv_.wait_for(lock, std::chrono::milliseconds(kWaitSliceMs));
+            continue;
+        }
+        if (entry.failed && juce::Time::getMillisecondCounter() - entry.failedAtMs < kFailureHoldMs)
+            return std::nullopt;
+        break; // an old failure: try again
+    }
+    {
+        auto& entry = entries_[key];
+        entry.inFlight = true;
+        entry.failed = false;
+        entry.payload.reset();
+        entry.lastUse = ++useCounter_;
+    }
+    lock.unlock();
+
+    std::optional<Payload> result;
+    try {
+        result = fetch(cancelled);
+    } catch (...) {
+        // Never leave the entry in flight: waiters would wait for ever.
+        lock.lock();
+        entries_.erase(key);
+        cv_.notify_all();
+        throw;
+    }
+    fetches_.fetch_add(1, std::memory_order_relaxed);
+
+    lock.lock();
+    auto& entry = entries_[key];
+    entry.inFlight = false;
+    if (result) {
+        entry.payload = result;
+    } else if (isCancelled()) {
+        entries_.erase(key); // abandoned, not failed: the next waiter fetches
+    } else {
+        entry.failed = true;
+        entry.failedAtMs = juce::Time::getMillisecondCounter();
+    }
+    evictLocked();
+    cv_.notify_all();
+    return result;
+}
+
+void SharedServiceEnrichment::evictLocked()
+{
+    while (entries_.size() > kMaxEntries) {
+        auto oldest = entries_.end();
+        for (auto it = entries_.begin(); it != entries_.end(); ++it)
+            if (!it->second.inFlight && (oldest == entries_.end() || it->second.lastUse < oldest->second.lastUse))
+                oldest = it;
+        if (oldest == entries_.end()) return; // everything is in flight
+        entries_.erase(oldest);
+    }
+}
+
+std::string SharedServiceEnrichment::keyFor(const std::string& path)
+{
+    const juce::File file{juce::String(path)};
+    if (!file.existsAsFile()) return path;
+    return path + "|" + std::to_string(file.getSize()) + "|"
+           + std::to_string(file.getLastModificationTime().toMilliseconds());
+}
+
+SharedServiceEnrichment& SharedServiceEnrichment::processWide()
+{
+    static SharedServiceEnrichment instance;
+    return instance;
+}
+
+namespace {
+
 /// Deep analysis through the desktop-owned service, as a job polled every
 /// 100 ms so a cancel (superseded load / plugin unload) stops the wait almost
 /// immediately and cancels the server-side job too. The old single blocking
 /// /analyze/extended request could hold the worker for a whole analysis.
-bool CopilotAnalysisController::enrichFromService(AnalysisResult& analysis, const std::string& path,
-                                                  const CancelCheck& cancelled)
+std::optional<ipc::DeepAnalysisResponse> fetchDeepAnalysis(const std::string& path,
+                                                          const std::function<bool()>& cancelled)
 {
     // Short per-request timeouts: each blocking call bounds the cancel latency.
     auto bridge = copilot::ServiceClient::bridge(copilot::ServiceClient::kJobRequestMs);
-    if (cancelled() || !bridge.is_service_available() || cancelled()) return false;
+    if (cancelled() || !bridge.is_service_available() || cancelled()) return std::nullopt;
 
     auto started = bridge.startAnalysisJob(path, ipc::ILocalServiceBridge::AnalysisMode::Advanced);
-    if (!started.is_ok()) return false;
+    if (!started.is_ok()) return std::nullopt;
     const std::string jobId = started.value();
 
     constexpr juce::uint32 kDeadlineMs = 180 * 1000;
@@ -44,12 +135,12 @@ bool CopilotAnalysisController::enrichFromService(AnalysisResult& analysis, cons
     for (;;) {
         if (cancelled() || juce::Time::getMillisecondCounter() - startMs > kDeadlineMs) {
             bridge.cancelAnalysisJob(jobId);
-            return false;
+            return std::nullopt;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
         auto poll = bridge.getAnalysisProgress(jobId);
         if (!poll.is_ok()) {
-            if (++failures >= kMaxConsecutivePollFailures) return false;
+            if (++failures >= kMaxConsecutivePollFailures) return std::nullopt;
             continue;
         }
         failures = 0;
@@ -57,22 +148,41 @@ bool CopilotAnalysisController::enrichFromService(AnalysisResult& analysis, cons
         if (khensu::api::isTerminalStatus(status.status))
             break;
     }
-    if (!status.has_result || cancelled()) return false;
+    if (!status.has_result || cancelled()) return std::nullopt;
 
     // The finished job's result is the same payload /analyze/extended returns
     // and the service has it cached, so this re-fetch resolves immediately and
     // reuses the existing parser.
-    if (auto deep = bridge.analyze(path, ipc::ILocalServiceBridge::AnalysisMode::Advanced); deep.is_ok()) {
-        deep.value().apply_to(analysis.python_data);
-        analysis.python_analysis_ran = true;
-        analysis.mono_compat = deep.value().mono_compat;
-        analysis.translation_risk = deep.value().translation_risk;
-        analysis.harshness = deep.value().harshness;
-        analysis.resonance = deep.value().resonance;
-        analysis.mid_side_imbalance = deep.value().mid_side_imbalance;
-        return true;
-    }
-    return false;
+    if (auto deep = bridge.analyze(path, ipc::ILocalServiceBridge::AnalysisMode::Advanced); deep.is_ok())
+        return std::move(deep.value());
+    return std::nullopt;
+}
+
+} // namespace
+
+void CopilotAnalysisController::applyServiceResult(const ipc::DeepAnalysisResponse& deep, AnalysisResult& analysis)
+{
+    deep.apply_to(analysis.python_data);
+    analysis.python_analysis_ran = true;
+    analysis.mono_compat = deep.mono_compat;
+    analysis.translation_risk = deep.translation_risk;
+    analysis.harshness = deep.harshness;
+    analysis.resonance = deep.resonance;
+    analysis.mid_side_imbalance = deep.mid_side_imbalance;
+}
+
+bool CopilotAnalysisController::enrichFromService(AnalysisResult& analysis, const std::string& path,
+                                                  const CancelCheck& cancelled)
+{
+    if (cancelled()) return false;
+    // MED-09: instances that load the same file share one service job, and a
+    // reload (or another instance's later load) reuses its result.
+    auto deep = SharedServiceEnrichment::processWide().getOrFetch(
+        SharedServiceEnrichment::keyFor(path), cancelled,
+        [&path](const CancelCheck& c) { return fetchDeepAnalysis(path, c); });
+    if (!deep || cancelled()) return false;
+    applyServiceResult(*deep, analysis);
+    return true;
 }
 
 CopilotAnalysisController::CopilotAnalysisController(Loader loader) : loader_(std::move(loader))

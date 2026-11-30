@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace khensu {
@@ -21,6 +22,21 @@ bool configureHostedLayout(juce::AudioPluginInstance& instance, int channels);
 /// consume the latency of the path that actually ran.
 class HostedPluginChainManager final {
   public:
+    /// Why a slot is a placeholder (no live instance). The audio thread skips
+    /// every placeholder; the UI words each reason differently.
+    enum class PlaceholderReason {
+        /// The plugin could not be found or failed to load (audit M5).
+        Missing,
+        /// Loading it crashed or hung the host last time (MED-08 crash
+        /// quarantine, hosting/HostedLoadQuarantine.h). Loads only when the
+        /// user confirms it.
+        Quarantined,
+        /// Restored state names a plugin the processor will not load without
+        /// the user's say-so (a path outside the plugin path policy: UNC,
+        /// unknown folder).
+        NeedsConfirmation,
+    };
+
     /// Portable data captured in the parent VST3 state. `pluginState` is
     /// opaque to Khensu and is passed back verbatim to the hosted plugin after
     /// it has been recreated and prepared on the message thread.
@@ -42,6 +58,20 @@ class HostedPluginChainManager final {
         /// its saved state is persisted unchanged so nothing is lost.
         std::shared_ptr<juce::AudioPluginInstance> instance;
         juce::MemoryBlock placeholderState;
+        /// Placeholder bookkeeping; guarded by the manager's control lock.
+        PlaceholderReason placeholderReason = PlaceholderReason::Missing;
+        juce::String placeholderDetail;
+        /// Set once confirmPlaceholder() has handed this slot out for a load.
+        bool placeholderLoadRequested = false;
+        /// CRIT-01: true while the instance waits to be (re-)prepared on the
+        /// message thread. The audio thread skips the slot (dry) meanwhile;
+        /// the latency and tail reports leave it out. Only the message-thread
+        /// preparer clears it.
+        std::atomic<bool> needsPrepare{false};
+        /// Audio thread only: needsPrepare as read once at the start of the
+        /// current callback, so a prepare landing mid-callback cannot make a
+        /// slot run for some sub-blocks and not others.
+        bool audioSkip = false;
         std::atomic<bool> bypassed{false};
         std::atomic<float> wetMix{1.0f};
         /// Audio-thread ramp toward `wetMix`, or toward 0 while bypassed
@@ -91,13 +121,20 @@ class HostedPluginChainManager final {
         bool bypassed = false;
         float wetMix = 1.0f;
         int latencySamples = 0;
-        bool missing = false; ///< placeholder for a plugin that could not be restored
+        bool missing = false;           ///< any placeholder (no live instance)
+        bool quarantined = false;       ///< placeholder: PlaceholderReason::Quarantined
+        bool needsConfirmation = false; ///< placeholder: PlaceholderReason::NeedsConfirmation
+        bool loadRequested = false;     ///< placeholder: confirmPlaceholder() already handed it out
+        bool preparing = false;         ///< live slot waiting for its message-thread prepare (CRIT-01)
+        juce::String placeholderDetail; ///< why it is a placeholder, for the UI (may be empty)
 
         bool operator==(const SlotInfo& o) const noexcept
         {
             return id == o.id && name == o.name && filePath == o.filePath && bypassed == o.bypassed
                    && std::abs(wetMix - o.wetMix) < 1.0e-4f && latencySamples == o.latencySamples
-                   && missing == o.missing;
+                   && missing == o.missing && quarantined == o.quarantined
+                   && needsConfirmation == o.needsConfirmation && loadRequested == o.loadRequested
+                   && preparing == o.preparing && placeholderDetail == o.placeholderDetail;
         }
         bool operator!=(const SlotInfo& o) const noexcept { return !(*this == o); }
     };
@@ -105,11 +142,31 @@ class HostedPluginChainManager final {
     HostedPluginChainManager();
     ~HostedPluginChainManager();
 
-    /// THREAD_CONTEXT(UIThread). Configures every hosted instance's buses for
-    /// `preparedChannels`, then prepares it at the host's rate/block size.
+    /// Any thread. Records the host's rate/block size/channels and marks every
+    /// hosted instance for a re-prepare (buses configured for
+    /// `preparedChannels`, then prepareToPlay). CRIT-01: hosted instances are
+    /// only ever prepared on the message thread and never under the control
+    /// lock - a VST3 instance's prepareToPlay takes JUCE's MessageManagerLock,
+    /// which deadlocked against any message-thread call waiting on the lock.
+    /// Called on the message thread (or with no MessageManager at all) the
+    /// instances are prepared before this returns, as before; called from a
+    /// host engine thread, they are prepared on the next message-loop turn
+    /// and processBlock() runs them dry (skipped, latency not counted) until
+    /// then. The latency callback fires once a deferred prepare lands.
     void prepareToPlay(double sampleRate, int samplesPerBlock, int preparedChannels, bool nonRealtime = false);
-    /// Releases every hosted instance's resources (host stopped playback).
+    /// Any thread. Releases every hosted instance's resources (host stopped
+    /// playback); a deferred prepare still queued is dropped. Instances are
+    /// called outside the control lock.
     void releaseResources();
+
+    /// THREAD_CONTEXT(UIThread). Prepares every slot still marked by an
+    /// off-message-thread prepareToPlay(), outside the control lock, then lets
+    /// the audio thread run them again and fires the latency callback.
+    /// Normally scheduled by prepareToPlay() itself; public for callers that
+    /// want it done now (tests, a processor about to report latency).
+    void preparePendingSlots();
+    /// True while any active slot waits for its message-thread prepare.
+    bool hasPendingPrepare() const;
     /// Records the host's offline-render flag. Lock-free and allocation-free
     /// (AUDIT-004): the JUCE VST3 wrapper calls this from the audio callback
     /// on every block. processBlock() forwards it to the hosted instances it
@@ -144,13 +201,54 @@ class HostedPluginChainManager final {
 
     /// THREAD_CONTEXT(UIThread). Configures the instance's bus layout, then
     /// prepares it at the CURRENT prepared rate/block size (an async load may
-    /// have been created at a stale rate), then restores `pluginState`.
+    /// have been created at a stale rate), then restores `pluginState`. The
+    /// instance is called outside the control lock (CRIT-01).
     void addPluginInstance(std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& name,
                            const juce::String& filePath = {}, bool bypassed = false, float wetMix = 1.0f,
                            const juce::MemoryBlock* pluginState = nullptr);
     /// THREAD_CONTEXT(UIThread). Appends a placeholder for a saved slot whose
     /// plugin could not be restored, keeping its position, controls and state.
+    /// Same as addPlaceholderSlot(saved, PlaceholderReason::Missing).
     void addPlaceholder(const PersistedSlot& saved);
+
+    /// THREAD_CONTEXT(UIThread). Appends a placeholder slot carrying `saved`
+    /// (name, path, bypass, wet, opaque state - all persisted unchanged by
+    /// captureState()), with the reason it was not loaded and an optional
+    /// user-facing detail. The audio thread skips it. Returns its slot id.
+    uint64_t addPlaceholderSlot(const PersistedSlot& saved, PlaceholderReason reason,
+                                const juce::String& detail = {});
+
+    /// What confirmPlaceholder() hands back: the slot to fill and everything
+    /// saved with it (pluginState is the state replacePlaceholder() restores
+    /// into the new instance).
+    struct PlaceholderLoadRequest {
+        uint64_t slotId = 0;
+        PersistedSlot saved; ///< current name/path/bypass/wet + the saved plugin state
+        PlaceholderReason reason = PlaceholderReason::Missing;
+    };
+
+    /// THREAD_CONTEXT(UIThread). The user confirmed loading the placeholder at
+    /// `slotIndex` (any reason). Returns what to load and marks the slot as
+    /// requested, so a second click does not start a second load; nullopt for
+    /// an out-of-range index, a live slot, or a request already handed out.
+    /// The caller loads the plugin (format manager, path policy, crash
+    /// quarantine) and then calls replacePlaceholder(), or
+    /// setPlaceholderReason() when the load failed.
+    std::optional<PlaceholderLoadRequest> confirmPlaceholder(int slotIndex);
+
+    /// THREAD_CONTEXT(UIThread). Swaps the placeholder with `slotId` for
+    /// `instance` in place: same position, id, bypass and wet; layout and
+    /// prepare first, then the saved state restored (as addPluginInstance()).
+    /// Returns false (the instance is released) when the slot is gone or is
+    /// no longer a placeholder. An empty `name` keeps the placeholder's name.
+    bool replacePlaceholder(uint64_t slotId, std::unique_ptr<juce::AudioPluginInstance> instance,
+                            const juce::String& name = {});
+
+    /// THREAD_CONTEXT(UIThread). Re-words a placeholder (e.g. a confirmed load
+    /// that failed becomes Missing with the loader's error) and clears its
+    /// requested flag, so it can be confirmed again. False if `slotId` is not
+    /// a placeholder in the active chain.
+    bool setPlaceholderReason(uint64_t slotId, PlaceholderReason reason, const juce::String& detail = {});
     void removePlugin(int slotIndex);
     /// THREAD_CONTEXT(UIThread). Moves slot `fromIndex` to `toIndex` (PLG-06)
     /// with the same copy-and-publish snapshot handoff as add/remove: the
@@ -212,8 +310,40 @@ class HostedPluginChainManager final {
     void pruneCompletedRetirements(uint64_t completedEpoch);
     void publishReplacement(std::shared_ptr<Chain> replacement, uint64_t completedEpoch);
     void appendSlot(std::shared_ptr<Slot> slot);
-    void prepareSlotLocked(Slot& slot);
+    std::shared_ptr<Slot> findSlotLocked(uint64_t slotId) const;
+
+    /// The prepare parameters, copied under the control lock so a hosted
+    /// instance can be prepared without holding it (CRIT-01).
+    struct PrepareParams {
+        double sampleRate = 44100.0;
+        int blockSize = 512;
+        int channels = 2;
+        uint64_t generation = 0;
+    };
+    PrepareParams prepareParamsLocked() const;
+    /// Message thread, control lock NOT held: configures, prepares and sizes
+    /// `slot` for `params`. The slot is either unpublished or flagged
+    /// needsPrepare, so the audio thread is not using it.
+    void prepareSlotUnlocked(Slot& slot, const PrepareParams& params);
+    /// Message thread: prepares, then restores `pluginState` into, a slot that
+    /// is not yet published; returns the generation it was prepared for.
+    uint64_t readyNewSlot(Slot& slot, const juce::MemoryBlock* pluginState);
+    /// Runs the pending prepares now when on the message thread (or when no
+    /// MessageManager exists), else posts them once to the message thread.
+    void prepareOnMessageThread(bool notifyWhenDone);
+    /// Prepares every flagged slot; returns true when any was prepared.
+    bool runPendingPrepares();
     void notifyLatencyChanged();
+
+    /// Lets a posted prepare find out that the manager is gone.
+    struct AliveToken {
+        juce::CriticalSection lock;
+        HostedPluginChainManager* owner = nullptr;
+    };
+    std::shared_ptr<AliveToken> alive_;
+    std::atomic<bool> preparePosted_{false};
+    uint64_t prepareGeneration_ = 0; ///< bumped by every prepare/release; under mutex_
+    bool released_ = false;          ///< releaseResources() since the last prepare; under mutex_
 
     class LatencyListener;
     std::unique_ptr<LatencyListener> latencyListener_;

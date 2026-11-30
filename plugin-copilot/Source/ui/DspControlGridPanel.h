@@ -1,5 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
+#include "GestureGuard.h"
+#include "PluginKnob.h"
 #include "PluginLookAndFeel.h"
 #include <khensu/ui/KhensuKnob.h>
 #include <khensu/ui/ModuleViz.h>
@@ -47,13 +49,25 @@ class DspControlGridPanel final : public juce::Component, private juce::Timer {
     int selectedBand() const noexcept { return selectedBand_; }
     void selectBand(int number);
 
+    /// MED-14 (tests): the poll's current interval in ms (0 = stopped), and
+    /// one tick of it.
+    int timerIntervalForTest() const noexcept { return getTimerInterval(); }
+    void tickForTest() { timerCallback(); }
+    /// LOW-07 (tests): true while a knob drag or wheel burst holds a gesture.
+    bool anyGestureOpenForTest() const noexcept;
+
+    static constexpr int kShownHz = 30; ///< VIZ-6b: the live reduction meters
+
   private:
-    void timerCallback() override; // 10 Hz while shown - repaints when an AI-set dot changes
+    void timerCallback() override; // 30 Hz while showing - meters, AI-set dots
 
     struct KnobRow {
         juce::String paramId;
-        std::unique_ptr<ui::KhensuKnob> knob;
+        std::unique_ptr<PluginKnob> knob;
         std::unique_ptr<juce::SliderParameterAttachment> attachment;
+        /// LOW-07: ends a drag's gesture if the panel goes away mid-drag.
+        /// After the attachment, so it is destroyed first.
+        std::unique_ptr<SliderGestureGuard> guard;
     };
     struct ToggleRow {
         juce::String paramId;
@@ -98,6 +112,7 @@ class DspControlGridPanel final : public juce::Component, private juce::Timer {
     std::vector<KnobRow> knobs_;
     std::vector<ToggleRow> stageToggles_; // hpf, lpf, eq 1-3, comp, multiband, de-esser, limiter
     std::vector<bool> lastAiFlags_;
+    std::vector<bool> aiFlagsScratch_; ///< MED-14: reused each tick, no per-tick allocation
     /// Page::More: which band the selected-band controls follow.
     juce::ComboBox bandSelector_;
     ToggleRow eqVintage_; ///< MH-1: the bands' design (Page::More only)

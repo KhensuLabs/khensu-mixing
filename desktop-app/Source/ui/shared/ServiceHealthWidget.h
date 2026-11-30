@@ -89,7 +89,19 @@ class ServiceHealthWidget final : public juce::Button, private juce::Timer {
 
   private:
     static juce::Font labelFont() { return KhensuTheme::labelFont(KhensuTheme::kFontLabel); }
-    void timerCallback() override { repaint(); }
+    // Polls the status 5 times a second but repaints only when it changed,
+    // and not at all while hidden (it repainted 5 times a second always).
+    void timerCallback() override
+    {
+        if (!isShowing()) return;
+        const auto status = getStatus ? getStatus() : SidebarComponent::PythonStatus::Stopped;
+        if (painted_ && status == lastStatus_) return;
+        painted_ = true;
+        lastStatus_ = status;
+        repaint();
+    }
+    SidebarComponent::PythonStatus lastStatus_ = SidebarComponent::PythonStatus::Stopped;
+    bool painted_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ServiceHealthWidget)
 };

@@ -2,6 +2,7 @@
 #include "AppController.h"
 #include "ui/shared/KhensuTheme.h"
 #include "settings/OnlineSettings.h"
+#include "ui/shared/WindowBounds.h"
 #include <khensu/common/AppPaths.h>
 
 namespace khensu {
@@ -18,6 +19,9 @@ MainWindow::MainWindow(const juce::String& name)
     // Dashboard grid get negative / zero bounds.
     setResizeLimits(1024, 640, 16384, 16384);
     centreWithSize(1440, 900);
+    // The size and place it had when it last closed (clamped onto a display
+    // that still exists); 1440x900 in the middle on the first launch.
+    if (!isDiagnosticLaunch()) restoreWindowState();
     setVisible(true);
 #if JUCE_WINDOWS
     // CE-PLT-4: JUCE 8 gives every Windows peer the Direct2D renderer (engine
@@ -36,6 +40,51 @@ MainWindow::MainWindow(const juce::String& name)
 #endif
 }
 
-void MainWindow::closeButtonPressed() { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+MainWindow::~MainWindow() { saveWindowState(); }
+
+void MainWindow::closeButtonPressed()
+{
+    saveWindowState();
+    juce::JUCEApplication::getInstance()->systemRequestedQuit();
+}
+
+bool MainWindow::isDiagnosticLaunch()
+{
+    for (const auto& arg : juce::JUCEApplicationBase::getCommandLineParameterArray())
+        if (arg.startsWith("--")) return true;
+    return false;
+}
+
+juce::File MainWindow::windowStateFile()
+{
+    return juce::File(juce::String(AppPaths::dataDirectory())).getChildFile("window_state.txt");
+}
+
+bool MainWindow::restoreWindowState()
+{
+    const auto file = windowStateFile();
+    if (!file.existsAsFile()) return false;
+    const auto saved = window_bounds::parse(file.loadFileAsString());
+    if (!saved.has_value()) return false;
+    std::vector<juce::Rectangle<int>> areas;
+    const auto& displays = juce::Desktop::getInstance().getDisplays();
+    if (const auto* primary = displays.getPrimaryDisplay()) areas.push_back(primary->userBounds.toNearestInt());
+    for (const auto& d : displays.displays)
+        if (!d.isMain) areas.push_back(d.userBounds.toNearestInt());
+    const auto bounds = window_bounds::clampToDisplays(saved->bounds, areas, 1024, 640);
+    if (!bounds.has_value()) return false;
+    window_bounds::Saved clamped{*bounds, saved->fullScreen};
+    return restoreWindowStateFromString(window_bounds::format(clamped));
+}
+
+void MainWindow::saveWindowState()
+{
+    if (isDiagnosticLaunch() || !isOnDesktop() || isMinimised()) return;
+    const auto state = getWindowStateAsString();
+    if (!window_bounds::parse(state).has_value()) return;
+    const auto file = windowStateFile();
+    if (!file.getParentDirectory().exists()) return;
+    if (!file.replaceWithText(state)) juce::Logger::writeToLog("MainWindow: could not save the window state");
+}
 
 } // namespace khensu

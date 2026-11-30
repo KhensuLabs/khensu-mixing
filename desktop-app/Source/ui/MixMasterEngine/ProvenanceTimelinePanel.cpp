@@ -4,9 +4,32 @@
 #include "../shared/PanelRunState.h"
 #include "../shared/KhensuLookAndFeel.h"
 #include "../../IAppController.h"
-#include "../shared/IsoTime.h"
+#include <optional>
 
 namespace khensu {
+
+namespace {
+/// "2026-11-29 14:05" in local time for a service timestamp (UTC ISO-8601
+/// with microseconds) - a list spanning days needs the date, not just HH:MM.
+/// Falls back to the raw date and clock digits if the string won't parse.
+juce::String localDateTime(const juce::String& iso)
+{
+    const int tIdx = iso.indexOfChar('T');
+    if (tIdx < 0) return iso;
+    juce::String s = iso;
+    const int dot = s.indexOfChar(tIdx, '.');
+    if (dot > 0) {
+        int end = dot + 1;
+        while (end < s.length() && juce::CharacterFunctions::isDigit(s[end]))
+            ++end;
+        s = s.substring(0, dot) + s.substring(end);
+    }
+    const auto t = juce::Time::fromISO8601(s);
+    if (t.toMilliseconds() == 0) return iso.substring(0, tIdx) + " " + iso.substring(tIdx + 1, tIdx + 6);
+    return t.formatted("%Y-%m-%d %H:%M");
+}
+} // namespace
+
 
 struct ProvenanceTimelinePanel::RowComp : public juce::Component {
     Row data;
@@ -56,8 +79,7 @@ ProvenanceTimelinePanel::ProvenanceTimelinePanel(IAppController& c) : PanelCard(
     viewport_.setViewedComponent(&content_, false);
     addAndMakeVisible(viewport_);
 
-    emptyState_.setMessage(TRANS("No changes recorded yet for this session."),
-                           TRANS("Apply a copilot chain or accept a recommendation to start the timeline."));
+    showEmptyMessage({});
     addAndMakeVisible(emptyState_);
 
     exportStoryboardButton_.setTooltip(TRANS("Writes a client-facing HTML storyboard of this session's "
@@ -106,20 +128,27 @@ void ProvenanceTimelinePanel::refresh()
 {
     const auto* s = controller_.getActiveSession();
     if (s == nullptr) {
+        showEmptyMessage({});
         rebuild({});
         return;
     }
     const juce::String sessionId(s->id);
 
+    struct Fetched {
+        std::vector<Row> rows;
+        std::optional<ipc::BridgeError> error;
+    };
     fetchQuietly(*this, controller_, [sessionId]() {
         ipc::HttpServiceBridge bridge;
         auto result = bridge.getEvents(sessionId, 100);
 
-        std::vector<Row> rows;
+        Fetched fetched;
+        auto& rows = fetched.rows;
+        if (result.is_err()) fetched.error = result.error();
         if (result.is_ok()) {
             for (const auto& ev : result.value()) {
                 Row r;
-                r.when = khensu::localHourMinute(ev.created_at); // UTC ISO-8601 -> local HH:MM
+                r.when = localDateTime(ev.created_at); // UTC ISO-8601 -> local date and time
                 r.summary = ev.summary;
                 r.recId = ev.recommendation_id;
 
@@ -144,13 +173,24 @@ void ProvenanceTimelinePanel::refresh()
             }
         }
 
-        return rows;
-    }, [sessionId](ProvenanceTimelinePanel& self, std::vector<Row>&& rows) {
+        return fetched;
+    }, [sessionId](ProvenanceTimelinePanel& self, Fetched&& fetched) {
         // AUDIT-042: drop a previous session's timeline.
         const auto* active = self.controller_.getActiveSession();
         if (active == nullptr || juce::String(active->id) != sessionId) return;
-        self.rebuild(std::move(rows));
+        self.showEmptyMessage(fetched.error ? serviceErrorLine(*fetched.error) : juce::String());
+        self.rebuild(std::move(fetched.rows));
     });
+}
+
+void ProvenanceTimelinePanel::showEmptyMessage(const juce::String& loadError)
+{
+    // A failed load is not an empty timeline.
+    if (loadError.isNotEmpty())
+        emptyState_.setMessage(TRANS("Couldn't load the timeline."), loadError);
+    else
+        emptyState_.setMessage(TRANS("No changes recorded yet for this session."),
+                               TRANS("Apply a copilot chain or accept a recommendation to start the timeline."));
 }
 
 void ProvenanceTimelinePanel::rebuild(std::vector<Row> rows)

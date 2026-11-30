@@ -289,7 +289,9 @@ void StemService::runStemSeparation(const juce::String& method,
             // used to clear the NEXT session's in-flight separation (AUDIT-067).
             if (!staleSession) self->sessions_.state().separatingStems = false;
             if (staleSession) {
-                cb(false, TRANS("Session changed before separation finished."));
+                cb(false, self->cancelledGeneration_.load() == separationGeneration
+                              ? TRANS("Stem separation cancelled.")
+                              : TRANS("Session changed before separation finished."));
                 self->notifyVocalAnalysisListeners();
                 return;
             }
@@ -386,6 +388,17 @@ void StemService::resetForSession()
     sessions_.state().separatingStems = false;
     editedVocal_.clear();
     notifyCurrentVocal();
+}
+
+void StemService::cancelSeparation()
+{
+    if (!sessions_.state().separatingStems) return;
+    // The same stop as a session change (AUDIT-067): the poll loop sees the
+    // new generation, cancels the server job and its result is dropped.
+    cancelledGeneration_.store(separationGeneration_.fetch_add(1));
+    sessions_.state().separatingStems = false;
+    // The worker's own "stems:cancelled" is dropped as stale; end the stage here.
+    if (onStemProgress) onStemProgress("stems:cancelled:0", 6, 6);
 }
 
 juce::String StemService::currentVocalStem() const
