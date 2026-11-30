@@ -37,14 +37,14 @@ juce::Typeface::Ptr loadBundledTypeface(const juce::String& relativePath)
 } // namespace
 
 // Defaults mirror the Dark branch of setTheme().
-juce::Colour KhensuTheme::bgVoid(0xff0b0c0e);
-juce::Colour KhensuTheme::bgBase(0xff101113);
-juce::Colour KhensuTheme::bgSurface(0xff16181b);
-juce::Colour KhensuTheme::bgRaised(0xff1c1f23);
-juce::Colour KhensuTheme::bgOverlay(0xff24282d);
+juce::Colour KhensuTheme::bgVoid(0xff080a0d);
+juce::Colour KhensuTheme::bgBase(0xff0d1014);
+juce::Colour KhensuTheme::bgSurface(0xff14181e);
+juce::Colour KhensuTheme::bgRaised(0xff1b2028);
+juce::Colour KhensuTheme::bgOverlay(0xff232a34);
 
-juce::Colour KhensuTheme::borderSubtle(0x14ffffff);
-juce::Colour KhensuTheme::borderActive(0x26ffffff);
+juce::Colour KhensuTheme::borderSubtle(0x1affffff);
+juce::Colour KhensuTheme::borderActive(0x30ffffff);
 
 juce::Colour KhensuTheme::accentTeal(0xff22d3c5);
 juce::Colour KhensuTheme::accentTealDim(0x3322d3c5);
@@ -68,7 +68,7 @@ juce::Colour KhensuTheme::focusRing(0xff22d3c5);
 
 juce::Colour KhensuTheme::textPrimary(0xffe8eaed);
 juce::Colour KhensuTheme::textSecondary(0xff9aa1a9);
-juce::Colour KhensuTheme::textTertiary(0xff878e97);
+juce::Colour KhensuTheme::textTertiary(0xff8e96a1);
 juce::Colour KhensuTheme::textAccent(0xff22d3c5);
 // VIZ-F2: assigned per theme in setTheme(); these are the Dark values.
 juce::Colour KhensuTheme::vizSpreadOuter(0x14e8eaed);
@@ -248,15 +248,15 @@ void KhensuTheme::setTheme(Theme t)
     // palette has been retired onto these.)
     switch (t) {
     case Theme::Dark:
-        // Studio (UI-3): near-monochrome graphite surfaces and ONE accent, teal.
-        // Magenta stays only as a categorical data colour, never decoration.
-        bgVoid = juce::Colour(0xff0b0c0e);
-        bgBase = juce::Colour(0xff101113);
-        bgSurface = juce::Colour(0xff16181b);
-        bgRaised = juce::Colour(0xff1c1f23);
-        bgOverlay = juce::Colour(0xff24282d);
-        borderSubtle = juce::Colour(0x14ffffff);
-        borderActive = juce::Colour(0x26ffffff);
+        // Studio Instrument (3-tier OLED depth): deep obsidian void, frosted
+        // instrument decks, recessed OLED display wells, and one primary accent.
+        bgVoid = juce::Colour(0xff080a0d);
+        bgBase = juce::Colour(0xff0d1014);
+        bgSurface = juce::Colour(0xff14181e);
+        bgRaised = juce::Colour(0xff1b2028);
+        bgOverlay = juce::Colour(0xff232a34);
+        borderSubtle = juce::Colour(0x1affffff);
+        borderActive = juce::Colour(0x30ffffff);
         accentTeal = juce::Colour(0xff22d3c5);
         accentTealDim = juce::Colour(0x3322d3c5);
         accentAmber = juce::Colour(0xfff5a623);
@@ -272,12 +272,12 @@ void KhensuTheme::setTheme(Theme t)
         accentGreen = juce::Colour(0xff34d399);
         accentGreenDim = juce::Colour(0x3334d399);
         scrim = juce::Colour(0xb3000000);
-        shadowColour = juce::Colour(0x66000000);
-        highlight = juce::Colour(0x08ffffff);
+        shadowColour = juce::Colour(0x78000000);
+        highlight = juce::Colour(0x0cffffff);
         focusRing = juce::Colour(0xff22d3c5);
         textPrimary = juce::Colour(0xffe8eaed);
         textSecondary = juce::Colour(0xff9aa1a9);
-        textTertiary = juce::Colour(0xff878e97); // UX-16: 4.9:1 on bgRaised (was 4.2)
+        textTertiary = juce::Colour(0xff8e96a1); // UX-16: > 5.0:1 on bgRaised
         textAccent = juce::Colour(0xff22d3c5);
         break;
 

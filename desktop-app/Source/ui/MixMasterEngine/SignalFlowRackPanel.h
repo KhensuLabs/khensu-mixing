@@ -123,26 +123,50 @@ class SignalFlowRackPanel final : public PanelCard, private juce::Timer {
     bool moduleOn(int module) const;
     void layoutCanvas(int width);
     void paintCanvas(juce::Graphics& g);
+    void paintUnifiedEq(juce::Graphics& g, juce::Rectangle<float> r);
     /// VIZ-6a: the module's response / transfer curve / reduction history.
     void paintModuleViz(juce::Graphics& g, int module, juce::Rectangle<float> r, bool on);
     float paramValue(const char* id, float fallback) const;
+    int eqNodeAt(juce::Point<float> pos) const;
+    void dragEqNode(int nodeIdx, juce::Point<float> pos);
+    void wheelEqNode(int nodeIdx, float deltaY);
+    void toggleEqNode(int nodeIdx);
     bool timelineRequested_ = false;
     bool isUserInteracting() const;
 
     struct Canvas final : public juce::Component, public juce::SettableTooltipClient {
         std::function<void(juce::Graphics&)> painter;
+        std::function<void(const juce::MouseEvent&)> onDown, onDrag, onUp, onDouble, onMove;
+        /// True when the wheel was used (over an EQ node); otherwise it scrolls the rack.
+        std::function<bool(const juce::MouseEvent&, const juce::MouseWheelDetails&)> onWheel;
         HoverCells hover; ///< VIZ-U3: each module drawing's readout
         void paint(juce::Graphics& g) override
         {
             hover.clear();
             if (painter) painter(g);
         }
-        void mouseMove(const juce::MouseEvent& e) override { hover.update(*this, e.position); }
+        void mouseMove(const juce::MouseEvent& e) override
+        {
+            if (onMove) onMove(e);
+            hover.update(*this, e.position);
+        }
         void mouseExit(const juce::MouseEvent&) override { setTooltip({}); }
+        void mouseDown(const juce::MouseEvent& e) override { if (onDown) onDown(e); }
+        void mouseDrag(const juce::MouseEvent& e) override { if (onDrag) onDrag(e); }
+        void mouseUp(const juce::MouseEvent& e) override { if (onUp) onUp(e); }
+        void mouseDoubleClick(const juce::MouseEvent& e) override { if (onDouble) onDouble(e); }
+        void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            if (!(onWheel && onWheel(e, w))) juce::Component::mouseWheelMove(e, w);
+        }
     };
 
     juce::Viewport viewport_;
     Canvas canvas_;
+    juce::Rectangle<float> unifiedEqBounds_;
+    int eqH_ = 128; ///< the EQ canvas's height, set by layoutCanvas
+    int activeEqNode_ = -1;
+    int hoveredEqNode_ = -1;
 
     std::vector<Module> modules_;
     std::vector<Knob> knobs_;

@@ -1,5 +1,6 @@
 #include <khensu/ui/ChartKit.h>
 #include <khensu/ui/KhensuPalette.h>
+#include <khensu/ui/StudioStyle.h>
 #include <algorithm>
 #include <cmath>
 
@@ -537,6 +538,7 @@ void ChartView::paint(juce::Graphics& g)
     syncPaletteStyle();
     const auto plot = plotArea();
     if (plot.isEmpty()) return;
+    studio::drawOledWell(g, plot, 5.0f);
     paintGrid(g, plot);
     {
         juce::Graphics::ScopedSaveState s(g);

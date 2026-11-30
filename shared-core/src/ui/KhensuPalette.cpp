@@ -11,9 +11,9 @@ namespace khensu::ui {
 // semantic mapping is: bgPanel<->bgSurface, textMuted<->textSecondary,
 // statusWarn<->accentAmber, statusBad<->accentRed, statusGood<->accentGreen.
 // The statics start on the Dark set (UI-3 studio tokens).
-juce::Colour Palette::bgVoid(0xff0b0c0e);
-juce::Colour Palette::bgBase(0xff101113);
-juce::Colour Palette::bgPanel(0xff16181b);
+juce::Colour Palette::bgVoid(0xff080a0d);
+juce::Colour Palette::bgBase(0xff0d1014);
+juce::Colour Palette::bgPanel(0xff14181e);
 juce::Colour Palette::accentTeal(0xff22d3c5);
 juce::Colour Palette::textPrimary(0xffe8eaed);
 juce::Colour Palette::textMuted(0xff9aa1a9);
@@ -21,7 +21,7 @@ juce::Colour Palette::statusWarn(0xfff5a623);
 juce::Colour Palette::statusBad(0xffff4d6a);
 juce::Colour Palette::statusGood(0xff34d399);
 juce::Colour Palette::accentBlue(0xff4da3ff);
-juce::Colour Palette::borderActive(0x26ffffff);
+juce::Colour Palette::borderActive(0x30ffffff);
 
 namespace {
 Palette::Theme g_theme = Palette::Theme::Dark;
@@ -56,9 +56,9 @@ Palette::Tokens Palette::tokensFor(Theme theme)
     case Theme::Dark:
         break;
     }
-    return {juce::Colour(0xff0b0c0e), juce::Colour(0xff101113), juce::Colour(0xff16181b), juce::Colour(0xff22d3c5),
+    return {juce::Colour(0xff080a0d), juce::Colour(0xff0d1014), juce::Colour(0xff14181e), juce::Colour(0xff22d3c5),
             juce::Colour(0xffe8eaed), juce::Colour(0xff9aa1a9), juce::Colour(0xfff5a623), juce::Colour(0xffff4d6a),
-            juce::Colour(0xff34d399), juce::Colour(0xff4da3ff), juce::Colour(0x26ffffff)};
+            juce::Colour(0xff34d399), juce::Colour(0xff4da3ff), juce::Colour(0x30ffffff)};
 }
 
 void Palette::setTheme(Theme theme)

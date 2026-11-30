@@ -6,6 +6,7 @@
 #include "ChartStyle.h"       // VIZ-U3 readout
 #include <khensu/ui/ChartScales.h> // VIS-3: the one frequency axis
 #include <khensu/ui/KhensuPalette.h>
+#include <khensu/ui/StudioStyle.h>
 #include <khensu/ui/VizPalette.h>
 #include <algorithm>
 #include <cmath>
@@ -23,6 +24,21 @@ constexpr float kAxisH = 18.0f;
 constexpr float kLeftW = 40.0f;
 constexpr float kRightW = 12.0f;
 constexpr float kFindingsLabelW = 96.0f;
+constexpr float kBandStripH = 16.0f;
+
+struct FreqZone {
+    const char* name;
+    float loHz, hiHz;
+};
+constexpr FreqZone kFreqZones[] = {
+    {NEEDS_TRANS("SUB"), 20.0f, 60.0f},
+    {NEEDS_TRANS("BASS"), 60.0f, 200.0f},
+    {NEEDS_TRANS("LOW-MID"), 200.0f, 500.0f},
+    {NEEDS_TRANS("MID"), 500.0f, 2000.0f},
+    {NEEDS_TRANS("PRESENCE"), 2000.0f, 6000.0f},
+    {NEEDS_TRANS("AIR"), 6000.0f, 20000.0f},
+};
+constexpr int kNumFreqZones = 6;
 
 /// BUG-4: "Translation" for one finding, "Translation x3" for a kind of three.
 juce::String chipText(const juce::String& label, size_t count)
@@ -52,6 +68,7 @@ HeroSpectrumView::HeroSpectrumView()
 
 void HeroSpectrumView::onVBlank()
 {
+    bool needsRepaint = false;
     if (originalProbe_ && isShowing()) {
         const float target = originalProbe_() ? 0.0f : 1.0f;
         if (target != abTo_) {
@@ -60,7 +77,37 @@ void HeroSpectrumView::onVBlank()
             abStartMs_ = juce::Time::getMillisecondCounterHiRes();
         }
     }
-    if (juce::Time::getMillisecondCounterHiRes() - abStartMs_ <= kAnimMs + 20.0) repaint();
+    // A band solo ends when the spectrum is hidden (a screen or session
+    // change) or when another surface has taken over the live preview.
+    if (soloedBand_ >= 0) {
+        if (!isShowing())
+            clearBandSolo();
+        else if (soloStillActive && !soloStillActive()) {
+            soloedBand_ = -1;
+            needsRepaint = true;
+        }
+    }
+    if (needsRepaint || juce::Time::getMillisecondCounterHiRes() - abStartMs_ <= kAnimMs + 20.0) repaint();
+}
+
+void HeroSpectrumView::clearBandSolo()
+{
+    if (soloedBand_ < 0) return;
+    soloedBand_ = -1;
+    if (onBandSolo) onBandSolo(kMinHz, kMaxHz, false);
+    repaint();
+}
+
+int HeroSpectrumView::bandZoneAt(juce::Point<float> pos) const
+{
+    const auto plot = plotArea();
+    if (plot.isEmpty()) return -1;
+    const auto strip = plot.withHeight(kBandStripH);
+    if (!strip.contains(pos)) return -1;
+    for (int i = 0; i < kNumFreqZones; ++i) {
+        if (pos.x >= xForHz(kFreqZones[i].loHz) && pos.x <= xForHz(kFreqZones[i].hiHz)) return i;
+    }
+    return -1;
 }
 
 float HeroSpectrumView::abWeight() const noexcept
@@ -339,11 +386,13 @@ std::string HeroSpectrumView::findingAt(juce::Point<float> pos) const
 void HeroSpectrumView::mouseMove(const juce::MouseEvent& e)
 {
     hoverPos_ = e.position;
-    const auto key = findingAt(e.position);
-    const bool inPlot = plotArea().contains(e.position) && model_.hasSpectrum();
-    setMouseCursor(!key.empty() || tileAt(e.position) >= 0 ? juce::MouseCursor::PointingHandCursor
-                                                          : juce::MouseCursor::NormalCursor);
-    if (key != hovered_ || !key.empty() || inPlot || inPlot != hoverInPlot_) {
+    const int band = model_.hasSpectrum() ? bandZoneAt(e.position) : -1;
+    const auto key = band >= 0 ? std::string() : findingAt(e.position);
+    const bool inPlot = plotArea().contains(e.position) && model_.hasSpectrum() && band < 0;
+    setMouseCursor(!key.empty() || tileAt(e.position) >= 0 || band >= 0 ? juce::MouseCursor::PointingHandCursor
+                                                                        : juce::MouseCursor::NormalCursor);
+    if (band != hoveredBand_ || key != hovered_ || !key.empty() || inPlot || inPlot != hoverInPlot_) {
+        hoveredBand_ = band;
         hovered_ = key;
         hoverInPlot_ = inPlot;
         repaint();
@@ -352,15 +401,27 @@ void HeroSpectrumView::mouseMove(const juce::MouseEvent& e)
 
 void HeroSpectrumView::mouseExit(const juce::MouseEvent&)
 {
-    if (hovered_.empty() && !hoverInPlot_) return;
+    if (hovered_.empty() && !hoverInPlot_ && hoveredBand_ < 0) return;
     hovered_.clear();
     hoverInPlot_ = false;
+    hoveredBand_ = -1;
     repaint();
 }
 
 void HeroSpectrumView::mouseUp(const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu() || e.mouseWasDraggedSinceMouseDown()) return;
+    if (const int band = model_.hasSpectrum() ? bandZoneAt(e.position) : -1; band >= 0) {
+        if (soloedBand_ == band) {
+            soloedBand_ = -1;
+            if (onBandSolo) onBandSolo(kMinHz, kMaxHz, false);
+        } else {
+            soloedBand_ = band;
+            if (onBandSolo) onBandSolo(kFreqZones[band].loHz, kFreqZones[band].hiHz, true);
+        }
+        repaint();
+        return;
+    }
     if (const int tile = tileAt(e.position); tile >= 0) {
         if (onMetricClicked) onMetricClicked(tile);
         return;
@@ -417,13 +478,10 @@ juce::Path HeroSpectrumView::curvePath(juce::Rectangle<float> plot, const std::v
 void HeroSpectrumView::paint(juce::Graphics& g)
 {
     auto bounds = getLocalBounds().toFloat();
-    // The display well: a recessed surface, like a hardware screen.
+    // Recessed OLED display well: true studio black so luminous traces pop.
     auto well = bounds.withTrimmedBottom(static_cast<float>(kStripH) + 10.0f);
     juce::ignoreUnused(bounds);
-    g.setColour(KhensuTheme::bgVoid.withAlpha(0.55f));
-    g.fillRoundedRectangle(well, 8.0f);
-    g.setColour(KhensuTheme::borderSubtle);
-    g.drawRoundedRectangle(well.reduced(0.5f), 8.0f, 1.0f);
+    ui::studio::drawOledWell(g, well, 8.0f);
 
     paintHeader(g);
     const auto plot = plotArea();
@@ -432,9 +490,10 @@ void HeroSpectrumView::paint(juce::Graphics& g)
         if (model_.hasSpectrum()) {
             juce::Graphics::ScopedSaveState clip(g);
             g.reduceClipRegion(plot.toNearestInt().expanded(0, 2));
+            paintBandStrip(g, plot);
             // VIS-5: the problem bands at the back, the genre's target (the
             // released-track spread / the tolerance fan) above them, the
-            // measured tilt line under the track's curve, the curve on top,
+            // measured tilt line, the track's curve on top,
             // then the markers and the bands' names.
             paintFindings(g, plot, FindingLayer::Bands);
             paintSpread(g, plot);
@@ -631,9 +690,11 @@ void HeroSpectrumView::paintSpectrum(juce::Graphics& g, juce::Rectangle<float> p
             const float stray = hero_spectrum::strayAt(model_, hz, 0.5f * (pts[i - 1].db + pts[i].db));
             if (std::abs(stray) < 0.05f) continue;
             const auto pole = juce::Colour(stray > 0.0f ? ui::viz::kDivergingWarm : ui::viz::kDivergingCool);
-            g.setColour(curveColour.interpolatedWith(pole.brighter(0.25f), std::abs(stray)));
-            g.drawLine(xForHz(pts[i - 1].hz), yForDb(pts[i - 1].db), xForHz(pts[i].hz), yForDb(pts[i].db),
-                       2.8f);
+            const auto devCol = curveColour.interpolatedWith(pole.brighter(0.25f), std::abs(stray));
+            g.setColour(devCol.withAlpha(0.26f * std::abs(stray)));
+            g.drawLine(xForHz(pts[i - 1].hz), yForDb(pts[i - 1].db), xForHz(pts[i].hz), yForDb(pts[i].db), 7.0f);
+            g.setColour(devCol);
+            g.drawLine(xForHz(pts[i - 1].hz), yForDb(pts[i - 1].db), xForHz(pts[i].hz), yForDb(pts[i].db), 2.8f);
         }
     }
 
@@ -848,6 +909,43 @@ void HeroSpectrumView::paintSpread(juce::Graphics& g, juce::Rectangle<float> plo
     juce::PathStrokeType(1.0f).createDashedStroke(dashed, median, dashes, 2);
     g.setColour(KhensuTheme::vizMedian);
     g.fillPath(dashed); // createDashedStroke returns a filled outline
+}
+
+void HeroSpectrumView::paintBandStrip(juce::Graphics& g, juce::Rectangle<float> plot) const
+{
+    g.setFont(KhensuTheme::labelFont(type::caption));
+    for (int i = 0; i < kNumFreqZones; ++i) {
+        const float x0 = xForHz(kFreqZones[i].loHz);
+        const float x1 = xForHz(kFreqZones[i].hiHz);
+        const auto zone = juce::Rectangle<float>(x0, plot.getY(), std::max(1.0f, x1 - x0), plot.getHeight());
+        const auto strip = zone.withHeight(kBandStripH);
+        const bool solo = (i == soloedBand_);
+        const bool hov = (i == hoveredBand_);
+        if (solo) {
+            g.setColour(KhensuTheme::accentTeal.withAlpha(0.11f));
+            g.fillRect(zone);
+            g.setColour(KhensuTheme::accentTeal.withAlpha(0.24f));
+            g.fillRect(strip);
+            g.setColour(KhensuTheme::accentTeal.withAlpha(0.65f));
+            g.drawHorizontalLine(juce::roundToInt(strip.getBottom()), x0, x1);
+        } else if (hov) {
+            g.setColour(KhensuTheme::textPrimary.withAlpha(0.045f));
+            g.fillRect(zone);
+            g.setColour(KhensuTheme::textPrimary.withAlpha(0.08f));
+            g.fillRect(strip);
+        }
+        if (i > 0) {
+            g.setColour(KhensuTheme::borderSubtle.withMultipliedAlpha(0.7f));
+            g.drawVerticalLine(juce::roundToInt(x0), strip.getY() + 2.0f, strip.getBottom() - 2.0f);
+        }
+        if (strip.getWidth() >= 36.0f) {
+            const juce::String name = juce::translate(kFreqZones[i].name);
+            const juce::String label = solo ? name + " " + TRANS("SOLO") : name;
+            g.setColour(solo ? KhensuTheme::accentTeal
+                             : (hov ? KhensuTheme::textPrimary : KhensuTheme::textTertiary.withAlpha(0.72f)));
+            g.drawText(label, strip.reduced(3.0f, 0.0f), juce::Justification::centred, true);
+        }
+    }
 }
 
 void HeroSpectrumView::paintReference(juce::Graphics& g, juce::Rectangle<float> plot) const

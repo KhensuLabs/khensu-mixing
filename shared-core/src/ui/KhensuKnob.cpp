@@ -139,15 +139,38 @@ void KhensuKnobLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, in
     const auto dial = area.withSizeKeepingCentre(diameter, diameter);
     const auto centre = dial.getCentre();
     const float radius = diameter * 0.5f;
-    const float arcThickness = juce::jlimit(2.0f, 5.0f, radius * 0.12f);
-    const float arcRadius = radius - arcThickness * 0.5f;
+    const float arcThickness = juce::jlimit(2.2f, 4.5f, radius * 0.12f);
+    const float tickMargin = radius >= 20.0f ? 3.5f : 0.0f;
+    const float arcRadius = radius - tickMargin - arcThickness * 0.5f;
     const float angle = startAngle + sliderPos * (endAngle - startAngle);
     const bool enabled = slider.isEnabled();
+    const bool hovered = slider.isMouseOverOrDragging();
+    const bool light = Palette::currentTheme() == Palette::Theme::Light;
+    const bool bipolar = knob != nullptr && knob->isBipolar();
 
-    // Track
+    // Calibrated perimeter tick marks (11 ticks around the sweep).
+    if (radius >= 20.0f) {
+        constexpr int kTicks = 11;
+        const float rInner = arcRadius + arcThickness * 0.5f + 1.2f;
+        for (int i = 0; i < kTicks; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kTicks - 1);
+            const float a = startAngle + t * (endAngle - startAngle);
+            const bool major = (i == 0 || i == kTicks - 1 || (bipolar && i == kTicks / 2));
+            const float len = major ? 3.2f : 1.8f;
+            const auto p0 = centre.getPointOnCircumference(rInner, a);
+            const auto p1 = centre.getPointOnCircumference(rInner + len, a);
+            g.setColour(Palette::textPrimary.withAlpha(major ? 0.34f : 0.16f));
+            g.drawLine({p0, p1}, major ? 1.2f : 0.9f);
+        }
+    }
+
+    // Recessed dark track channel + hairline base arc.
     juce::Path track;
     track.addCentredArc(centre.x, centre.y, arcRadius, arcRadius, 0.0f, startAngle, endAngle, true);
-    g.setColour(studio::track());
+    g.setColour(studio::oledWell().withAlpha(light ? 0.9f : 0.85f));
+    g.strokePath(track, juce::PathStrokeType(arcThickness + 2.0f, juce::PathStrokeType::curved,
+                                             juce::PathStrokeType::rounded));
+    g.setColour(studio::track().withAlpha(0.75f));
     g.strokePath(track, juce::PathStrokeType(arcThickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     // T3-C: the recommended range, a translucent band wider than the track
@@ -170,31 +193,63 @@ void KhensuKnobLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, in
                                                 juce::PathStrokeType::butt));
     }
 
-    // Value arc from the start, or from the centre for a bipolar knob.
-    const bool bipolar = knob != nullptr && knob->isBipolar();
+    // Luminous two-pass value arc (soft outer bloom + crisp core).
     const float from = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
     if (std::abs(angle - from) > 0.001f) {
         juce::Path value;
         value.addCentredArc(centre.x, centre.y, arcRadius, arcRadius, 0.0f, juce::jmin(from, angle),
                             juce::jmax(from, angle), true);
-        g.setColour(enabled ? Palette::accentTeal : Palette::textMuted);
+        const auto arcCol = enabled ? Palette::accentTeal : Palette::textMuted;
+        if (enabled && !light) {
+            g.setColour(arcCol.withAlpha(hovered ? 0.34f : 0.22f));
+            g.strokePath(value, juce::PathStrokeType(arcThickness + 4.0f, juce::PathStrokeType::curved,
+                                                     juce::PathStrokeType::rounded));
+        }
+        g.setColour(hovered && enabled ? arcCol.brighter(0.14f) : arcCol);
         g.strokePath(value,
                      juce::PathStrokeType(arcThickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
-    // Body: a neutral disc inside the arc, then the pointer.
+    // Machined studio cap: contact shadow, dark anodized bevel, inner lathe ring, luminous pointer.
     const float bodyRadius = arcRadius - arcThickness - 2.0f;
     if (bodyRadius > 3.0f) {
         const auto body = juce::Rectangle<float>(bodyRadius * 2.0f, bodyRadius * 2.0f).withCentre(centre);
-        g.setGradientFill(juce::ColourGradient(studio::surfaceRaised().brighter(0.08f), centre.x, body.getY(),
-                                               studio::surface(), centre.x, body.getBottom(), false));
+        // Contact shadow beneath cap
+        g.setColour(juce::Colours::black.withAlpha(light ? 0.16f : 0.58f)); // theme-exempt(contact shadow)
+        g.fillEllipse(body.translated(0.0f, 1.5f).expanded(0.5f));
+
+        // Brushed radial cap bevel
+        const auto capHi = light ? studio::surfaceRaised().brighter(0.18f)
+                                 : studio::surfaceRaised().brighter(hovered ? 0.24f : 0.15f);
+        const auto capLo = light ? studio::surface().darker(0.08f) : studio::oledWell().brighter(0.06f);
+        juce::ColourGradient capGrad(capHi, centre.x - bodyRadius * 0.35f, centre.y - bodyRadius * 0.45f,
+                                     capLo, centre.x + bodyRadius * 0.5f, centre.y + bodyRadius * 0.7f, true);
+        g.setGradientFill(capGrad);
         g.fillEllipse(body);
-        g.setColour(studio::hairline());
-        g.drawEllipse(body, 1.0f);
-        const auto tip = centre.getPointOnCircumference(bodyRadius * 0.85f, angle);
-        const auto base = centre.getPointOnCircumference(bodyRadius * 0.35f, angle);
-        g.setColour(enabled ? Palette::textPrimary : Palette::textMuted);
-        g.drawLine({base, tip}, juce::jmax(1.5f, radius * 0.06f));
+
+        // Specular rim around cap
+        juce::ColourGradient rimGrad(juce::Colours::white.withAlpha(light ? 0.8f : (hovered ? 0.36f : 0.22f)), // theme-exempt(specular rim)
+                                     body.getTopLeft(), juce::Colours::black.withAlpha(0.35f), // theme-exempt(rim shadow)
+                                     body.getBottomRight(), false);
+        g.setGradientFill(rimGrad);
+        g.drawEllipse(body.reduced(0.5f), 1.0f);
+
+        // Subtle inner machined ring
+        if (bodyRadius >= 9.0f) {
+            g.setColour(Palette::textPrimary.withAlpha(light ? 0.08f : 0.06f));
+            g.drawEllipse(body.reduced(bodyRadius * 0.28f), 0.75f);
+        }
+
+        // Crisp luminous pointer notch + glowing tip pip
+        const auto tip = centre.getPointOnCircumference(bodyRadius * 0.84f, angle);
+        const auto base = centre.getPointOnCircumference(bodyRadius * 0.28f, angle);
+        const float ptrW = juce::jmax(1.6f, radius * 0.065f);
+        if (enabled && !light) {
+            g.setColour(Palette::accentTeal.withAlpha(hovered ? 0.45f : 0.25f));
+            g.drawLine({base, tip}, ptrW + 2.5f);
+        }
+        g.setColour(enabled ? (hovered ? Palette::textPrimary.brighter(0.25f) : Palette::textPrimary) : Palette::textMuted);
+        g.drawLine({base, tip}, ptrW);
     }
     if (slider.hasKeyboardFocus(false)) {
         g.setColour(Palette::accentTeal.withAlpha(0.6f));
@@ -227,26 +282,66 @@ void KhensuKnobLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, in
     auto area = juce::Rectangle<int>(x, y, width, height).toFloat();
     const auto* knob = asKnob(slider);
     const bool bipolar = knob != nullptr && knob->isBipolar();
-    const float thickness = 3.0f;
+    const bool enabled = slider.isEnabled();
+    const bool light = Palette::currentTheme() == Palette::Theme::Light;
+    const float thickness = 4.0f;
     const auto trackRect = vertical ? area.withSizeKeepingCentre(thickness, area.getHeight())
                                     : area.withSizeKeepingCentre(area.getWidth(), thickness);
-    g.setColour(studio::track());
-    g.fillRoundedRectangle(trackRect, thickness * 0.5f);
+
+    // Subtle calibrated scale ticks alongside the fader channel.
+    constexpr int kTicks = 9;
+    for (int i = 0; i < kTicks; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(kTicks - 1);
+        const bool center = bipolar && i == kTicks / 2;
+        const float tickLen = center ? 4.5f : 2.5f;
+        g.setColour(Palette::textPrimary.withAlpha(center ? 0.35f : 0.14f));
+        if (vertical) {
+            const float ty = trackRect.getY() + t * trackRect.getHeight();
+            g.drawHorizontalLine(juce::roundToInt(ty), trackRect.getRight() + 2.0f, trackRect.getRight() + 2.0f + tickLen);
+        } else {
+            const float tx = trackRect.getX() + t * trackRect.getWidth();
+            g.drawVerticalLine(juce::roundToInt(tx), trackRect.getBottom() + 2.0f, trackRect.getBottom() + 2.0f + tickLen);
+        }
+    }
+
+    // Recessed OLED fader channel.
+    g.setColour(studio::oledWell());
+    g.fillRoundedRectangle(trackRect.expanded(0.5f), thickness * 0.5f + 0.5f);
+    g.setColour(studio::track().withAlpha(0.55f));
+    g.drawRoundedRectangle(trackRect, thickness * 0.5f, 0.75f);
 
     const float zeroPos = bipolar ? (vertical ? trackRect.getCentreY() : trackRect.getCentreX())
                                   : (vertical ? trackRect.getBottom() : trackRect.getX());
-    g.setColour(slider.isEnabled() ? Palette::accentTeal : Palette::textMuted);
-    if (vertical)
-        g.fillRect(trackRect.getX(), juce::jmin(zeroPos, sliderPos), thickness, std::abs(zeroPos - sliderPos));
-    else
-        g.fillRect(juce::jmin(zeroPos, sliderPos), trackRect.getY(), std::abs(sliderPos - zeroPos), thickness);
+    const auto fillCol = enabled ? Palette::accentTeal : Palette::textMuted;
+    const auto activeRect = vertical
+        ? juce::Rectangle<float>(trackRect.getX(), juce::jmin(zeroPos, sliderPos), thickness, std::abs(zeroPos - sliderPos))
+        : juce::Rectangle<float>(juce::jmin(zeroPos, sliderPos), trackRect.getY(), std::abs(sliderPos - zeroPos), thickness);
+    if (!activeRect.isEmpty()) {
+        if (enabled && !light) {
+            g.setColour(fillCol.withAlpha(0.24f));
+            g.fillRoundedRectangle(activeRect.expanded(1.5f), thickness * 0.5f + 1.5f);
+        }
+        g.setColour(fillCol);
+        g.fillRoundedRectangle(activeRect, thickness * 0.5f);
+    }
 
-    // Thumb: a short rounded bar across the track.
-    const float thumbLong = 14.0f, thumbShort = 5.0f;
+    // Machined studio fader cap with drop shadow and luminous grip line.
+    const float thumbLong = 15.0f, thumbShort = 8.0f;
     const auto thumb = vertical ? juce::Rectangle<float>(thumbLong, thumbShort).withCentre({trackRect.getCentreX(), sliderPos})
                                 : juce::Rectangle<float>(thumbShort, thumbLong).withCentre({sliderPos, trackRect.getCentreY()});
-    g.setColour(Palette::textPrimary);
-    g.fillRoundedRectangle(thumb, 2.0f);
+    g.setColour(juce::Colours::black.withAlpha(light ? 0.18f : 0.55f)); // theme-exempt(fader cap shadow)
+    g.fillRoundedRectangle(thumb.translated(0.0f, 1.5f), 2.5f);
+    juce::ColourGradient capGrad(studio::surfaceRaised().brighter(0.22f), thumb.getTopLeft(),
+                                 studio::surface(), thumb.getBottomRight(), false);
+    g.setGradientFill(capGrad);
+    g.fillRoundedRectangle(thumb, 2.5f);
+    g.setColour(juce::Colours::white.withAlpha(light ? 0.7f : 0.32f)); // theme-exempt(specular rim)
+    g.drawRoundedRectangle(thumb.reduced(0.5f), 2.0f, 1.0f);
+    g.setColour(fillCol);
+    if (vertical)
+        g.fillRect(thumb.withSizeKeepingCentre(thumbLong * 0.65f, 1.5f));
+    else
+        g.fillRect(thumb.withSizeKeepingCentre(1.5f, thumbLong * 0.65f));
     if (slider.hasKeyboardFocus(false)) {
         g.setColour(Palette::accentTeal.withAlpha(0.6f));
         g.drawRoundedRectangle(thumb.expanded(2.0f), 3.0f, 1.0f);

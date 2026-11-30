@@ -14,9 +14,9 @@
     ],
     "component": {
       "type": "library",
-      "bom-ref": "khensu-services-1@1.0.7",
+      "bom-ref": "khensu-services-1@1.0.8",
       "name": "khensu-services",
-      "version": "1.0.7",
+      "version": "1.0.8",
       "properties": [
         {
           "name": "uv:package:is_project_root",

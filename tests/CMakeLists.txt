@@ -113,6 +113,7 @@ add_executable(KhensuTests
     ui/UiPaintBenchTest.cpp
     ui/SectionContrastTest.cpp
     ui/AutoScanCompletionTest.cpp
+    ui/BandSoloChainTest.cpp
     ui/MultitrackModelTest.cpp
     ui/AlbumSequenceTest.cpp
     ui/KhensuThemeTest.cpp

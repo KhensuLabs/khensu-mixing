@@ -1,5 +1,6 @@
 #include "PluginLookAndFeel.h"
 #include <khensu/ui/KhensuPalette.h>
+#include <khensu/ui/StudioStyle.h>
 #include "ButtonRoles.h"
 
 namespace khensu {
@@ -9,8 +10,8 @@ namespace khensu {
 // unspecified - a Debug build initialised these first and read Palette as
 // transparent black (Release only worked because the optimiser folded the
 // copies). tests/plugin/PluginPaletteTest.cpp keeps the two in sync.
-juce::Colour PluginLookAndFeel::bgDark(0xff101113);
-juce::Colour PluginLookAndFeel::bgPanel(0xff16181b);
+juce::Colour PluginLookAndFeel::bgDark(0xff0d1014);
+juce::Colour PluginLookAndFeel::bgPanel(0xff14181e);
 juce::Colour PluginLookAndFeel::accentTeal(0xff22d3c5);
 juce::Colour PluginLookAndFeel::textPrimary(0xffe8eaed);
 juce::Colour PluginLookAndFeel::textMuted(0xff9aa1a9);
@@ -18,7 +19,7 @@ juce::Colour PluginLookAndFeel::statusWarn(0xfff5a623);
 juce::Colour PluginLookAndFeel::statusBad(0xffff4d6a);
 juce::Colour PluginLookAndFeel::statusGood(0xff34d399);
 juce::Colour PluginLookAndFeel::accentBlue(0xff4da3ff);
-juce::Colour PluginLookAndFeel::controlOutline = juce::Colour(0xff16181b).brighter(0.18f);
+juce::Colour PluginLookAndFeel::controlOutline = juce::Colour(0xff14181e).brighter(0.18f);
 
 namespace {
 PluginLookAndFeel::Palette g_palette = PluginLookAndFeel::Palette::Dark;
@@ -66,10 +67,10 @@ std::array<juce::Colour, PluginLookAndFeel::kNumTokens> PluginLookAndFeel::token
                 juce::Colour(0xffffffff), juce::Colour(0xffd0dadf), juce::Colour(0xffffc94d),
                 juce::Colour(0xffff466b), juce::Colour(0xff4dffb0), juce::Colour(0xff66b8ff),
                 juce::Colour(0xff666666)};
-    return {juce::Colour(0xff101113), juce::Colour(0xff16181b), juce::Colour(0xff22d3c5),
+    return {juce::Colour(0xff0d1014), juce::Colour(0xff14181e), juce::Colour(0xff22d3c5),
             juce::Colour(0xffe8eaed), juce::Colour(0xff9aa1a9), juce::Colour(0xfff5a623),
             juce::Colour(0xffff4d6a), juce::Colour(0xff34d399), juce::Colour(0xff4da3ff),
-            juce::Colour(0xff16181b).brighter(0.18f)};
+            juce::Colour(0xff14181e).brighter(0.18f)};
 }
 
 PluginLookAndFeel::Palette PluginLookAndFeel::currentPalette() noexcept { return g_palette; }
@@ -154,15 +155,32 @@ void PluginLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wi
     const auto centre = bounds.getCentre();
     const float angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
 
-    // Track
-    g.setColour(controlOutline);
+    // Calibrated perimeter tick marks matching desktop studio dials.
+    if (radius >= 18.0f) {
+        constexpr int kTicks = 9;
+        const float rTick = radius + 0.5f;
+        for (int i = 0; i < kTicks; ++i) {
+            const float a = rotaryStartAngle + (static_cast<float>(i) / static_cast<float>(kTicks - 1)) * (rotaryEndAngle - rotaryStartAngle);
+            const bool major = (i == 0 || i == kTicks - 1 || i == kTicks / 2);
+            const auto p0 = centre.getPointOnCircumference(rTick - (major ? 2.5f : 1.5f), a);
+            const auto p1 = centre.getPointOnCircumference(rTick + 1.0f, a);
+            g.setColour(textPrimary.withAlpha(major ? 0.30f : 0.14f));
+            g.drawLine({p0, p1}, major ? 1.1f : 0.8f);
+        }
+    }
+
+    // Recessed OLED track channel.
+    const float arcR = radius - 2.0f;
     juce::Path track;
-    track.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
+    track.addCentredArc(centre.x, centre.y, arcR, arcR, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
+    g.setColour(ui::studio::oledWell().withAlpha(0.85f)); // follows the plugin palette (setPalette -> Palette)
+    g.strokePath(track, juce::PathStrokeType(5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(controlOutline);
     g.strokePath(track, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     // LG-16: two-pass glowing value arc (soft halo + crisp core).
     juce::Path valueArc;
-    valueArc.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, rotaryStartAngle, angle, true);
+    valueArc.addCentredArc(centre.x, centre.y, arcR, arcR, 0.0f, rotaryStartAngle, angle, true);
     g.setColour(accentTeal.withAlpha(0.24f));
     g.strokePath(valueArc, juce::PathStrokeType(6.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour(accentTeal);

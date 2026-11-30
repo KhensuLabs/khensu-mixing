@@ -43,6 +43,8 @@ class HiResSpectrogramView final : public juce::Component, public juce::Settable
     bool hasTimeline() const noexcept { return timeline_ != nullptr; }
 
     std::function<void(double seconds)> onSeek;
+    /// Alt + hover/drag frequency spotlight audition (loHz..hiHz, active).
+    std::function<void(float loHz, float hiHz, bool active)> onSpotlight;
     std::function<double()> playheadSeconds; ///< polled each frame; < 0 = none
     std::function<bool()> isPlaying;
 
@@ -50,6 +52,8 @@ class HiResSpectrogramView final : public juce::Component, public juce::Settable
     void resized() override;
     void mouseMove(const juce::MouseEvent& e) override;
     void mouseExit(const juce::MouseEvent& e) override;
+    /// Releasing Alt ends the spotlight without waiting for the mouse to move.
+    void modifierKeysChanged(const juce::ModifierKeys& mods) override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
@@ -98,6 +102,9 @@ class HiResSpectrogramView final : public juce::Component, public juce::Settable
     double playhead_ = -1.0;
 
     juce::Point<float> hover_{-1.0f, -1.0f};
+    bool spotlightActive_ = false;
+    float spotlightLoHz_ = 0.0f, spotlightHiHz_ = 0.0f;
+    void endSpotlight();
     bool dragging_ = false;
     float dragStartX_ = 0.0f;
     double dragViewStart_ = 0.0, dragViewEnd_ = 0.0;

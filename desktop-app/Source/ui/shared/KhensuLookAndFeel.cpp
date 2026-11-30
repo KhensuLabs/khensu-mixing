@@ -1,6 +1,7 @@
 #include "KhensuLookAndFeel.h"
 #include "ButtonRole.h"
 #include "KhensuTheme.h"
+#include <khensu/ui/StudioStyle.h>
 #include "LiquidSmokeBackdrop.h"
 #include <cmath>
 #include <vector>
@@ -235,19 +236,43 @@ void KhensuLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int wi
     const auto end = horizontal ? juce::Point<float>(bounds.getRight(), centre.y) : juce::Point<float>(centre.x, bounds.getY());
     const auto value = horizontal ? juce::Point<float>(sliderPos, centre.y) : juce::Point<float>(centre.x, sliderPos);
     const float alpha = slider.isEnabled() ? 1.0f : 0.4f;
+    const bool bipolar = slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0;
 
-    // LG-13: recessed translucent glass channel.
+    // Subtle calibrated fader scale ticks along the channel.
+    if ((horizontal ? bounds.getWidth() : bounds.getHeight()) >= 60.0f) {
+        constexpr int kTicks = 9;
+        for (int i = 0; i < kTicks; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kTicks - 1);
+            const bool isZero = bipolar && i == kTicks / 2;
+            g.setColour(KhensuTheme::textPrimary.withAlpha((isZero ? 0.36f : 0.14f) * alpha));
+            if (horizontal) {
+                const float tx = bounds.getX() + t * bounds.getWidth();
+                g.drawVerticalLine(juce::roundToInt(tx), centre.y + track * 0.5f + 2.5f,
+                                   centre.y + track * 0.5f + (isZero ? 7.0f : 5.0f));
+            } else {
+                const float ty = bounds.getY() + t * bounds.getHeight();
+                g.drawHorizontalLine(juce::roundToInt(ty), centre.x + track * 0.5f + 2.5f,
+                                     centre.x + track * 0.5f + (isZero ? 7.0f : 5.0f));
+            }
+        }
+    }
+
+    // Recessed OLED fader channel.
     juce::Path back;
     back.startNewSubPath(start);
     back.lineTo(end);
-    g.setColour(KhensuTheme::bgVoid.withAlpha(0.55f * alpha));
+    g.setColour(ui::studio::oledWell().withAlpha(0.85f * alpha)); // the theme's display well, light in Light
     g.strokePath(back, juce::PathStrokeType(track + 1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour(KhensuTheme::borderActive.withMultipliedAlpha(0.75f * alpha));
+    g.setColour(KhensuTheme::borderActive.withMultipliedAlpha(0.55f * alpha));
     g.strokePath(back, juce::PathStrokeType(track, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    // Luminous active fill (soft halo + crisp core).
+    // Luminous active fill (from zero for bipolar sliders, from start otherwise).
+    const auto fillOrigin = bipolar
+        ? (horizontal ? juce::Point<float>(bounds.getX() + static_cast<float>(slider.valueToProportionOfLength(0.0)) * bounds.getWidth(), centre.y)
+                      : juce::Point<float>(centre.x, bounds.getBottom() - static_cast<float>(slider.valueToProportionOfLength(0.0)) * bounds.getHeight()))
+        : start;
     juce::Path fill;
-    fill.startNewSubPath(start);
+    fill.startNewSubPath(fillOrigin);
     fill.lineTo(value);
     g.setColour(KhensuTheme::accentTeal.withAlpha(0.24f * alpha));
     g.strokePath(fill, juce::PathStrokeType(track + 4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));

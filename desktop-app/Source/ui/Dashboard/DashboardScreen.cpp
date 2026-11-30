@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Dashboard/DashboardScreen.cpp
 #include "../shared/GenreInUse.h"
+#include "../shared/BandSoloChain.h"
 #include "../shared/TimelineCache.h"
 #include "DashboardScreen.h"
 #include "../shared/PanelRunState.h"
@@ -217,6 +218,15 @@ DashboardScreen::DashboardScreen(IAppController& ctrl) : controller(ctrl), sessi
         if (!revealCardForFinding(key)) controller.shell().showIssue(key);
     };
     hero_.onMetricClicked = [this](int gauge) { controller.shell().showMetricExplanation(gauge); };
+    hero_.onBandSolo = [this](float loHz, float hiHz, bool active) {
+        if (!active) {
+            controller.playback().clearLivePreview(&hero_);
+            return;
+        }
+        controller.playback().setLivePreviewChain(&hero_, band_solo::chainFor(loHz, hiHz),
+                                             band_solo::label(TRANS("Band solo"), loHz, hiHz));
+    };
+    hero_.soloStillActive = [this] { return controller.playback().isLivePreviewOwner(&hero_); };
     hero_.setOriginalProbe([this] {
         auto& p = controller.playback();
         return p.hasAbComparison() && p.isPlaying() && !p.isPlayingProcessed();

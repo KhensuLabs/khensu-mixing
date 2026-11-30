@@ -12,7 +12,9 @@
 #include <khensu/ipc/generated/ApiSchema.h>
 #include <khensu/session/SessionManager.h>
 #include <khensu/targets/GenreDatabase.h>
+#include <khensu/ui/StudioStyle.h>
 #include <algorithm>
+#include <cmath>
 
 namespace khensu {
 
@@ -66,7 +68,10 @@ MasterAssistantPanel::MasterAssistantPanel(IAppController& c) : PanelCard(c, TRA
     styleBox_.setTitle(TRANS("Mastering style"));
     styleBox_.setTooltip(TRANS("Where the agent aims: Balanced is the genre's own targets; Warm, Open and Loud move "
                                "them (see the line below)."));
-    styleBox_.onChange = [this] { updateStyleCaption(); };
+    styleBox_.onChange = [this] {
+        updateStyleCaption();
+        repaint();
+    };
     addAndMakeVisible(styleBox_);
     strengthLabel_.setText(TRANS("Strength"), juce::dontSendNotification);
     strengthLabel_.setFont(KhensuTheme::labelFont(type::caption));
@@ -78,7 +83,10 @@ MasterAssistantPanel::MasterAssistantPanel(IAppController& c) : PanelCard(c, TRA
     strengthSlider_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 60, 20);
     strengthSlider_.setTitle(TRANS("Style strength"));
     strengthSlider_.setTooltip(TRANS("How far the style moves the targets: 0% is the genre's own, 100% the full move."));
-    strengthSlider_.onValueChange = [this] { updateStyleCaption(); };
+    strengthSlider_.onValueChange = [this] {
+        updateStyleCaption();
+        repaint();
+    };
     addAndMakeVisible(strengthSlider_);
     styleCaption_.setFont(KhensuTheme::labelFont(KhensuTheme::kFontCaption));
     styleCaption_.setJustificationType(juce::Justification::topLeft);
@@ -154,6 +162,7 @@ MasterAssistantPanel::MasterAssistantPanel(IAppController& c) : PanelCard(c, TRA
         m.slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 78, 20);
         m.slider.setTitle(juce::translate(s.name));
         m.slider.setTooltip(juce::translate(s.tip));
+        m.slider.onValueChange = [this] { repaint(); };
         addAndMakeVisible(m.slider);
         m.caption.setText(macroCaption(static_cast<int>(i)), juce::dontSendNotification);
         m.caption.setFont(KhensuTheme::labelFont(KhensuTheme::kFontCaption));
@@ -715,7 +724,124 @@ void MasterAssistantPanel::resized()
 
     summaryHeading_.setBounds(r.removeFromTop(18));
     r.removeFromTop(KhensuTheme::sp1);
-    summaryLabel_.setBounds(r.removeFromTop(juce::jmax(0, juce::jmin(110, r.getHeight()))));
+    // The summary keeps its full 110 px unless that would leave no room for
+    // the preview below it; then it gives way to 72 px (about four lines).
+    constexpr int kPreviewMinH = 84;
+    const int labelH = juce::jmin(r.getHeight() >= 110 + KhensuTheme::sp2 + kPreviewMinH ? 110 : 72, r.getHeight());
+    summaryLabel_.setBounds(r.removeFromTop(labelH));
+    r.removeFromTop(KhensuTheme::sp2);
+    previewBounds_ = r.getHeight() >= kPreviewMinH ? r.toFloat() : juce::Rectangle<float>();
+}
+
+void MasterAssistantPanel::paint(juce::Graphics& g)
+{
+    PanelCard::paint(g);
+    if (previewBounds_.isEmpty()) return;
+
+    auto well = previewBounds_;
+    ui::studio::drawOledWell(g, well, KhensuTheme::radiusInset);
+    auto inner = well.reduced(12.0f, 10.0f);
+
+    const int styleIdx = juce::jlimit(0, 3, styleBox_.getSelectedId() - 1);
+    const float strength = static_cast<float>(strengthSlider_.getValue() / 100.0);
+    const auto m = macros();
+
+    // Top row: the four styles (Warm / Balanced / Open / Loud), the chosen one lit.
+    auto styleRow = inner.removeFromTop(34.0f);
+    const float gap = 6.0f;
+    const float cardW = (styleRow.getWidth() - 3.0f * gap) / 4.0f;
+    for (int i = 0; i < 4; ++i) {
+        auto cell = juce::Rectangle<float>(styleRow.getX() + static_cast<float>(i) * (cardW + gap), styleRow.getY(),
+                                           cardW, styleRow.getHeight());
+        const bool active = (i == styleIdx);
+        g.setColour(active ? KhensuTheme::accentTeal.withAlpha(0.14f) : KhensuTheme::bgSurface.withAlpha(0.55f));
+        g.fillRoundedRectangle(cell, 5.0f);
+        g.setColour(active ? KhensuTheme::accentTeal.withAlpha(0.75f) : KhensuTheme::borderSubtle);
+        g.drawRoundedRectangle(cell.reduced(0.5f), 5.0f, 1.0f);
+        // Tiny tonal silhouette curve inside each style card.
+        auto mini = cell.reduced(6.0f, 4.0f).removeFromTop(14.0f);
+        juce::Path p;
+        const float mid = mini.getCentreY();
+        p.startNewSubPath(mini.getX(), mid + (i == 0 ? -3.0f : i == 2 ? 2.0f : 0.0f));
+        p.quadraticTo(mini.getCentreX(), mid + (i == 0 ? -2.0f : i == 3 ? -3.5f : 0.0f),
+                      mini.getRight(), mid + (i == 0 ? 3.5f : i == 2 ? -4.0f : i == 3 ? -2.0f : 0.0f));
+        g.setColour(active ? KhensuTheme::accentTeal : KhensuTheme::textTertiary);
+        g.strokePath(p, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontCaption));
+        g.setColour(active ? KhensuTheme::textPrimary : KhensuTheme::textTertiary);
+        g.drawText(juce::translate(kStyleNames[i]), cell.withTrimmedTop(16.0f), juce::Justification::centred, true);
+    }
+
+    inner.removeFromTop(8.0f);
+    // Middle: which way the style moves the tone, scaled by Strength and Tone.
+    // A sketch of the direction the captions describe (Warm darker with a low
+    // shelf, Open brighter with an air shelf, Loud and Balanced no tone move),
+    // not a measured or predicted response: it carries no dB scale.
+    if (inner.getHeight() >= 70.0f) {
+        auto curveBox = inner.removeFromTop(juce::jmin(68.0f, inner.getHeight() * 0.48f));
+        g.setColour(KhensuTheme::vizGrid);
+        g.drawHorizontalLine(juce::roundToInt(curveBox.getCentreY()), curveBox.getX(), curveBox.getRight());
+        const float styleTilt = (styleIdx == 0 ? -1.8f : styleIdx == 2 ? 1.8f : 0.0f) * strength;
+        const float toneScale = m.tone;
+        juce::Path curve, fill;
+        constexpr int steps = 40;
+        for (int i = 0; i <= steps; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(steps);
+            const float x = curveBox.getX() + t * curveBox.getWidth();
+            const float tiltDb = (t - 0.5f) * 2.0f * styleTilt * toneScale;
+            const float warmBump = (styleIdx == 0 ? std::exp(-std::pow((t - 0.25f) * 4.0f, 2.0f)) * 1.6f * strength * toneScale : 0.0f);
+            const float airLift = (styleIdx == 2 ? std::pow(t, 2.5f) * 2.0f * strength * toneScale : 0.0f);
+            const float db = juce::jlimit(-5.0f, 5.0f, tiltDb + warmBump + airLift);
+            const float y = curveBox.getCentreY() - (db / 5.5f) * (curveBox.getHeight() * 0.44f);
+            if (i == 0) {
+                curve.startNewSubPath(x, y);
+                fill.startNewSubPath(x, curveBox.getCentreY());
+            } else {
+                curve.lineTo(x, y);
+            }
+            fill.lineTo(x, y);
+        }
+        fill.lineTo(curveBox.getRight(), curveBox.getCentreY());
+        fill.closeSubPath();
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.16f));
+        g.fillPath(fill);
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.28f));
+        g.strokePath(curve, juce::PathStrokeType(4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(KhensuTheme::accentTeal);
+        g.strokePath(curve, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontCaption));
+        g.setColour(KhensuTheme::textTertiary);
+        g.drawText(TRANS("Tone direction (sketch)"), curveBox.withHeight(13.0f), juce::Justification::topLeft, false);
+        inner.removeFromTop(8.0f);
+    }
+
+    // Bottom: the settings the agent will run with (not predictions of the result).
+    auto drawGauge = [&](juce::Rectangle<float> row, const juce::String& name, const juce::String& readout,
+                         float frac01, juce::Colour col) {
+        if (row.getHeight() < 16.0f) return;
+        auto hdr = row.removeFromTop(14.0f);
+        g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontCaption));
+        g.setColour(KhensuTheme::textSecondary);
+        g.drawText(name, hdr, juce::Justification::centredLeft, false);
+        g.setFont(KhensuTheme::numericFont(KhensuTheme::kFontCaption, juce::Font::bold));
+        g.setColour(KhensuTheme::textPrimary);
+        g.drawText(readout, hdr, juce::Justification::centredRight, false);
+        auto bar = row.removeFromTop(5.0f);
+        g.setColour(KhensuTheme::borderSubtle);
+        g.fillRoundedRectangle(bar, 2.5f);
+        g.setColour(col);
+        g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * juce::jlimit(0.03f, 1.0f, frac01)), 2.5f);
+    };
+
+    const float rowH = juce::jmin(26.0f, inner.getHeight() / 3.0f);
+    drawGauge(inner.removeFromTop(rowH), TRANS("Gain into the limiter"),
+              (m.loudnessDb > 0.0f ? "+" : "") + juce::String(m.loudnessDb, 1) + " dB", (m.loudnessDb + 6.0f) / 12.0f,
+              KhensuTheme::accentTeal);
+    drawGauge(inner.removeFromTop(rowH), TRANS("Punch & dynamics"),
+              juce::String(juce::roundToInt(m.punch * 100.0f)) + "%", m.punch / 1.5f, KhensuTheme::accentBlue);
+    drawGauge(inner.removeFromTop(rowH), TRANS("True-peak ceiling"),
+              juce::String(m.ceilingDbtp, 1) + " dBTP", (m.ceilingDbtp + 3.0f) / 3.0f,
+              m.ceilingDbtp > -0.5f ? KhensuTheme::accentAmber : KhensuTheme::accentGreen);
 }
 
 } // namespace khensu

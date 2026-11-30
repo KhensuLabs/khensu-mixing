@@ -122,20 +122,41 @@ class StereoWidthBandsChart final : public ThemedChart {
     void paintData(juce::Graphics& g, juce::Rectangle<float> plot) override
     {
         if (window_) {
-            g.setColour(KhensuTheme::accentTeal.withAlpha(0.08f));
             const float y0 = py(window_->second), y1 = py(window_->first);
-            g.fillRect(juce::Rectangle<float>(plot.getX(), y0, plot.getWidth(), std::max(1.0f, y1 - y0)));
+            const auto band = juce::Rectangle<float>(plot.getX(), y0, plot.getWidth(), std::max(1.0f, y1 - y0));
+            g.setColour(KhensuTheme::accentTeal.withAlpha(0.09f));
+            g.fillRect(band);
+            g.setColour(KhensuTheme::accentTeal.withAlpha(0.28f));
+            g.drawHorizontalLine(juce::roundToInt(y0), plot.getX(), plot.getRight());
+            g.drawHorizontalLine(juce::roundToInt(y1), plot.getX(), plot.getRight());
         }
         for (size_t b = 0; b < width_bands::kBands; ++b) {
             const float fc = width_bands::kCentres[b];
-            const float x0 = px(fc / std::sqrt(2.0f)) + 2.0f, x1 = px(fc * std::sqrt(2.0f)) - 2.0f;
-            if (b < live_.size() && std::isfinite(live_[b])) {
-                g.setColour(KhensuTheme::vizCategory(0).withAlpha(0.8f));
-                g.fillRect(juce::Rectangle<float>(x0, py(live_[b]), std::max(1.0f, x1 - x0), plot.getBottom() - py(live_[b])));
-            }
+            const float x0 = px(fc / std::sqrt(2.0f)) + 2.5f, x1 = px(fc * std::sqrt(2.0f)) - 2.5f;
+            const float barW = std::max(2.0f, x1 - x0);
             if (b < analysed_.size() && std::isfinite(analysed_[b])) {
-                g.setColour((stopped_ ? KhensuTheme::textTertiary : KhensuTheme::vizTrack).withAlpha(0.85f));
-                g.drawRect(juce::Rectangle<float>(x0, py(analysed_[b]), std::max(1.0f, x1 - x0), plot.getBottom() - py(analysed_[b])), 1.2f);
+                const float topY = py(analysed_[b]);
+                const float barH = std::max(1.5f, plot.getBottom() - topY);
+                const auto barRect = juce::Rectangle<float>(x0, topY, barW, barH);
+                const auto baseCol = stopped_ ? KhensuTheme::accentTeal.withMultipliedSaturation(0.35f)
+                                              : KhensuTheme::accentTeal;
+                juce::ColourGradient grad(baseCol.withAlpha(stopped_ ? 0.36f : 0.50f), barRect.getCentreX(), topY,
+                                          baseCol.withAlpha(0.06f), barRect.getCentreX(), plot.getBottom(), false);
+                g.setGradientFill(grad);
+                g.fillRoundedRectangle(barRect, 2.0f);
+                // Crisp luminous top cap line.
+                g.setColour((stopped_ ? KhensuTheme::textSecondary : KhensuTheme::accentTeal).withAlpha(0.85f));
+                g.fillRoundedRectangle(juce::Rectangle<float>(x0, topY, barW, 2.0f), 1.0f);
+            }
+            if (b < live_.size() && std::isfinite(live_[b])) {
+                const float topY = py(live_[b]);
+                const float barH = std::max(1.5f, plot.getBottom() - topY);
+                const auto barRect = juce::Rectangle<float>(x0 + 1.5f, topY, std::max(1.5f, barW - 3.0f), barH);
+                const auto liveCol = KhensuTheme::vizCategory(0);
+                juce::ColourGradient grad(liveCol.withAlpha(0.88f), barRect.getCentreX(), topY,
+                                          liveCol.withAlpha(0.22f), barRect.getCentreX(), plot.getBottom(), false);
+                g.setGradientFill(grad);
+                g.fillRoundedRectangle(barRect, 1.5f);
             }
         }
     }

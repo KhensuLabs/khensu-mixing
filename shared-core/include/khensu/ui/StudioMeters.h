@@ -96,6 +96,12 @@ class LoudnessMeter final : public AnimatedMeter {
     meter::Smoother mDisplay_{0.04f, 0.25f, -100.0f, false};
     meter::Smoother sDisplay_{0.08f, 0.40f, -100.0f, false};
     meter::PeakHold mHold_{-100.0f, 2.0f, 6.0f, -100.0f, 0.0};
+    // Rolling short-term LUFS history for the studio loudness ribbon.
+    static constexpr size_t kHistorySize = 96;
+    std::array<float, kHistorySize> stHistory_{};
+    size_t historyHead_ = 0;
+    size_t historyCount_ = 0;
+    double historyAccumSec_ = 0.0;
 };
 
 //==============================================================================
@@ -181,6 +187,10 @@ class Vectorscope final : public AnimatedMeter {
     float scale_ = 1.0f;
     float persistence_ = 0.82f;
     int lastFrameCount_ = 0;
+    // Lightweight 1st-order crossover states for frequency-coloured phosphor trails
+    // (warm amber = lows, teal = mids, blue = highs).
+    float lpLowL_ = 0.0f, lpLowR_ = 0.0f;
+    float lpMidL_ = 0.0f, lpMidR_ = 0.0f;
     StereoSampleRing& ring() noexcept { return source_ != nullptr ? *source_ : ownRing_; }
 };
 

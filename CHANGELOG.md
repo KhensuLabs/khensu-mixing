@@ -3,6 +3,23 @@
 Notable changes, newest first. The service API version (`SERVICE_VERSION`)
 moves separately.
 
+## 1.0.8 - 2026-11-30 - the studio instrument look
+
+- A darker, deeper studio look: recessed display wells behind every chart,
+  meter and curve, machined knobs and faders with scale ticks, a segmented
+  readiness ring on the Dashboard, and the same dials in the plug-in.
+- Mix / Master has one interactive EQ across the top of the rack: drag a
+  band's node to set its frequency and gain, scroll for Q, double-click to
+  switch it on or off.
+- Solo a band (SUB to AIR) by clicking the strip above the spectrum, or
+  hold Alt over the spectrogram to spotlight the frequencies under the
+  mouse. A solo ends when you leave the screen or start another preview.
+- The Master Assistant shows the four styles, the direction of the chosen
+  style's tone move and the settings it will run with.
+- Loudness history behind the loudness meter, a clip latch on the true-peak
+  meter, a vectorscope coloured by frequency and song sections along the
+  top of the waveform.
+
 ## 1.0.7 - 2026-11-30 - a plug-in hardened for release
 
 - The Copilot plug-in after a full release audit (docs/opus audit.md, 56

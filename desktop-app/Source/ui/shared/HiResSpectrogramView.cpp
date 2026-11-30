@@ -1,6 +1,7 @@
 // desktop-app/Source/ui/shared/HiResSpectrogramView.cpp
 #include "HiResSpectrogramView.h"
 #include "KhensuTheme.h"
+#include <khensu/ui/StudioStyle.h>
 #include <khensu/ui/VizPalette.h>
 #include "ReducedMotion.h"
 #include "VizMaps.h"
@@ -477,13 +478,27 @@ void HiResSpectrogramView::drawCursor(juce::Graphics& g, juce::Rectangle<float> 
     g.drawRoundedRectangle(chip, 5.0f, 1.0f);
     g.setColour(KhensuTheme::textPrimary);
     g.drawText(text, chip, juce::Justification::centred, false);
+
+    // Alt-key Frequency Spotlight visual overlay.
+    if (spotlightActive_ && spotlightHiHz_ > spotlightLoHz_) {
+        const float yTop = juce::jlimit(plot.getY(), plot.getBottom(), yAtHz(spotlightHiHz_));
+        const float yBot = juce::jlimit(plot.getY(), plot.getBottom(), yAtHz(spotlightLoHz_));
+        const auto band = juce::Rectangle<float>(plot.getX(), yTop, plot.getWidth(), std::max(2.0f, yBot - yTop));
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.16f));
+        g.fillRect(band);
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.85f));
+        g.drawHorizontalLine(juce::roundToInt(yTop), plot.getX(), plot.getRight());
+        g.drawHorizontalLine(juce::roundToInt(yBot), plot.getX(), plot.getRight());
+        g.setFont(KhensuTheme::labelFont(type::caption).boldened());
+        g.drawText(TRANS("Spotlight") + " " + hzText(spotlightLoHz_) + " - " + hzText(spotlightHiHz_),
+                   band.reduced(8.0f, 1.0f), juce::Justification::centredLeft, true);
+    }
 }
 
 void HiResSpectrogramView::drawSlice(juce::Graphics& g, juce::Rectangle<float> plot)
 {
     const auto area = juce::Rectangle<float>(plot.getRight() + 8.0f, plot.getY(), kSliceW, plot.getHeight());
-    g.setColour(KhensuTheme::bgRaised.withAlpha(0.6f));
-    g.fillRoundedRectangle(area, 4.0f);
+    ui::studio::drawOledWell(g, area, 4.0f);
     const auto& sg = timeline_->spectrogramDb;
     const int bands = static_cast<int>(sg.front().size());
     const bool fromHover = plot.contains(hover_) && !dragging_;
@@ -556,12 +571,37 @@ void HiResSpectrogramView::drawLegend(juce::Graphics& g, juce::Rectangle<float> 
 void HiResSpectrogramView::mouseMove(const juce::MouseEvent& e)
 {
     hover_ = e.position;
+    const auto plot = plotArea();
+    const bool wantsSpot = e.mods.isAltDown() && timeline_ != nullptr && plot.contains(hover_);
+    if (wantsSpot) {
+        const float hz = hzAtY(hover_.y);
+        spotlightLoHz_ = juce::jlimit(20.0f, 18000.0f, hz / 1.4142f);
+        spotlightHiHz_ = juce::jlimit(40.0f, 20000.0f, hz * 1.4142f);
+        spotlightActive_ = true;
+        if (onSpotlight) onSpotlight(spotlightLoHz_, spotlightHiHz_, true);
+    } else {
+        endSpotlight();
+    }
     repaint();
+}
+
+void HiResSpectrogramView::endSpotlight()
+{
+    if (!spotlightActive_) return;
+    spotlightActive_ = false;
+    if (onSpotlight) onSpotlight(20.0f, 20000.0f, false);
+    repaint();
+}
+
+void HiResSpectrogramView::modifierKeysChanged(const juce::ModifierKeys& mods)
+{
+    if (!mods.isAltDown()) endSpotlight();
 }
 
 void HiResSpectrogramView::mouseExit(const juce::MouseEvent&)
 {
     hover_ = {-1.0f, -1.0f};
+    endSpotlight();
     repaint();
 }
 

@@ -35,8 +35,7 @@ void fillSegmentedBar(juce::Graphics& g, juce::Rectangle<float> r, float fractio
 
 void drawTrack(juce::Graphics& g, juce::Rectangle<float> r)
 {
-    g.setColour(studio::surfaceRaised());
-    g.fillRoundedRectangle(r, 2.0f);
+    studio::drawOledWell(g, r, 2.5f);
 }
 
 void drawLabel(juce::Graphics& g, const juce::String& text, juce::Rectangle<float> r, juce::Justification j,
@@ -117,7 +116,19 @@ void LoudnessMeter::advance(double dt)
     mDisplay_.update(juce::jmax(-100.0f, std::isfinite(momentary_) ? momentary_ : -100.0f), dt);
     sDisplay_.update(juce::jmax(-100.0f, std::isfinite(shortTerm_) ? shortTerm_ : -100.0f), dt);
     mHold_.update(momentary_, dt);
-    if (std::abs(m0 - mDisplay_.value) > 0.01f || std::abs(s0 - sDisplay_.value) > 0.01f
+
+    bool historyPushed = false;
+    if (!isStopped() && shortTerm_ > kNoSignal) {
+        historyAccumSec_ += dt;
+        if (historyAccumSec_ >= 0.10) {
+            historyAccumSec_ = 0.0;
+            stHistory_[historyHead_] = sDisplay_.value;
+            historyHead_ = (historyHead_ + 1) % kHistorySize;
+            if (historyCount_ < kHistorySize) ++historyCount_;
+            historyPushed = true;
+        }
+    }
+    if (historyPushed || std::abs(m0 - mDisplay_.value) > 0.01f || std::abs(s0 - sDisplay_.value) > 0.01f
         || std::abs(h0 - mHold_.value) > 0.01f)
         repaint();
 }
@@ -193,13 +204,27 @@ void LoudnessMeter::paint(juce::Graphics& g)
                    valueArea, juce::Justification::centredRight, false);
     };
 
-    // Target band behind both bars.
+    // Target band behind both bars + scrolling short-term LUFS history ribbon.
     if (std::isfinite(target_)) {
         const float x0 = toX(target_ - tolerance_), x1 = toX(target_ + tolerance_);
-        g.setColour(Palette::accentTeal.withAlpha(0.12f));
+        g.setColour(Palette::accentTeal.withAlpha(0.14f));
         g.fillRect(x0, barsArea.getY() - 3.0f, juce::jmax(1.0f, x1 - x0), barsArea.getHeight() + 6.0f);
-        g.setColour(Palette::accentTeal.withAlpha(0.7f));
+        g.setColour(Palette::accentTeal.withAlpha(0.75f));
         g.fillRect(toX(target_) - 0.5f, barsArea.getY() - 3.0f, 1.0f, barsArea.getHeight() + 6.0f);
+    }
+
+    if (historyCount_ >= 2 && !isStopped()) {
+        juce::Path ribbon;
+        const float yTop = barsArea.getY(), yBot = barsArea.getBottom();
+        for (size_t i = 0; i < historyCount_; ++i) {
+            const size_t idx = (historyHead_ + kHistorySize - historyCount_ + i) % kHistorySize;
+            const float rx = trackX + trackW * static_cast<float>(i) / static_cast<float>(kHistorySize - 1);
+            const float ry = yBot - (yBot - yTop) * meter::proportion(stHistory_[idx], minLufs_, maxLufs_);
+            if (i == 0) ribbon.startNewSubPath(rx, ry);
+            else ribbon.lineTo(rx, ry);
+        }
+        g.setColour(Palette::accentTeal.withAlpha(0.32f));
+        g.strokePath(ribbon, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
     auto rows = barsArea;
@@ -336,11 +361,29 @@ void TruePeakMeter::paint(juce::Graphics& g)
         const auto i = static_cast<size_t>(c);
         juce::Rectangle<float> bar(b.getX() + static_cast<float>(c) * (barW + gap), b.getY(), barW, b.getHeight());
         drawTrack(g, bar);
-        fillSegmentedBar(g, bar, meter::proportion(bars_[i].value, minDb_, maxDb_), warnP, ceilP,
-                         ink(studio::neutralFill()), ink(Palette::statusWarn), ink(Palette::statusBad), true);
+        const float frac = meter::proportion(bars_[i].value, minDb_, maxDb_);
+        if (frac > 0.002f) {
+            const float fillH = bar.getHeight() * frac;
+            const auto fillRect = juce::Rectangle<float>(bar.getX() + 1.0f, bar.getBottom() - fillH,
+                                                         juce::jmax(1.0f, bar.getWidth() - 2.0f), fillH);
+            juce::ColourGradient grad(ink(Palette::accentTeal.withAlpha(0.70f)), bar.getCentreX(), bar.getBottom(),
+                                      ink(Palette::statusBad), bar.getCentreX(), bar.getY(), false);
+            grad.addColour(static_cast<double>(juce::jlimit(0.05f, 0.90f, warnP)), ink(Palette::accentTeal));
+            grad.addColour(static_cast<double>(juce::jlimit(0.10f, 0.96f, ceilP)), ink(Palette::statusWarn));
+            g.setGradientFill(grad);
+            g.fillRoundedRectangle(fillRect, 1.5f);
+        }
+        // Glowing red clip latch at the top of the channel when over ceiling.
+        if (holds_[i].value > ceiling_) {
+            const auto latch = juce::Rectangle<float>(bar.getX(), bar.getY(), bar.getWidth(), 4.0f);
+            g.setColour(ink(Palette::statusBad).withAlpha(0.35f));
+            g.fillRoundedRectangle(latch.expanded(1.5f, 1.0f), 2.0f);
+            g.setColour(ink(Palette::statusBad));
+            g.fillRoundedRectangle(latch, 1.5f);
+        }
         if (holds_[i].value > minDb_) {
             const float y = bar.getBottom() - bar.getHeight() * meter::proportion(holds_[i].value, minDb_, maxDb_);
-            g.setColour(ink(holds_[i].value > ceiling_ ? Palette::statusBad : Palette::textPrimary.withAlpha(0.85f)));
+            g.setColour(ink(holds_[i].value > ceiling_ ? Palette::statusBad : Palette::textPrimary.withAlpha(0.9f)));
             g.fillRect(bar.getX(), y - 1.0f, bar.getWidth(), 2.0f);
         }
         if (n <= 2)
@@ -486,9 +529,14 @@ void Vectorscope::advance(double dt)
 
     const float size = static_cast<float>(trail_.getWidth());
     const float half = size * 0.5f;
-    const float dot = juce::jmax(1.0f, size / 160.0f);
+    const float dot = juce::jmax(1.2f, size / 145.0f);
     juce::Graphics ig(trail_);
-    ig.setColour(ink(Palette::accentTeal).withAlpha(0.55f));
+    // Frequency-coloured phosphor palette: amber lows, teal mids, blue highs.
+    const auto colLow = ink(Palette::statusWarn);
+    const auto colMid = ink(Palette::accentTeal);
+    const auto colHigh = ink(Palette::accentBlue);
+    constexpr float aLow = 0.032f;  // ~220 Hz one-pole @ 44.1-48 kHz
+    constexpr float aMid = 0.28f;   // ~2.5 kHz one-pole
     float framePeak = 0.0f;
     for (;;) {
         const int n = source.pop(scratchL_.data(), scratchR_.data(), static_cast<int>(scratchL_.size()));
@@ -500,10 +548,24 @@ void Vectorscope::advance(double dt)
             const float l = scratchL_[static_cast<size_t>(i)], r = scratchR_[static_cast<size_t>(i)];
             if (!std::isfinite(l) || !std::isfinite(r)) continue;
             framePeak = juce::jmax(framePeak, std::abs(l), std::abs(r));
+
+            // 3-band split for phosphor colour tinting.
+            lpLowL_ += aLow * (l - lpLowL_);
+            lpLowR_ += aLow * (r - lpLowR_);
+            lpMidL_ += aMid * (l - lpMidL_);
+            lpMidR_ += aMid * (r - lpMidR_);
+            const float eLow = std::abs(lpLowL_) + std::abs(lpLowR_);
+            const float eMid = std::abs(lpMidL_ - lpLowL_) + std::abs(lpMidR_ - lpLowR_);
+            const float eHigh = std::abs(l - lpMidL_) + std::abs(r - lpMidR_);
+            const float eSum = eLow + eMid + eHigh + 1e-6f;
+            const auto c = colLow.interpolatedWith(colMid, juce::jlimit(0.0f, 1.0f, (eMid + eHigh) / eSum))
+                                 .interpolatedWith(colHigh, juce::jlimit(0.0f, 1.0f, eHigh / eSum));
+
             // Mid up, side across; left-only leans to the upper left.
             const float x = (r - l) * 0.70710678f * scale_;
             const float y = (l + r) * 0.70710678f * scale_;
-            ig.fillRect(half + x * half * 0.95f - dot * 0.5f, half - y * half * 0.95f - dot * 0.5f, dot, dot);
+            ig.setColour(c.withAlpha(0.62f));
+            ig.fillRect(half + x * half * 0.94f - dot * 0.5f, half - y * half * 0.94f - dot * 0.5f, dot, dot);
             ++drawn;
         }
     }
@@ -522,18 +584,26 @@ void Vectorscope::paint(juce::Graphics& g)
     const auto side = static_cast<float>(juce::jmin(getWidth(), getHeight()) - 12);
     if (side <= 0.0f) return;
     auto square = getLocalBounds().toFloat().withSizeKeepingCentre(side, side);
-    g.setColour(studio::surface());
+    const bool light = Palette::currentTheme() == Palette::Theme::Light;
+    // Recessed OLED polar scope well.
+    g.setColour(studio::oledWell());
     g.fillEllipse(square);
-    g.setColour(studio::hairline());
+    // Concentric polar graticule rings (-6 dB and outer rim).
+    g.setColour(studio::hairline().withMultipliedAlpha(0.85f));
+    g.drawEllipse(square.reduced(side * 0.25f), 0.75f);
+    juce::ColourGradient bezel(juce::Colours::black.withAlpha(light ? 0.16f : 0.75f), square.getTopLeft(), // theme-exempt(recessed bezel shadow)
+                               juce::Colours::white.withAlpha(light ? 0.75f : 0.16f), square.getBottomRight(), false); // theme-exempt(specular bezel lip)
+    g.setGradientFill(bezel);
     g.drawEllipse(square.reduced(0.5f), 1.0f);
     const auto c = square.getCentre();
     const float r = side * 0.5f;
     // Axes: M vertical, S horizontal; L and R diagonals.
-    g.drawLine(c.x, square.getY(), c.x, square.getBottom(), 1.0f);
-    g.drawLine(square.getX(), c.y, square.getRight(), c.y, 1.0f);
+    g.setColour(studio::hairline());
+    g.drawLine(c.x, square.getY(), c.x, square.getBottom(), 0.9f);
+    g.drawLine(square.getX(), c.y, square.getRight(), c.y, 0.9f);
     const float d = r * 0.70710678f;
-    g.drawLine(c.x - d, c.y - d, c.x + d, c.y + d, 1.0f);
-    g.drawLine(c.x + d, c.y - d, c.x - d, c.y + d, 1.0f);
+    g.drawLine(c.x - d, c.y - d, c.x + d, c.y + d, 0.9f);
+    g.drawLine(c.x + d, c.y - d, c.x - d, c.y + d, 0.9f);
     if (trail_.isValid()) g.drawImage(trail_, square, juce::RectanglePlacement::stretchToFit);
     g.setColour(Palette::textMuted);
     g.setFont(studio::labelFont(type::caption));

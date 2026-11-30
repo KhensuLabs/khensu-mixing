@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/shared/IssueQueuePanel.cpp
 #include "IssueQueuePanel.h"
+#include "BandSoloChain.h"
 #include "../Dashboard/FindingCardMap.h"
 #include "PanelRunState.h"
 #include "TimelineCache.h"
@@ -499,6 +500,15 @@ IssueQueuePanel::IssueQueuePanel(IAppController& controller) : PanelCard(control
     hero_.onFindingClicked = [this](const std::string& key) { select(key, true); };
     addChildComponent(difference_);
     hero_.onMetricClicked = [this](int gauge) { controller_.shell().showMetricExplanation(gauge); };
+    hero_.onBandSolo = [this](float loHz, float hiHz, bool active) {
+        if (!active) {
+            controller_.playback().clearLivePreview(&hero_);
+            return;
+        }
+        controller_.playback().setLivePreviewChain(&hero_, band_solo::chainFor(loHz, hiHz),
+                                             band_solo::label(TRANS("Band solo"), loHz, hiHz));
+    };
+    hero_.soloStillActive = [this] { return controller_.playback().isLivePreviewOwner(&hero_); };
     hero_.setOriginalProbe([this] {
         auto& p = controller_.playback();
         return p.hasAbComparison() && p.isPlaying() && !p.isPlayingProcessed();

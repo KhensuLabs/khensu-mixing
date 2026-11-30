@@ -6,6 +6,7 @@
 #include "KhensuTheme.h"
 #include "PanelRunState.h"
 #include <khensu/ipc/HttpServiceBridge.h>
+#include <khensu/ui/StudioStyle.h>
 
 namespace khensu {
 
@@ -193,13 +194,20 @@ void TransportWaveform::paint(juce::Graphics& g)
     const auto marks = markerArea();
     const float midY = wave.getCentreY();
 
-    // LG-15: recessed liquid-glass waveform lane with subtle specular rim.
-    g.setColour(KhensuTheme::bgVoid.withAlpha(0.55f));
-    g.fillRoundedRectangle(wave, KhensuTheme::radiusInset);
-    juce::ColourGradient laneRim(KhensuTheme::borderActive.withMultipliedAlpha(0.75f), wave.getTopLeft(),
-                                 KhensuTheme::borderSubtle, wave.getBottomRight(), false);
-    g.setGradientFill(laneRim);
-    g.drawRoundedRectangle(wave.reduced(0.5f), KhensuTheme::radiusInset, 1.0f);
+    // Recessed OLED waveform display well.
+    ui::studio::drawOledWell(g, wave, KhensuTheme::radiusInset);
+
+    // Coloured song-section ribbon along the top edge of the scrubber.
+    if (duration_ > 0.0 && controller_.hasAnalysis() && controller_.currentAnalysis().section_analysis.has_value()) {
+        const auto& secs = controller_.currentAnalysis().section_analysis->sections;
+        for (size_t i = 0; i < secs.size(); ++i) {
+            const float sx0 = wave.getX() + tw::xForTime(secs[i].start_sec, wave.getWidth(), duration_);
+            const float sx1 = wave.getX() + tw::xForTime(secs[i].end_sec, wave.getWidth(), duration_);
+            if (sx1 - sx0 < 2.0f) continue;
+            g.setColour(KhensuTheme::vizCategory(static_cast<int>(i % 8)).withAlpha(0.55f));
+            g.fillRect(juce::Rectangle<float>(sx0 + 0.5f, wave.getY() + 1.0f, std::max(1.0f, sx1 - sx0 - 1.0f), 2.5f));
+        }
+    }
 
     // Changed regions (behind the waveform).
     for (size_t i = 0; i < regions_.size(); ++i) {

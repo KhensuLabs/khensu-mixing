@@ -5,6 +5,7 @@
 #include "../shared/PanelRunState.h"
 #include "../shared/TimelineCache.h"
 #include <khensu/ui/ModuleViz.h>
+#include <khensu/ui/StudioStyle.h>
 #include <khensu/mixerchain/DspChainMapper.h>
 #include <algorithm>
 #include <cmath>
@@ -17,8 +18,12 @@ constexpr int kModulePad = 10;
 constexpr int kModuleGap = 16; // room for the signal-flow chevron
 constexpr int kKnobGap = 6;
 constexpr int kModuleHeaderH = 30;
-/// VIZ-6a: each module shows what it does in a strip under its title.
-constexpr int kVizH = 48;
+/// VIZ-6a: each Row 1 dynamics module shows what it does in a strip under its title.
+constexpr int kVizH = 54;
+/// The interactive EQ across the top of the rack: as tall as the screen
+/// leaves room for, between these; below the minimum the rack scrolls.
+constexpr int kUnifiedEqH = 128;
+constexpr int kUnifiedEqMinH = 72;
 constexpr int kRowGap = 10;
 constexpr int kMinKnob = 50;
 constexpr int kMaxKnob = 72;
@@ -110,6 +115,41 @@ SignalFlowRackPanel::SignalFlowRackPanel(IAppController& c) : PanelCard(c, TRANS
     addAndMakeVisible(*targetChooser_);
 
     canvas_.painter = [this](juce::Graphics& g) { paintCanvas(g); };
+    canvas_.onMove = [this](const juce::MouseEvent& e) {
+        const int hit = eqNodeAt(e.position);
+        if (hit != hoveredEqNode_) {
+            hoveredEqNode_ = hit;
+            canvas_.setMouseCursor(hit >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            canvas_.repaint();
+        }
+    };
+    canvas_.onDown = [this](const juce::MouseEvent& e) {
+        if (!e.mods.isLeftButtonDown()) return;
+        activeEqNode_ = eqNodeAt(e.position);
+        if (activeEqNode_ >= 0) {
+            hoveredEqNode_ = activeEqNode_;
+            canvas_.repaint();
+        }
+    };
+    canvas_.onDrag = [this](const juce::MouseEvent& e) {
+        if (activeEqNode_ >= 0) dragEqNode(activeEqNode_, e.position);
+    };
+    canvas_.onUp = [this](const juce::MouseEvent&) {
+        if (activeEqNode_ >= 0) {
+            activeEqNode_ = -1;
+            canvas_.repaint();
+        }
+    };
+    canvas_.onDouble = [this](const juce::MouseEvent& e) {
+        const int hit = eqNodeAt(e.position);
+        if (hit >= 0) toggleEqNode(hit);
+    };
+    canvas_.onWheel = [this](const juce::MouseEvent& e, const juce::MouseWheelDetails& w) {
+        const int hit = eqNodeAt(e.position);
+        if (hit < 2) return false; // not on a peak band: let the rack scroll
+        wheelEqNode(hit, w.deltaY);
+        return true;
+    };
     viewport_.setViewedComponent(&canvas_, false);
     viewport_.setScrollBarsShown(false, true); // sideways only, when the rack is narrower than its modules
     addAndMakeVisible(viewport_);
@@ -318,8 +358,9 @@ int SignalFlowRackPanel::preferredHeight(int width) const
         specs.push_back(m.spec);
     const int inner = width - 2 * KhensuTheme::sp4;
     const int knobW = rack_layout::knobWidthFor(specs, inner, kModulePad, kModuleGap, kKnobGap, kMinKnob, kMaxKnob);
-    const int rowH = kModuleHeaderH + kVizH + knobHeightFor(knobW) + kModulePad;
-    int h = PanelCard::collapsedHeight() + 2 * rowH + kRowGap + 2 * KhensuTheme::sp4;
+    const int row0H = kModuleHeaderH + knobHeightFor(knobW) + kModulePad;
+    const int row1H = kModuleHeaderH + kVizH + knobHeightFor(knobW) + kModulePad;
+    int h = PanelCard::collapsedHeight() + kUnifiedEqH + kRowGap + row0H + kRowGap + row1H + 2 * KhensuTheme::sp4;
     if (stagedLabel_.isVisible()) h += KhensuTheme::buttonHSmall + 6;
     if (knobW == kMinKnob) h += 10; // the sideways scrollbar
     return h;
@@ -356,11 +397,24 @@ void SignalFlowRackPanel::layoutCanvas(int width)
     for (const auto& m : modules_)
         specs.push_back(m.spec);
     knobW_ = rack_layout::knobWidthFor(specs, width, kModulePad, kModuleGap, kKnobGap, kMinKnob, kMaxKnob);
-    const int rowH = kModuleHeaderH + kVizH + knobHeightFor(knobW_) + kModulePad;
+    const int row0H = kModuleHeaderH + knobHeightFor(knobW_) + kModulePad;
+    const int row1H = kModuleHeaderH + kVizH + knobHeightFor(knobW_) + kModulePad;
     const int contentW = juce::jmax(rack_layout::rowWidth(specs, 0, knobW_, kModulePad, kModuleGap, kKnobGap),
                                     rack_layout::rowWidth(specs, 1, knobW_, kModulePad, kModuleGap, kKnobGap));
     const int canvasW = juce::jmax(width, contentW);
-    canvas_.setSize(canvasW, 2 * rowH + kRowGap);
+    // The screen caps the rack's height (MixMasterScreen gives it at most
+    // 58 % of the column), so the EQ takes what the two module rows leave,
+    // and the rack scrolls up and down only when even the smallest EQ does
+    // not fit - the module rows are never clipped.
+    const int modulesH = kRowGap + row0H + kRowGap + row1H;
+    const int scrollBarH = canvasW > width ? viewport_.getScrollBarThickness() : 0;
+    const int available = viewport_.getHeight() - scrollBarH;
+    eqH_ = juce::jlimit(kUnifiedEqMinH, kUnifiedEqH, available - modulesH);
+    const bool scrollsVertically = eqH_ + modulesH > available;
+    viewport_.setScrollBarsShown(scrollsVertically, true);
+    const int canvasWFinal = scrollsVertically ? juce::jmax(contentW, width - viewport_.getScrollBarThickness()) : canvasW;
+    canvas_.setSize(canvasWFinal, eqH_ + modulesH);
+    unifiedEqBounds_ = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(canvasWFinal), static_cast<float>(eqH_));
 
     // Each row is spread to the full width: spare room goes to the modules'
     // padding so the rows line up at both edges.
@@ -369,9 +423,10 @@ void SignalFlowRackPanel::layoutCanvas(int width)
         int count = 0;
         for (const auto& m : modules_)
             if (m.spec.row == row) ++count;
-        const int spare = count > 0 ? (canvasW - used) / count : 0;
+        const int spare = count > 0 ? (canvasWFinal - used) / count : 0;
         int x = 0;
-        const int y = row * (rowH + kRowGap);
+        const int y = row == 0 ? (eqH_ + kRowGap) : (eqH_ + kRowGap + row0H + kRowGap);
+        const int rowH = row == 0 ? row0H : row1H;
         for (size_t i = 0; i < modules_.size(); ++i) {
             auto& m = modules_[i];
             if (m.spec.row != row) continue;
@@ -389,8 +444,8 @@ void SignalFlowRackPanel::layoutCanvas(int width)
                     s.button->setBounds(header.removeFromRight(juce::jmin(82, header.getWidth() / 2)));
             }
 
-            // Knobs, centred in the module's body.
-            auto body = m.bounds.withTrimmedTop(kModuleHeaderH + kVizH).withTrimmedBottom(kModulePad);
+            // Knobs, centred in the module's body (Row 0 shares the unified EQ canvas above).
+            auto body = m.bounds.withTrimmedTop(kModuleHeaderH + (row == 0 ? 0 : kVizH)).withTrimmedBottom(kModulePad);
             int k = 0;
             const int knobsW = m.spec.slots * knobW_ + (m.spec.slots - 1) * kKnobGap;
             const int kx0 = body.getX() + (body.getWidth() - knobsW) / 2;
@@ -406,15 +461,17 @@ void SignalFlowRackPanel::layoutCanvas(int width)
 
 void SignalFlowRackPanel::paintCanvas(juce::Graphics& g)
 {
+    if (!unifiedEqBounds_.isEmpty()) paintUnifiedEq(g, unifiedEqBounds_);
+
     auto* multiband = switchFor(mixerchain::DspParamIds::compMultiband);
     const bool bands = multiband != nullptr && multiband->getToggleState();
     for (size_t i = 0; i < modules_.size(); ++i) {
         const auto& m = modules_[i];
         const bool on = moduleOn(static_cast<int>(i));
         auto r = m.bounds.toFloat().reduced(0.5f);
-        g.setColour(KhensuTheme::bgRaised.withAlpha(on ? 0.75f : 0.4f));
+        g.setColour(KhensuTheme::bgRaised.withAlpha(on ? 0.78f : 0.42f));
         g.fillRoundedRectangle(r, KhensuTheme::radiusInset);
-        g.setColour(on ? KhensuTheme::borderActive.withAlpha(0.6f) : KhensuTheme::borderSubtle);
+        g.setColour(on ? KhensuTheme::borderActive.withAlpha(0.65f) : KhensuTheme::borderSubtle);
         g.drawRoundedRectangle(r, KhensuTheme::radiusInset, 1.0f);
 
         // Title, right of the power switch.
@@ -424,8 +481,9 @@ void SignalFlowRackPanel::paintCanvas(juce::Graphics& g)
         g.setFont(KhensuTheme::bodyFont(KhensuTheme::kFontBody).boldened());
         g.drawText(m.title, header, juce::Justification::centredLeft, true);
 
-        paintModuleViz(g, static_cast<int>(i), m.bounds.withTrimmedTop(kModuleHeaderH).withHeight(kVizH)
-                                                    .reduced(kModulePad - 2, 3).toFloat(), on);
+        if (m.spec.row == 1)
+            paintModuleViz(g, static_cast<int>(i), m.bounds.withTrimmedTop(kModuleHeaderH).withHeight(kVizH)
+                                                        .reduced(kModulePad - 2, 3).toFloat(), on);
 
         // Each knob's value (largest, tabular) and name under its dial.
         for (const auto& k : knobs_) {
@@ -477,6 +535,227 @@ float SignalFlowRackPanel::paramValue(const char* id, float fallback) const
     if (auto* k = knobFor(id)) return static_cast<float>(k->getValue());
     const auto it = currentParams_.find(id);
     return it != currentParams_.end() ? it->second : fallback;
+}
+
+void SignalFlowRackPanel::paintUnifiedEq(juce::Graphics& g, juce::Rectangle<float> r)
+{
+    using P = khensu::mixerchain::DspParamIds;
+    ui::studio::drawOledWell(g, r, KhensuTheme::radiusInset);
+    auto plot = r.reduced(30.0f, 16.0f).withTrimmedBottom(4.0f);
+    if (plot.getWidth() < 40.0f || plot.getHeight() < 20.0f) return;
+
+    const auto xForHz = [&plot](float hz) {
+        const float t = std::log(juce::jlimit(20.0f, 20000.0f, hz) / 20.0f) / std::log(1000.0f);
+        return plot.getX() + t * plot.getWidth();
+    };
+    const auto yForDb = [&plot](float db) {
+        return plot.getCentreY() - juce::jlimit(-1.0f, 1.0f, db / 18.0f) * (plot.getHeight() * 0.5f);
+    };
+
+    // Gridlines: log frequency + +/-12, +/-6, 0 dB.
+    g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontCaption));
+    for (const float db : {-12.0f, -6.0f, 0.0f, 6.0f, 12.0f}) {
+        const float y = yForDb(db);
+        g.setColour(db == 0.0f ? KhensuTheme::vizAxis : KhensuTheme::vizGrid);
+        g.drawHorizontalLine(juce::roundToInt(y), plot.getX(), plot.getRight());
+        if (db == -12.0f || db == 0.0f || db == 12.0f) {
+            g.setColour(KhensuTheme::textTertiary);
+            g.drawText(juce::String(juce::roundToInt(db)),
+                       juce::Rectangle<float>(r.getX() + 2.0f, y - 6.0f, 24.0f, 12.0f),
+                       juce::Justification::centredRight, false);
+        }
+    }
+    for (const float hz : {50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f}) {
+        const float x = xForHz(hz);
+        g.setColour(KhensuTheme::vizGrid);
+        g.drawVerticalLine(juce::roundToInt(x), plot.getY(), plot.getBottom());
+        g.setColour(KhensuTheme::textTertiary);
+        const juce::String lbl = hz >= 1000.0f ? juce::String(juce::roundToInt(hz / 1000.0f)) + "k"
+                                               : juce::String(juce::roundToInt(hz));
+        g.drawText(lbl, juce::Rectangle<float>(x - 16.0f, plot.getBottom() + 1.0f, 32.0f, 13.0f),
+                   juce::Justification::centred, false);
+    }
+
+    // Subtle analysed track spectrum silhouette behind the EQ curve.
+    if (controller_.hasAnalysis() && controller_.currentAnalysis().has_fast_analysis()) {
+        const auto& bins = controller_.currentAnalysis().spectral.rms_per_octave_db;
+        constexpr float kOctHz[10] = {31.5f, 63.0f, 125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f};
+        if (bins.size() >= 10) {
+            juce::Path spec;
+            spec.startNewSubPath(plot.getX(), plot.getBottom());
+            for (size_t i = 0; i < 10; ++i) {
+                const float norm = juce::jlimit(0.0f, 1.0f, (bins[i] + 54.0f) / 48.0f);
+                const float x = xForHz(kOctHz[i]);
+                const float y = plot.getBottom() - norm * plot.getHeight() * 0.85f;
+                spec.lineTo(x, y);
+            }
+            spec.lineTo(plot.getRight(), plot.getBottom());
+            spec.closeSubPath();
+            g.setColour(KhensuTheme::textPrimary.withAlpha(0.065f));
+            g.fillPath(spec);
+        }
+    }
+
+    // Build all 5 active bands (HPF, LPF, EQ1, EQ2, EQ3).
+    const double sr = controller_.hasAnalysis() && controller_.currentAnalysis().sample_rate > 0.0
+                          ? controller_.currentAnalysis().sample_rate
+                          : 48000.0;
+    std::vector<EqBand> allBands;
+    auto pushBand = [&](EqBandType type, const char* onId, const char* freqId, const char* gainId, const char* qId,
+                        float defHz) {
+        EqBand b;
+        b.type = type;
+        b.enabled = switchFor(onId) != nullptr && switchFor(onId)->getToggleState();
+        b.hz = paramValue(freqId, defHz);
+        b.gain_db = gainId != nullptr ? paramValue(gainId, 0.0f) : 0.0f;
+        b.q = qId != nullptr ? paramValue(qId, 1.0f) : 0.707f;
+        allBands.push_back(b);
+    };
+    pushBand(EqBandType::HighPass, P::hpfOn, P::hpfFreq, nullptr, nullptr, 80.0f);
+    pushBand(EqBandType::LowPass, P::lpfOn, P::lpfFreq, nullptr, nullptr, 18000.0f);
+    pushBand(EqBandType::Peak, P::eqOn, P::eqFreq, P::eqGainDb, P::eqQ, 1000.0f);
+    pushBand(EqBandType::Peak, P::eq2On, P::eq2Freq, P::eq2GainDb, P::eq2Q, 1000.0f);
+    pushBand(EqBandType::Peak, P::eq3On, P::eq3Freq, P::eq3GainDb, P::eq3Q, 1000.0f);
+
+    // Composite curve + gradient fill.
+    juce::Path curve, fill;
+    const int steps = std::max(32, juce::roundToInt(plot.getWidth()));
+    for (int i = 0; i <= steps; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(steps);
+        const float hz = 20.0f * std::pow(1000.0f, t);
+        float db = 0.0f;
+        for (const auto& b : allBands)
+            if (b.enabled) db += EqCurveComponent::bandMagnitudeDb(b, hz, sr);
+        const float x = plot.getX() + t * plot.getWidth();
+        const float y = yForDb(db);
+        if (i == 0) {
+            curve.startNewSubPath(x, y);
+            fill.startNewSubPath(x, yForDb(0.0f));
+        } else {
+            curve.lineTo(x, y);
+        }
+        fill.lineTo(x, y);
+    }
+    fill.lineTo(plot.getRight(), yForDb(0.0f));
+    fill.closeSubPath();
+    juce::ColourGradient fillGrad(KhensuTheme::accentTeal.withAlpha(0.24f), plot.getCentreX(), plot.getY(),
+                                  KhensuTheme::accentTeal.withAlpha(0.03f), plot.getCentreX(), plot.getBottom(), false);
+    g.setGradientFill(fillGrad);
+    g.fillPath(fill);
+    g.setColour(KhensuTheme::accentTeal.withAlpha(0.28f));
+    g.strokePath(curve, juce::PathStrokeType(4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(KhensuTheme::accentTeal);
+    g.strokePath(curve, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    // Colour-coded draggable band nodes: HPF, LPF, 1, 2, 3.
+    const juce::Colour nodeCols[5] = {KhensuTheme::accentBlue, KhensuTheme::accentBlue,
+                                      KhensuTheme::accentTeal, KhensuTheme::accentAmber, KhensuTheme::vizReference};
+    const juce::String nodeLabels[5] = {TRANS("HP"), TRANS("LP"), "1", "2", "3"};
+    for (int i = 0; i < 5; ++i) {
+        const auto& b = allBands[static_cast<size_t>(i)];
+        const float nx = xForHz(b.hz);
+        const float ny = yForDb(i < 2 ? 0.0f : b.gain_db);
+        const bool active = (i == activeEqNode_ || i == hoveredEqNode_);
+        const float rad = active ? 9.0f : 7.5f;
+        const auto col = b.enabled ? nodeCols[i] : KhensuTheme::textTertiary;
+        if (active || b.enabled) {
+            g.setColour(col.withAlpha(active ? 0.36f : 0.18f));
+            g.fillEllipse(nx - rad - 3.5f, ny - rad - 3.5f, (rad + 3.5f) * 2.0f, (rad + 3.5f) * 2.0f);
+        }
+        g.setColour(KhensuTheme::bgVoid);
+        g.fillEllipse(nx - rad, ny - rad, rad * 2.0f, rad * 2.0f);
+        g.setColour(col);
+        g.drawEllipse(nx - rad, ny - rad, rad * 2.0f, rad * 2.0f, active ? 2.0f : 1.5f);
+        g.setFont(KhensuTheme::numericFont(KhensuTheme::kFontCaption, juce::Font::bold));
+        g.setColour(b.enabled ? KhensuTheme::textPrimary : KhensuTheme::textTertiary);
+        g.drawText(nodeLabels[i], juce::Rectangle<float>(nx - rad, ny - rad, rad * 2.0f, rad * 2.0f),
+                   juce::Justification::centred, false);
+        canvas_.hover.add(juce::Rectangle<float>(nx - 12.0f, ny - 12.0f, 24.0f, 24.0f),
+                          nodeLabels[i] + ": " + juce::String(juce::roundToInt(b.hz)) + " Hz"
+                              + (i >= 2 ? ", " + juce::String(b.gain_db, 1) + " dB, Q " + juce::String(b.q, 2)
+                                        : juce::String())
+                              + " " + TRANS("(drag to shape, wheel for Q, double-click to toggle)"));
+    }
+
+    // Subtle header badge inside the top-left of the OLED well.
+    g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontCaption));
+    g.setColour(KhensuTheme::textTertiary);
+    g.drawText(TRANS("Interactive EQ - drag nodes to shape, scroll for Q, double-click to toggle"),
+               r.reduced(10.0f, 3.0f).removeFromTop(14.0f), juce::Justification::centredRight, true);
+}
+
+int SignalFlowRackPanel::eqNodeAt(juce::Point<float> pos) const
+{
+    if (unifiedEqBounds_.isEmpty() || !unifiedEqBounds_.contains(pos)) return -1;
+    using P = khensu::mixerchain::DspParamIds;
+    auto plot = unifiedEqBounds_.reduced(30.0f, 16.0f).withTrimmedBottom(4.0f);
+    if (plot.getWidth() < 40.0f || plot.getHeight() < 20.0f) return -1;
+    const auto xForHz = [&plot](float hz) {
+        return plot.getX() + (std::log(juce::jlimit(20.0f, 20000.0f, hz) / 20.0f) / std::log(1000.0f)) * plot.getWidth();
+    };
+    const auto yForDb = [&plot](float db) {
+        return plot.getCentreY() - juce::jlimit(-1.0f, 1.0f, db / 18.0f) * (plot.getHeight() * 0.5f);
+    };
+    const char* freqIds[5] = {P::hpfFreq, P::lpfFreq, P::eqFreq, P::eq2Freq, P::eq3Freq};
+    const char* gainIds[5] = {nullptr, nullptr, P::eqGainDb, P::eq2GainDb, P::eq3GainDb};
+    const float defHz[5] = {80.0f, 18000.0f, 1000.0f, 1000.0f, 1000.0f};
+    int best = -1;
+    float bestDist = 15.0f;
+    for (int i = 0; i < 5; ++i) {
+        const float nx = xForHz(paramValue(freqIds[i], defHz[i]));
+        const float ny = yForDb(gainIds[i] != nullptr ? paramValue(gainIds[i], 0.0f) : 0.0f);
+        const float d = pos.getDistanceFrom({nx, ny});
+        if (d < bestDist) {
+            bestDist = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+void SignalFlowRackPanel::dragEqNode(int nodeIdx, juce::Point<float> pos)
+{
+    if (nodeIdx < 0 || nodeIdx >= 5 || unifiedEqBounds_.isEmpty()) return;
+    using P = khensu::mixerchain::DspParamIds;
+    auto plot = unifiedEqBounds_.reduced(30.0f, 16.0f).withTrimmedBottom(4.0f);
+    const float tx = juce::jlimit(0.0f, 1.0f, (pos.x - plot.getX()) / std::max(1.0f, plot.getWidth()));
+    const float hz = 20.0f * std::pow(1000.0f, tx);
+    const float db = juce::jlimit(-12.0f, 12.0f, ((plot.getCentreY() - pos.y) / std::max(1.0f, plot.getHeight() * 0.5f)) * 18.0f);
+
+    const char* onIds[5] = {P::hpfOn, P::lpfOn, P::eqOn, P::eq2On, P::eq3On};
+    const char* freqIds[5] = {P::hpfFreq, P::lpfFreq, P::eqFreq, P::eq2Freq, P::eq3Freq};
+    const char* gainIds[5] = {nullptr, nullptr, P::eqGainDb, P::eq2GainDb, P::eq3GainDb};
+    if (auto* sw = switchFor(onIds[nodeIdx]); sw != nullptr && !sw->getToggleState()) {
+        sw->setToggleState(true, juce::sendNotificationSync);
+    }
+    if (auto* fk = knobFor(freqIds[nodeIdx])) {
+        fk->setValue(juce::jlimit(fk->getMinimum(), fk->getMaximum(), static_cast<double>(hz)), juce::sendNotificationSync);
+    }
+    if (gainIds[nodeIdx] != nullptr) {
+        if (auto* gk = knobFor(gainIds[nodeIdx]))
+            gk->setValue(juce::jlimit(gk->getMinimum(), gk->getMaximum(), static_cast<double>(db)), juce::sendNotificationSync);
+    }
+}
+
+void SignalFlowRackPanel::wheelEqNode(int nodeIdx, float deltaY)
+{
+    if (nodeIdx < 2 || nodeIdx >= 5) return;
+    using P = khensu::mixerchain::DspParamIds;
+    const char* qIds[3] = {P::eqQ, P::eq2Q, P::eq3Q};
+    if (auto* qk = knobFor(qIds[nodeIdx - 2])) {
+        const double next = qk->getValue() * (deltaY > 0.0f ? 1.12 : 0.89);
+        qk->setValue(juce::jlimit(qk->getMinimum(), qk->getMaximum(), next), juce::sendNotificationSync);
+    }
+}
+
+void SignalFlowRackPanel::toggleEqNode(int nodeIdx)
+{
+    if (nodeIdx < 0 || nodeIdx >= 5) return;
+    using P = khensu::mixerchain::DspParamIds;
+    const char* onIds[5] = {P::hpfOn, P::lpfOn, P::eqOn, P::eq2On, P::eq3On};
+    if (auto* sw = switchFor(onIds[nodeIdx])) {
+        sw->setToggleState(!sw->getToggleState(), juce::sendNotificationSync);
+    }
 }
 
 void SignalFlowRackPanel::paintModuleViz(juce::Graphics& g, int module, juce::Rectangle<float> r, bool on)

@@ -78,6 +78,9 @@ class KhensuVerdictCard final : public juce::Component {
         tierText_ = juce::String(scorecard.tier_audience);
         counts_ = counts;
         start_ = start;
+        categoryScores_.clear();
+        for (const auto& cat : scorecard.categories)
+            if (cat.available) categoryScores_.push_back(juce::jlimit(0.0f, 100.0f, cat.score));
         hasData_ = true;
         fixButton_.setButtonText(start_.fixable ? TRANS("Fix this") : TRANS("Review issues"));
         fixButton_.setVisible(start_.text.isNotEmpty());
@@ -89,6 +92,7 @@ class KhensuVerdictCard final : public juce::Component {
     {
         hasData_ = false;
         score_.reset();
+        categoryScores_.clear();
         fixButton_.setVisible(false);
         repaint();
     }
@@ -105,12 +109,22 @@ class KhensuVerdictCard final : public juce::Component {
     void paint(juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat().reduced(0.5f);
+        const bool light = KhensuTheme::currentTheme() == KhensuTheme::Theme::Light;
         g.setColour(KhensuTheme::bgSurface);
-        g.fillRoundedRectangle(b, 8.0f);
-        g.setColour(KhensuTheme::borderSubtle);
-        g.drawRoundedRectangle(b, 8.0f, 1.0f);
+        g.fillRoundedRectangle(b, KhensuTheme::radiusCard);
 
-        auto inner = getLocalBounds().reduced(KhensuTheme::panelPadding, KhensuTheme::sp4);
+        // Top specular sheen for studio instrument deck feel.
+        juce::ColourGradient topSheen(juce::Colours::white.withAlpha(light ? 0.35f : 0.06f), b.getCentreX(), b.getY(), // theme-exempt(specular sheen is white light in every theme)
+                                      juce::Colours::transparentBlack, b.getCentreX(), b.getY() + 34.0f, false);
+        g.setGradientFill(topSheen);
+        g.fillRoundedRectangle(b, KhensuTheme::radiusCard);
+
+        juce::ColourGradient borderGrad(KhensuTheme::borderActive, b.getTopLeft(), KhensuTheme::borderSubtle,
+                                        b.getBottomRight(), false);
+        g.setGradientFill(borderGrad);
+        g.drawRoundedRectangle(b, KhensuTheme::radiusCard, 1.0f);
+
+        auto inner = getLocalBounds().reduced(KhensuTheme::panelPadding, KhensuTheme::sp3);
         if (!hasData_) {
             g.setColour(KhensuTheme::textTertiary);
             g.setFont(KhensuTheme::bodyFont());
@@ -118,58 +132,117 @@ class KhensuVerdictCard final : public juce::Component {
             return;
         }
 
-        // Left: the one number. Label above, value the largest text on the card.
-        auto scoreCol = inner.removeFromLeft(196);
-        g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontLabel));
-        g.setColour(KhensuTheme::textSecondary);
-        g.drawText(TRANS("Readiness"), scoreCol.removeFromTop(16), juce::Justification::centredLeft, false);
+        // Left: Animated Segmented Readiness Ring + tier badge.
+        auto scoreCol = inner.removeFromLeft(224);
+        const float ringSize = juce::jmin(78.0f, static_cast<float>(scoreCol.getHeight()));
+        const auto ringBox = scoreCol.removeFromLeft(juce::roundToInt(ringSize) + 4)
+                                 .toFloat()
+                                 .withSizeKeepingCentre(ringSize, ringSize);
+        const auto centre = ringBox.getCentre();
+        const float radius = ringSize * 0.5f - 4.0f;
+        const float stroke = 5.0f;
+        const float scoreVal = juce::jlimit(0.0f, 100.0f, score_.value());
+        const auto gradeCol = verdict::colourFor(score_.target());
 
-        auto valueRow = scoreCol.removeFromTop(40);
-        const juce::String value = juce::String(juce::roundToInt(score_.value()));
-        const auto valueFont = KhensuTheme::numericFont(type::hero);
-        g.setFont(valueFont);
+        // Recessed OLED dial well inside the ring.
+        g.setColour(light ? KhensuTheme::bgVoid : KhensuTheme::bgVoid.darker(0.35f));
+        g.fillEllipse(ringBox.reduced(1.0f));
+        g.setColour(KhensuTheme::borderSubtle);
+        g.drawEllipse(ringBox.reduced(1.0f), 1.0f);
+
+        // Segmented category arcs (or single readiness arc if categories are empty).
+        const float startA = -juce::MathConstants<float>::pi * 0.78f;
+        const float sweepA = juce::MathConstants<float>::pi * 1.56f;
+        const size_t nSeg = categoryScores_.empty() ? 1 : categoryScores_.size();
+        const float gapA = nSeg > 1 ? 0.08f : 0.0f;
+        const float segA = (sweepA - gapA * static_cast<float>(nSeg - 1)) / static_cast<float>(nSeg);
+        for (size_t i = 0; i < nSeg; ++i) {
+            const float a0 = startA + static_cast<float>(i) * (segA + gapA);
+            const float a1 = a0 + segA;
+            juce::Path bgArc;
+            bgArc.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, a0, a1, true);
+            g.setColour(KhensuTheme::borderSubtle.withMultipliedAlpha(1.6f));
+            g.strokePath(bgArc, juce::PathStrokeType(stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            const float catScore = categoryScores_.empty() ? scoreVal : categoryScores_[i];
+            const float frac = juce::jlimit(0.0f, 1.0f, catScore / 100.0f);
+            if (frac > 0.01f) {
+                const auto segCol = categoryScores_.empty() ? gradeCol : verdict::colourFor(catScore);
+                juce::Path fgArc;
+                fgArc.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, a0, a0 + segA * frac, true);
+                if (!light) {
+                    g.setColour(segCol.withAlpha(0.26f));
+                    g.strokePath(fgArc, juce::PathStrokeType(stroke + 3.5f, juce::PathStrokeType::curved,
+                                                             juce::PathStrokeType::rounded));
+                }
+                g.setColour(segCol);
+                g.strokePath(fgArc, juce::PathStrokeType(stroke, juce::PathStrokeType::curved,
+                                                         juce::PathStrokeType::rounded));
+            }
+        }
+
+        // Centered Readiness number inside the ring.
+        const juce::String value = juce::String(juce::roundToInt(scoreVal));
+        g.setFont(KhensuTheme::numericFont(type::headline, juce::Font::bold));
         g.setColour(KhensuTheme::textPrimary);
-        const int valueW = juce::GlyphArrangement::getStringWidthInt(valueFont, value) + 4;
-        g.drawText(value, valueRow.removeFromLeft(valueW), juce::Justification::centredLeft, false);
+        g.drawText(value, ringBox.withTrimmedBottom(8.0f), juce::Justification::centred, false);
         g.setFont(KhensuTheme::numericFont(KhensuTheme::kFontLabel));
         g.setColour(KhensuTheme::textTertiary);
-        g.drawText("/ 100", valueRow.withTrimmedTop(14), juce::Justification::centredLeft, false);
+        g.drawText("/100", ringBox.withTrimmedTop(ringSize * 0.56f), juce::Justification::centredTop, false);
 
-        // Band: a grade dot, the band name and what it means.
-        auto bandRow = scoreCol.removeFromTop(20);
-        g.setColour(verdict::colourFor(score_.target()));
-        g.fillEllipse(juce::Rectangle<float>(8.0f, 8.0f).withCentre({(float)bandRow.getX() + 4.0f,
-                                                                      (float)bandRow.getCentreY()}));
-        g.setFont(KhensuTheme::bodyFont().boldened());
+        // Tier label + Readiness caption beside the ring.
+        scoreCol.removeFromLeft(KhensuTheme::sp3);
+        auto meta = scoreCol.withSizeKeepingCentre(scoreCol.getWidth(), 48);
+        g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontLabel));
+        g.setColour(KhensuTheme::textTertiary);
+        g.drawText(TRANS("Readiness"), meta.removeFromTop(16), juce::Justification::centredLeft, false);
+
+        auto pillRow = meta.removeFromTop(24);
+        const auto pillFont = KhensuTheme::bodyFont().boldened();
+        const int pillW = juce::jmin(pillRow.getWidth(),
+                                     juce::GlyphArrangement::getStringWidthInt(pillFont, tierLabel_) + 26);
+        const auto pillRect = pillRow.removeFromLeft(pillW).toFloat().withSizeKeepingCentre((float)pillW, 22.0f);
+        g.setColour(gradeCol.withAlpha(light ? 0.14f : 0.16f));
+        g.fillRoundedRectangle(pillRect, 11.0f);
+        g.setColour(gradeCol.withAlpha(0.45f));
+        g.drawRoundedRectangle(pillRect.reduced(0.5f), 11.0f, 1.0f);
+        g.setColour(gradeCol);
+        g.fillEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre({pillRect.getX() + 10.0f, pillRect.getCentreY()}));
+        g.setFont(pillFont);
         g.setColour(KhensuTheme::textPrimary);
-        g.drawText(tierLabel_, bandRow.withTrimmedLeft(14), juce::Justification::centredLeft, true);
+        g.drawText(tierLabel_, pillRect.withTrimmedLeft(18.0f).withTrimmedRight(6.0f),
+                   juce::Justification::centredLeft, true);
 
-        inner.removeFromLeft(KhensuTheme::sp5);
-        // Hairline between the score and the advice.
+        inner.removeFromLeft(KhensuTheme::sp4);
+        // Hairline between the score ring and the verdict detail.
         g.setColour(KhensuTheme::borderSubtle);
-        g.drawVerticalLine(inner.getX() - KhensuTheme::sp3, (float)inner.getY(), (float)inner.getBottom());
+        g.drawVerticalLine(inner.getX() - KhensuTheme::sp2, (float)inner.getY() + 4.0f, (float)inner.getBottom() - 4.0f);
 
         if (fixButton_.isVisible()) inner.removeFromRight(kButtonW + KhensuTheme::sp4);
 
-        // Right of the rule: the band's meaning, the counts, then the one thing to fix.
+        // Right of the rule: the band's meaning, pill-styled counts, then the one thing to fix.
         g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontLabel));
         g.setColour(KhensuTheme::textSecondary);
         g.drawText(tierText_, inner.removeFromTop(16), juce::Justification::centredLeft, true);
 
+        inner.removeFromTop(3);
         auto countsRow = inner.removeFromTop(22);
         auto drawCount = [&](int n, const juce::String& label, juce::Colour c) {
             if (n <= 0) return;
-            g.setColour(c);
-            g.fillEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre({(float)countsRow.getX() + 3.0f,
-                                                                          (float)countsRow.getCentreY()}));
-            countsRow.removeFromLeft(10);
             const juce::String t = juce::String(n) + " " + label;
             const auto f = KhensuTheme::numericFont(KhensuTheme::kFontLabel);
+            const int chipW = juce::GlyphArrangement::getStringWidthInt(f, t) + 22;
+            const auto chip = countsRow.removeFromLeft(chipW).toFloat().withSizeKeepingCentre((float)chipW, 20.0f);
+            g.setColour(c.withAlpha(light ? 0.10f : 0.13f));
+            g.fillRoundedRectangle(chip, 10.0f);
+            g.setColour(c.withAlpha(0.32f));
+            g.drawRoundedRectangle(chip.reduced(0.5f), 10.0f, 0.8f);
+            g.setColour(c);
+            g.fillEllipse(juce::Rectangle<float>(5.5f, 5.5f).withCentre({chip.getX() + 9.0f, chip.getCentreY()}));
             g.setFont(f);
-            g.setColour(KhensuTheme::textSecondary);
-            const int w = juce::GlyphArrangement::getStringWidthInt(f, t) + 4;
-            g.drawText(t, countsRow.removeFromLeft(w), juce::Justification::centredLeft, false);
-            countsRow.removeFromLeft(KhensuTheme::sp4);
+            g.setColour(KhensuTheme::textPrimary);
+            g.drawText(t, chip.withTrimmedLeft(16.0f).withTrimmedRight(6.0f), juce::Justification::centredLeft, false);
+            countsRow.removeFromLeft(KhensuTheme::sp2);
         };
         drawCount(counts_.severe, TRANS("severe"), KhensuTheme::accentRed);
         drawCount(counts_.moderate, TRANS("moderate"), KhensuTheme::accentAmber);
@@ -225,6 +298,7 @@ class KhensuVerdictCard final : public juce::Component {
     verdict::Counts counts_;
     verdict::StartHere start_;
     juce::String tierLabel_, tierText_, scopeNote_;
+    std::vector<float> categoryScores_;
     bool hasData_ = false;
     juce::Rectangle<int> startHereArea_; ///< ENH-7: set by paint()
     bool hoverStart_ = false;

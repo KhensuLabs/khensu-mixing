@@ -4,6 +4,7 @@
 #include "VizMaps.h"
 #include "../../IAppController.h"
 #include <khensu/targets/GenreDatabase.h>
+#include <khensu/ui/StudioStyle.h>
 
 namespace khensu {
 
@@ -239,18 +240,20 @@ void MeterBridge::paintCompact(juce::Graphics& g)
     // target band), true peak, correlation. Numbers in tabular figures.
     auto area = readoutArea_;
     if (area.isEmpty()) return;
-    const int colGap = KhensuTheme::sp3;
-    const int loudW = juce::jmax(120, area.getWidth() - 2 * (72 + colGap));
+    const int colGap = KhensuTheme::sp2;
+    const int peakW = 62, corrW = 64;
+    const int loudW = juce::jmax(132, area.getWidth() - (peakW + corrW + 2 * colGap));
     auto loud = area.removeFromLeft(loudW);
     area.removeFromLeft(colGap);
-    auto peak = area.removeFromLeft(72);
+    auto peak = area.removeFromLeft(peakW);
     area.removeFromLeft(colGap);
     auto corr = area;
 
-    const auto label = [&g](juce::Rectangle<int> r, const juce::String& text) {
+    const auto label = [&g](juce::Rectangle<int> r, const juce::String& text,
+                            juce::Justification j = juce::Justification::centredLeft) {
         g.setColour(KhensuTheme::textTertiary);
         g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontLabel));
-        g.drawText(text, r, juce::Justification::centredLeft, true);
+        g.drawText(text, r, j, true);
     };
     const bool stopped = showingAnalysed_;
     const auto value = [&g, stopped](juce::Rectangle<int> r, const juce::String& text, juce::Colour colour) {
@@ -264,29 +267,36 @@ void MeterBridge::paintCompact(juce::Graphics& g)
     };
     const int top = loud.getY() + juce::jmax(0, (loud.getHeight() - 36) / 2);
 
-    // Loudness.
+    // Loudness: what the number is on the left, the integrated value right-aligned.
     {
         auto r = loud.withY(top).withHeight(36);
-        label(r.removeFromTop(14), (stopped ? TRANS("Stopped - analysed LUFS") : TRANS("Short-term LUFS")) + "   "
-                                       + TRANS("int") + " " + lufsText(readout_.integrated));
+        auto hdr = r.removeFromTop(14);
+        const auto intStr = TRANS("int") + " " + lufsText(readout_.integrated);
+        const int intW = juce::GlyphArrangement::getStringWidthInt(KhensuTheme::labelFont(KhensuTheme::kFontLabel), intStr) + 6;
+        label(hdr.removeFromRight(juce::jmin(intW, hdr.getWidth() / 2)), intStr, juce::Justification::centredRight);
+        // Stopped, the readout is the analysed file's, and says so.
+        label(hdr, stopped ? TRANS("Analysed LUFS") : TRANS("Short-term LUFS"));
         auto row = r;
-        value(row.removeFromLeft(48), lufsText(readout_.shortTerm), KhensuTheme::textPrimary);
-        auto bar = row.reduced(0, 9).toFloat();
+        value(row.removeFromLeft(46), lufsText(readout_.shortTerm), KhensuTheme::textPrimary);
+        auto bar = row.reduced(0, 8).toFloat();
         const float lo = -36.0f, hi = -4.0f;
         const auto x = [&bar, lo, hi](float v) {
             return bar.getX() + bar.getWidth() * juce::jlimit(0.0f, 1.0f, (v - lo) / (hi - lo));
         };
-        g.setColour(KhensuTheme::borderSubtle);
-        g.fillRoundedRectangle(bar, 2.0f);
+        ui::studio::drawOledWell(g, bar.expanded(0.0f, 1.0f), 3.0f);
         if (std::isfinite(readout_.targetLo) && std::isfinite(readout_.targetHi) && readout_.targetHi >= readout_.targetLo) {
-            g.setColour(KhensuTheme::accentTeal.withAlpha(0.25f));
+            g.setColour(KhensuTheme::accentTeal.withAlpha(0.28f));
             g.fillRect(juce::Rectangle<float>(x(readout_.targetLo), bar.getY() - 2.0f,
                                               juce::jmax(2.0f, x(readout_.targetHi) - x(readout_.targetLo)),
                                               bar.getHeight() + 4.0f));
         }
         if (readout_.shortTerm > lo) {
-            g.setColour(stopped ? ui::viz::stoppedTint(KhensuTheme::accentTeal) : KhensuTheme::accentTeal);
-            g.fillRoundedRectangle(bar.withRight(x(readout_.shortTerm)), 2.0f);
+            const auto fillCol = stopped ? ui::viz::stoppedTint(KhensuTheme::accentTeal) : KhensuTheme::accentTeal;
+            const auto fillRect = bar.withRight(x(readout_.shortTerm));
+            juce::ColourGradient barGrad(fillCol.withAlpha(0.65f), fillRect.getX(), fillRect.getCentreY(),
+                                         fillCol, fillRect.getRight(), fillRect.getCentreY(), false);
+            g.setGradientFill(barGrad);
+            g.fillRoundedRectangle(fillRect, 2.0f);
         }
     }
     // True peak (held; red over the -1 dBTP ceiling).

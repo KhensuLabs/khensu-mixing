@@ -25,7 +25,7 @@ double contrastRatio(juce::Colour first, juce::Colour second)
 
 TEST_CASE("KhensuTheme colour tokens", "[theme]")
 {
-    SECTION("bgVoid is near-black graphite (UI-3)") { REQUIRE(khensu::KhensuTheme::bgVoid == juce::Colour(0xff0b0c0e)); }
+    SECTION("bgVoid is deep studio obsidian") { REQUIRE(khensu::KhensuTheme::bgVoid == juce::Colour(0xff080a0d)); }
     SECTION("accentTeal is correct (Aurora Glass cyan)")
     {
         REQUIRE(khensu::KhensuTheme::accentTeal == juce::Colour(0xff22d3c5));
@@ -35,7 +35,7 @@ TEST_CASE("KhensuTheme colour tokens", "[theme]")
     {
         REQUIRE(khensu::KhensuTheme::accentMagenta == juce::Colour(0xfff0308f));
     }
-    SECTION("borderSubtle has ~8% alpha") { REQUIRE(khensu::KhensuTheme::borderSubtle.getAlpha() == 0x14); }
+    SECTION("borderSubtle has ~10% alpha") { REQUIRE(khensu::KhensuTheme::borderSubtle.getAlpha() == 0x1a); }
     SECTION("spacing base unit is 8")
     {
         REQUIRE(khensu::KhensuTheme::sp2 == 8);

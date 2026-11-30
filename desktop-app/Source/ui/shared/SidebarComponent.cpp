@@ -183,7 +183,14 @@ void SidebarComponent::setActiveScreen(int idx)
     for (int i = 0; i < kNumScreens; ++i)
         navItems_[i].setActive(i == activeIndex_);
     const auto targetBounds = navItems_[static_cast<size_t>(activeIndex_)].getBounds();
-    if (!targetBounds.isEmpty()) activePillY_.setTarget(static_cast<float>(targetBounds.getY()));
+    if (!targetBounds.isEmpty()) {
+        // Jump immediately if hidden or not yet laid out; animate only during live interaction.
+        if (!isShowing() || !activePillY_.hasValue())
+            activePillY_.jumpTo(static_cast<float>(targetBounds.getY()));
+        else
+            activePillY_.setTarget(static_cast<float>(targetBounds.getY()));
+    }
+    repaint();
 }
 
 void SidebarComponent::setSessionName(const juce::String& name, const juce::String& genre)
@@ -244,7 +251,7 @@ void SidebarComponent::paint(juce::Graphics& g)
     if (activeIndex_ >= 0 && activeIndex_ < kNumScreens) {
         const auto activeRow = navItems_[static_cast<size_t>(activeIndex_)].getBounds();
         if (!activeRow.isEmpty()) {
-            const float pillY = activePillY_.hasValue() ? activePillY_.value() : static_cast<float>(activeRow.getY());
+            const float pillY = activePillY_.isAnimating() ? activePillY_.value() : static_cast<float>(activeRow.getY());
             const auto pill = juce::Rectangle<float>(static_cast<float>(activeRow.getX()), pillY,
                                                      static_cast<float>(activeRow.getWidth()),
                                                      static_cast<float>(activeRow.getHeight()))

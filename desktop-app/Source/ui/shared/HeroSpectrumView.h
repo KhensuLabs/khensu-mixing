@@ -49,6 +49,12 @@ class HeroSpectrumView final : public juce::Component, public juce::SettableTool
     std::function<void(const std::string& key)> onFindingClicked;
     /// VIZ-P2: a measurement tile was clicked (hero_spectrum::GaugeIndex).
     std::function<void(int gauge)> onMetricClicked;
+    /// Band-solo toggle on the SUB..AIR frequency strip (loHz..hiHz, active).
+    std::function<void(float loHz, float hiHz, bool active)> onBandSolo;
+    /// Polled while a band is soloed: false once another surface owns the
+    /// live preview, which ends this view's solo.
+    std::function<bool()> soloStillActive;
+    void clearBandSolo();
 
     void paint(juce::Graphics& g) override;
     /// VIS-8: what a screen reader reads ("Tonal balance: tilt -3.1 dB/oct,
@@ -117,6 +123,8 @@ class HeroSpectrumView final : public juce::Component, public juce::SettableTool
     void paintTiles(juce::Graphics& g) const;
     void paintSpread(juce::Graphics& g, juce::Rectangle<float> plot) const;
     void paintReference(juce::Graphics& g, juce::Rectangle<float> plot) const;
+    void paintBandStrip(juce::Graphics& g, juce::Rectangle<float> plot) const;
+    int bandZoneAt(juce::Point<float> pos) const;
     void paintCrosshair(juce::Graphics& g) const;
     void paintHeader(juce::Graphics& g) const;
     void paintHover(juce::Graphics& g) const;
@@ -139,6 +147,8 @@ class HeroSpectrumView final : public juce::Component, public juce::SettableTool
     std::string hovered_;
     juce::Point<float> hoverPos_;
     bool hoverInPlot_ = false;
+    int hoveredBand_ = -1;
+    int soloedBand_ = -1;
 
     // Declared last - see ThemeListener's note on member ordering.
     ThemeListener themeListener_{[this] { repaint(); }};

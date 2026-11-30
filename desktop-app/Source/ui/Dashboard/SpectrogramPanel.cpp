@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Dashboard/SpectrogramPanel.cpp
 #include "SpectrogramPanel.h"
+#include "../shared/BandSoloChain.h"
 #include <khensu/analysis/TrackTimeline.h>
 #include "../shared/PanelRunState.h"
 #include "../shared/KhensuLookAndFeel.h"
@@ -62,6 +63,14 @@ SpectrogramPanel::SpectrogramPanel(IAppController& c) : PanelCard(c, "Spectrogra
     hires_.onSeek = [this](double sec) {
         controller_.playback().setPlaybackPosition(sec);
         if (!controller_.playback().isPlaying()) controller_.playback().playAudio();
+    };
+    hires_.onSpotlight = [this](float loHz, float hiHz, bool active) {
+        if (!active) {
+            controller_.playback().clearLivePreview(&hires_);
+            return;
+        }
+        controller_.playback().setLivePreviewChain(&hires_, band_solo::chainFor(loHz, hiHz),
+                                             band_solo::label(TRANS("Spectrogram spotlight"), loHz, hiHz));
     };
     hires_.playheadSeconds = [this] {
         return controller_.playback().getPlaybackDuration() > 0.0 ? controller_.playback().getPlaybackPosition() : -1.0;

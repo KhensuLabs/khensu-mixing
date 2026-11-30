@@ -32,6 +32,7 @@ class MasterAssistantPanel final : public PanelCard {
   public:
     explicit MasterAssistantPanel(IAppController& c);
     ~MasterAssistantPanel() override;
+    void paint(juce::Graphics& g) override;
     void resized() override;
     void resetForSession() override;
     void visibilityChanged() override;
@@ -110,6 +111,7 @@ class MasterAssistantPanel final : public PanelCard {
     juce::TextButton deleteSetButton_{TRANS("Delete")};
     juce::TextButton applyProjectButton_{TRANS("Apply to all tracks in project")};
     juce::Label summaryLabel_;
+    juce::Rectangle<float> previewBounds_;
     std::vector<master_macros::MacroSet> sets_;
     std::unique_ptr<juce::AlertWindow> dialog_;
 

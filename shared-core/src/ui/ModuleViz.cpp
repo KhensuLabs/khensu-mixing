@@ -1,5 +1,6 @@
 #include <khensu/ui/ModuleViz.h>
 #include <khensu/ui/KhensuPalette.h>
+#include <khensu/ui/StudioStyle.h>
 #include <algorithm>
 #include <cmath>
 
@@ -8,7 +9,7 @@ namespace khensu::ui::module_viz {
 Style Style::fromPalette()
 {
     Style s;
-    s.background = Palette::bgVoid.withAlpha(0.6f);
+    s.background = studio::oledWell();
     s.grid = Palette::textPrimary.withAlpha(0.08f);
     s.curve = Palette::textPrimary;
     s.accent = Palette::accentTeal;
@@ -18,10 +19,9 @@ Style Style::fromPalette()
 }
 
 namespace {
-void frame(juce::Graphics& g, juce::Rectangle<float> r, const Style& s)
+void frame(juce::Graphics& g, juce::Rectangle<float> r, const Style& /*s*/)
 {
-    g.setColour(s.background);
-    g.fillRoundedRectangle(r, 3.0f);
+    studio::drawOledWell(g, r, 4.0f);
 }
 } // namespace
 
@@ -56,10 +56,14 @@ void paintEqResponse(juce::Graphics& g, juce::Rectangle<float> r, const std::vec
     }
     fill.lineTo(r.getRight(), r.getCentreY());
     fill.closeSubPath();
-    g.setColour(s.accent.withAlpha(0.18f));
+    juce::ColourGradient fillGrad(s.accent.withAlpha(0.26f), r.getCentreX(), r.getY(),
+                                  s.accent.withAlpha(0.04f), r.getCentreX(), r.getBottom(), false);
+    g.setGradientFill(fillGrad);
     g.fillPath(fill);
+    g.setColour(s.accent.withAlpha(0.28f));
+    g.strokePath(curve, juce::PathStrokeType(3.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour(s.accent);
-    g.strokePath(curve, juce::PathStrokeType(1.5f));
+    g.strokePath(curve, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
 float compressorOutputDb(float x, float t, float ratio, float knee) noexcept
@@ -94,11 +98,15 @@ void paintCompressor(juce::Graphics& g, juce::Rectangle<float> r, const Compress
         if (i == 0) curve.startNewSubPath(px(x), py(y));
         else curve.lineTo(px(x), py(y));
     }
+    g.setColour(s.accent.withAlpha(0.25f));
+    g.strokePath(curve, juce::PathStrokeType(3.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour(s.curve);
-    g.strokePath(curve, juce::PathStrokeType(1.6f));
+    g.strokePath(curve, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     if (c.inputDb) {
         const float x = juce::jlimit(lo, hi, *c.inputDb);
         const float y = juce::jlimit(lo, hi, compressorOutputDb(x, c.thresholdDb, c.ratio, c.kneeDb));
+        g.setColour(s.accent.withAlpha(0.32f));
+        g.fillEllipse(px(x) - 6.0f, py(y) - 6.0f, 12.0f, 12.0f);
         g.setColour(s.accent);
         g.fillEllipse(px(x) - 3.0f, py(y) - 3.0f, 6.0f, 6.0f);
     }
@@ -110,8 +118,14 @@ void paintReductionMeter(juce::Graphics& g, juce::Rectangle<float> r, float redu
     g.setColour(s.grid);
     g.fillRoundedRectangle(r, 2.0f);
     const float t = juce::jlimit(0.0f, 1.0f, reductionDb / maxDb);
-    g.setColour(reductionDb > maxDb * 0.5f ? s.warn : s.accent);
-    g.fillRoundedRectangle(r.withHeight(r.getHeight() * t), 2.0f);
+    if (t > 0.002f) {
+        const auto bar = r.withHeight(r.getHeight() * t);
+        const auto col = reductionDb > maxDb * 0.5f ? s.warn : s.accent;
+        juce::ColourGradient grad(col.withAlpha(0.65f), bar.getCentreX(), bar.getY(),
+                                  col, bar.getCentreX(), bar.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(bar, 2.0f);
+    }
 }
 
 void paintReductionHistory(juce::Graphics& g, juce::Rectangle<float> r, const std::vector<float>& historyDb,
@@ -123,20 +137,27 @@ void paintReductionHistory(juce::Graphics& g, juce::Rectangle<float> r, const st
     for (const float db : {1.0f, 3.0f})
         if (db < maxDb) g.drawHorizontalLine(juce::roundToInt(r.getY() + r.getHeight() * db / maxDb), r.getX(), r.getRight());
     if (historyDb.empty()) return;
-    juce::Path p;
+    juce::Path p, trace;
     p.startNewSubPath(r.getX(), r.getY());
     const size_t n = historyDb.size();
     for (size_t i = 0; i < n; ++i) {
         const float x = r.getX() + r.getWidth() * static_cast<float>(i) / static_cast<float>(std::max<size_t>(1, n - 1));
         const float y = r.getY() + r.getHeight() * juce::jlimit(0.0f, 1.0f, historyDb[i] / maxDb);
         p.lineTo(x, y);
+        if (i == 0) trace.startNewSubPath(x, y);
+        else trace.lineTo(x, y);
     }
     p.lineTo(r.getRight(), r.getY());
     p.closeSubPath();
-    g.setColour(s.accent.withAlpha(0.35f));
+    // Pro-L 2 style top-down gain-reduction curtain gradient.
+    juce::ColourGradient curtain(s.warn.withAlpha(0.42f), r.getCentreX(), r.getY(),
+                                 s.accent.withAlpha(0.14f), r.getCentreX(), r.getBottom(), false);
+    g.setGradientFill(curtain);
     g.fillPath(p);
-    g.setColour(s.accent);
-    g.strokePath(p, juce::PathStrokeType(1.0f));
+    g.setColour(s.warn.withAlpha(0.30f));
+    g.strokePath(trace, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(s.warn);
+    g.strokePath(trace, juce::PathStrokeType(1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
 } // namespace khensu::ui::module_viz
