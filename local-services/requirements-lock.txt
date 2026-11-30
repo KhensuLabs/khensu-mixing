@@ -47,7 +47,7 @@ packaging==26.2
 pedalboard==0.9.23
 pillow==13.0.0
 platformdirs==4.10.0
-pluggy==1.6.0
+pluggy==1.7.0
 pooch==1.9.0
 pycparser==3.0 ; implementation_name != 'PyPy'
 pydantic==2.13.4
