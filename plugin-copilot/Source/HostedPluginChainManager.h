@@ -35,6 +35,10 @@ class HostedPluginChainManager final {
         /// the user's say-so (a path outside the plugin path policy: UNC,
         /// unknown folder).
         NeedsConfirmation,
+        /// A restored slot whose plugin is queued to load on a later
+        /// message-loop turn (MED-08). Passes audio through until it loads;
+        /// cannot be confirmed by the user meanwhile.
+        Loading,
     };
 
     /// Portable data captured in the parent VST3 state. `pluginState` is
@@ -48,11 +52,17 @@ class HostedPluginChainManager final {
         juce::MemoryBlock pluginState;
     };
 
+    class InstanceListener;
+
     struct Slot {
         /// Unique per manager - lets the UI tell two copies of one plugin apart.
         uint64_t id = 0;
         juce::String name;
         juce::String filePath;
+        /// Listener registered on `instance` (latency and edits); removed in
+        /// the destructor so a retired instance never calls back. Declared
+        /// first: it outlives the slot's hold on the instance.
+        std::unique_ptr<InstanceListener> listener;
         /// Null for a placeholder: a saved slot whose plugin could not be
         /// restored (missing VST3, load failure). The audio thread skips it;
         /// its saved state is persisted unchanged so nothing is lost.
@@ -88,9 +98,21 @@ class HostedPluginChainManager final {
         // compensatedLatency().
         copilot::GrowableDelayLine dryCompDelay;
 
-        /// Listener registered on `instance` (latency changes); removed in
-        /// the destructor so a retired instance never calls back.
-        juce::AudioProcessorListener* listener = nullptr;
+        /// Audit L-1: the plugin's state as last read on the message thread.
+        /// A save from a host worker thread uses it, because a hosted VST3's
+        /// state call takes JUCE's MessageManagerLock. `stateEdits` counts
+        /// the edits made to the plugin (any thread), `cachedEdits` is the
+        /// count `cachedState` was read at: see refreshEditedState().
+        mutable juce::SpinLock cachedStateLock;
+        juce::MemoryBlock cachedState;
+        std::atomic<uint32_t> stateEdits{0};
+        std::atomic<uint32_t> cachedEdits{0};
+        bool hasUnsavedEdits() const noexcept { return stateEdits.load() != cachedEdits.load(); }
+        // Message thread only, for refreshEditedState().
+        uint32_t editsAtLastTick = 0;
+        uint32_t lastStateReadMs = 0;
+        bool editedSinceRead = false; ///< reported edits only
+        bool editorWasOpen = false;
 
         // A plugin that keeps more channels than the host buffer carries (a
         // sidechain bus it refuses to disable) is processed through this
@@ -106,7 +128,7 @@ class HostedPluginChainManager final {
 
         bool isPlaceholder() const noexcept { return instance == nullptr; }
 
-        Slot() = default;
+        Slot();
         ~Slot();
         JUCE_DECLARE_NON_COPYABLE(Slot)
     };
@@ -125,6 +147,7 @@ class HostedPluginChainManager final {
         bool quarantined = false;       ///< placeholder: PlaceholderReason::Quarantined
         bool needsConfirmation = false; ///< placeholder: PlaceholderReason::NeedsConfirmation
         bool loadRequested = false;     ///< placeholder: confirmPlaceholder() already handed it out
+        bool loading = false;           ///< placeholder: PlaceholderReason::Loading (restore queued, MED-08)
         bool preparing = false;         ///< live slot waiting for its message-thread prepare (CRIT-01)
         juce::String placeholderDetail; ///< why it is a placeholder, for the UI (may be empty)
 
@@ -134,7 +157,7 @@ class HostedPluginChainManager final {
                    && std::abs(wetMix - o.wetMix) < 1.0e-4f && latencySamples == o.latencySamples
                    && missing == o.missing && quarantined == o.quarantined
                    && needsConfirmation == o.needsConfirmation && loadRequested == o.loadRequested
-                   && preparing == o.preparing && placeholderDetail == o.placeholderDetail;
+                   && loading == o.loading && preparing == o.preparing && placeholderDetail == o.placeholderDetail;
         }
         bool operator!=(const SlotInfo& o) const noexcept { return !(*this == o); }
     };
@@ -249,6 +272,17 @@ class HostedPluginChainManager final {
     /// requested flag, so it can be confirmed again. False if `slotId` is not
     /// a placeholder in the active chain.
     bool setPlaceholderReason(uint64_t slotId, PlaceholderReason reason, const juce::String& detail = {});
+    /// Any thread. The reason of the placeholder with `slotId` in the active
+    /// chain; nullopt when it is gone or holds a live instance.
+    std::optional<PlaceholderReason> getPlaceholderReason(uint64_t slotId) const;
+    /// THREAD_CONTEXT(UIThread). Replaces the whole chain, in one snapshot,
+    /// with one placeholder per `saved` slot (same order, controls and saved
+    /// state), each with `reason` and `detail`. Returns their slot ids in
+    /// order. The previous slots are released on the message thread. MED-08:
+    /// a restore puts its Loading placeholders in with this, then swaps each
+    /// for its instance (replacePlaceholder) on later message-loop turns.
+    std::vector<uint64_t> resetToPlaceholders(const std::vector<PersistedSlot>& saved, PlaceholderReason reason,
+                                              const juce::String& detail = {});
     void removePlugin(int slotIndex);
     /// THREAD_CONTEXT(UIThread). Moves slot `fromIndex` to `toIndex` (PLG-06)
     /// with the same copy-and-publish snapshot handoff as add/remove: the
@@ -274,9 +308,12 @@ class HostedPluginChainManager final {
     /// matters - the dry side is always delayed to match (AUDIT-061, FIX-14).
     int getActiveLatency() const noexcept;
 
-    /// THREAD_CONTEXT(UIThread). Capture a stable control-thread snapshot;
-    /// hosted state APIs are deliberately never called by processBlock().
-    /// Placeholders are included with their saved state.
+    /// The chain as saved in the project, placeholders with their saved
+    /// state. Any thread but the audio thread. Hosted state is read on the
+    /// message thread only: a save from another thread asks it for the slots
+    /// edited since they were last read and waits a moment; if the host is
+    /// blocking the message thread on this very save, it takes what
+    /// refreshEditedState() read last.
     std::vector<PersistedSlot> captureState() const;
 
     /// THREAD_CONTEXT(UIThread). Snapshot of the active chain's slots in
@@ -288,8 +325,9 @@ class HostedPluginChainManager final {
     /// returned owner keeps the instance alive while its window exists.
     std::shared_ptr<juce::AudioPluginInstance> getInstanceForSlotId(uint64_t slotId) const;
 
-    /// Runs the message-thread retirement policy. Destruction of retired
-    /// third-party instances happens after the lock is released.
+    /// Runs the message-thread retirement policy, and keeps the saved state
+    /// of edited plugins current. Destruction of retired third-party
+    /// instances happens after the lock is released.
     void reap();
 
     /// Retired snapshots still waiting for the reaper (bounded by design).
@@ -334,6 +372,15 @@ class HostedPluginChainManager final {
     /// Prepares every flagged slot; returns true when any was prepared.
     bool runPendingPrepares();
     void notifyLatencyChanged();
+    /// Message thread, once per reap(): reads the state of one edited slot
+    /// again - as soon as its edits pause or its window closes, and every
+    /// kBusyStateReadMs while they go on or the window is open (reading can
+    /// be slow in some plugins).
+    void refreshEditedState();
+    static void readState(Slot& slot);
+    static constexpr uint32_t kBusyStateReadMs = 10000;
+    /// How long a save from another thread waits for the message thread.
+    static constexpr int kSaveWaitMs = 500;
 
     /// Lets a posted prepare find out that the manager is gone.
     struct AliveToken {
@@ -345,13 +392,13 @@ class HostedPluginChainManager final {
     uint64_t prepareGeneration_ = 0; ///< bumped by every prepare/release; under mutex_
     bool released_ = false;          ///< releaseResources() since the last prepare; under mutex_
 
-    class LatencyListener;
-    std::unique_ptr<LatencyListener> latencyListener_;
     std::function<void()> latencyChanged_;
 
-    double sampleRate_ = 44100.0;
-    int blockSize_ = 512;
-    int preparedChannels_ = 2;
+    // Audit L-9: atomic so audio-thread processBlock() and off-thread queries
+    // never race with prepareToPlay().
+    std::atomic<double> sampleRate_{44100.0};
+    std::atomic<int> blockSize_{512};
+    std::atomic<int> preparedChannels_{2};
     std::atomic<bool> nonRealtime_{false};
     juce::AudioBuffer<float> partialWetDry_;
     /// One MIDI buffer reused per slot (cleared before each): no slot's MIDI

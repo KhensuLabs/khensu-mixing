@@ -110,7 +110,7 @@ void ReferenceSpectralDeltaPanel::runAnalysis()
             juce::DynamicObject::Ptr body = new juce::DynamicObject();
             body->setProperty("target_path", target);
             body->setProperty("reference_path", ref);
-            return ipc::HttpServiceBridge{}.postAnalyzeJson("/analyze/reference_spectral_delta", juce::var(body.get()));
+            return ipc::HttpServiceBridge{}.postAnalyzeJson(khensu::api::routes::post_analyze_reference_spectral_delta.path, juce::var(body.get()));
         },
         [](ReferenceSpectralDeltaPanel& self, const juce::var& v) -> juce::String {
             self.controller_.analysis().recordScanResult("reference_spectral_delta", v); // WF-14

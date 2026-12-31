@@ -2,6 +2,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <khensu/recommendations/LoudnessRecommender.h>
+#include <khensu/targets/UserPreferenceModel.h>
 
 using namespace khensu;
 using Catch::Matchers::WithinAbs;
@@ -150,6 +151,24 @@ TEST_CASE("LoudnessRecommender: the suggested boost leaves a margin under the -1
     CHECK(LoudnessRecommender::kTruePeakMeasurementMarginDb >= 0.2f);
 }
 
+TEST_CASE("LoudnessRecommender: with no true-peak headroom the boost is advice, not a fix", "[loudness][truepeak]")
+{
+    // A master already at the ceiling: "Fix" rendered a 0 dB gain, the file
+    // did not change and the issue was marked done. No boost parameter means
+    // no chain, so the queue offers no Fix and the text says what to do.
+    auto result = makeResult(-15.0f, 6.5f, -1.0f);
+    auto findings = rec.recommend(result, makeGenre(), CreativeTarget{});
+    REQUIRE(findings.size() == 1);
+    CHECK(findings[0].id.rfind("lufs_too_quiet_", 0) == 0);
+    CHECK(findings[0].suggested_parameters.count("increase_gain_db") == 0);
+    CHECK(findings[0].suggested_action.find("Control peaks first") != std::string::npos);
+
+    // Half a dB of headroom is still a boost.
+    auto some = rec.recommend(makeResult(-15.0f, 6.5f, -1.8f), makeGenre(), CreativeTarget{});
+    REQUIRE(some.size() == 1);
+    CHECK(some[0].suggested_parameters.at("increase_gain_db") == Catch::Approx(0.5f).margin(1e-3f));
+}
+
 // --- Playback intent -> loudness target (wiring M7) -------------------------
 
 TEST_CASE("playbackIntentTarget maps the documented intents", "[loudness][intent]")
@@ -216,4 +235,27 @@ TEST_CASE("LoudnessRecommender: club intent relaxes the true-peak ceiling to -0.
     CreativeTarget club;
     club.playback_intent = "club";
     CHECK(rec.recommend(result, makeGenre(), club).empty());
+}
+
+TEST_CASE("LoudnessRecommender: a window shifted by the taste profile is named as one (AUD-FALSE-001)", "[loudness]")
+{
+    // Straight from the genre table: "the genre floor".
+    auto plain = rec.recommend(makeResult(-14.0f, 6.5f, -3.0f), makeGenre(), CreativeTarget{});
+    REQUIRE(plain.size() == 1);
+    CHECK(plain.front().what.find("-12.0 LUFS genre floor") != std::string::npos);
+    CHECK(plain.front().what.find("taste profile") == std::string::npos);
+
+    // After UserPreferenceModel::adapt with a +2 LU offset the floor is -10:
+    // the text gives the genre's own -12 and the learned +2.
+    GenreEntry shifted = makeGenre();
+    UserPreferenceModel prefs;
+    prefs.setLufsOffset(2.0f);
+    prefs.adapt(shifted);
+    REQUIRE_THAT(shifted.lufs_range_min, WithinAbs(-10.0, 1e-4));
+    auto learned = rec.recommend(makeResult(-11.0f, 6.5f, -3.0f), shifted, CreativeTarget{});
+    REQUIRE(learned.size() == 1);
+    const auto& what = learned.front().what;
+    CHECK(what.find("-10.0 LUFS floor for you") != std::string::npos);
+    CHECK(what.find("genre floor -12.0 LUFS") != std::string::npos);
+    CHECK(what.find("+2.0 LU from your taste profile") != std::string::npos);
 }

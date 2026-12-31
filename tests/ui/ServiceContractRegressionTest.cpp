@@ -15,7 +15,7 @@ TEST_CASE("Mixer-chain job poll reads the JobStore 'completed' status", "[ipc][c
 {
     // common/jobs.py settles every job as "completed" / "failed"; the poll
     // used to wait for "done", so a finished generation never surfaced.
-    khensu::test::FakeApplyChainServer server(19851);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("GET /copilot/generate_mixer_chain/status/mc-1",
                        {200, R"({"status":"completed","error":null,"result":{"description":"d",)"
                              R"("plugins":[{"name":"Fruity Limiter","category":"Dynamics",)"
@@ -45,7 +45,7 @@ TEST_CASE("Full-intake stage retry sends the same intake settings as the start",
     // The retry rebuilds the bundle under a cache key derived from these
     // fields; sending only file_path re-ran the stage with default genre
     // settings instead of the user's.
-    khensu::test::FakeApplyChainServer server(19852);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("POST /analyze/full_intake/retry/musical_context",
                        {200, R"({"stage":"musical_context","stage_status":{"ok":true},"result":{},"bundle":{}})"});
     HttpServiceBridge bridge(server.baseUrl().toStdString(), 1000, 0);
@@ -65,7 +65,7 @@ TEST_CASE("Deep humanize forwards a caller-chosen output path", "[ipc][contract]
 {
     // Without output_path the service writes a fixed deep_humanized.wav that
     // every run overwrites (AUDIT-018 hazard).
-    khensu::test::FakeApplyChainServer server(19853);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("POST /humanize/deep", {200, R"({"output_path":"C:/stems/v_deep_humanized_1.wav"})"});
     HttpServiceBridge bridge(server.baseUrl().toStdString(), 1000, 0);
     const auto r = bridge.deepHumanize({{"vocals", "C:/stems/v.wav"}}, {{"vocals", 0.5f}}, 0.5f, 0.3f, 4.0f, 0.8f,
@@ -93,7 +93,7 @@ TEST_CASE("Playhead poll carries the service's connected flag", "[ipc][contract]
 {
     // router_transport.py returns placeholder meters (correlation 0, width 1)
     // when no plugin has posted recently; the desktop must be able to tell.
-    khensu::test::FakeApplyChainServer server(19854);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("GET /transport/playhead",
                        {200, R"({"age_ms":null,"connected":false,"position_sec":0.0,"is_playing":false,)"
                              R"("left_peak_db":-96.0,"right_peak_db":-96.0,"momentary_lufs":-96.0,)"

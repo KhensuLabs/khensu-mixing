@@ -1,7 +1,8 @@
 // desktop-app/Source/ui/shared/SessionStateStrip.h
 // VIZ-P1 / VIZ-U1: the top strip says what state the session is in - which
-// version is current, what is still open, what the last fix check found, the
-// delivery target and whether the analysis is current. It carries no
+// version is current, what is still open, the delivery target and whether the
+// analysis is current. What a fix did is on its card in Issues (AUD-UX-002).
+// It carries no
 // measurements: loudness, crest and correlation live once each - analysed
 // values in the Analysis tiles, live values in the transport's meters (the
 // old strip repeated both).
@@ -18,7 +19,8 @@ namespace khensu {
 
 class SessionStateStrip final : public juce::Component {
   public:
-    enum Index { kVersion = 0, kIssues, kFixCheck, kTarget, kAnalysis, kNumFigures };
+    /// kFiles (AUD-UI-001): where this song's stems and renders are; a click opens the folder.
+    enum Index { kVersion = 0, kIssues, kTarget, kAnalysis, kFiles, kNumFigures };
 
     /// How a figure's dot is coloured: none, or a severity / a good outcome.
     enum class Tone { Neutral, Good, Minor, Moderate, Severe };
@@ -35,8 +37,6 @@ class SessionStateStrip final : public juce::Component {
         int versionNode = -1; ///< the render tree's current node, -1 = the original
         int versionCount = 0; ///< renders in the tree
         int severe = 0, moderate = 0, minor = 0; ///< open issues by severity
-        int resolved = 0, improved = 0, worse = 0; ///< the last fix check, per issue
-        bool checked = false;  ///< a fix check has run on the current version
         juce::String target;   ///< "Streaming, -14 LUFS" / genre name
         enum class Analysis { None, Analysing, Ready, OutOfDate, Failed } analysis = Analysis::None;
     };
@@ -63,10 +63,11 @@ class SessionStateStrip final : public juce::Component {
         std::array<Figure, kNumFigures> f;
         f[kVersion].label = TRANS("Version");
         f[kIssues].label = TRANS("Open");
-        f[kFixCheck].label = TRANS("Fix check");
         f[kTarget].label = TRANS("Target");
         f[kAnalysis].label = TRANS("Analysis");
+        f[kFiles].label = TRANS("Files");
         if (!s.hasSession) return f;
+        f[kFiles].value = TRANS("Show folder");
 
         f[kVersion].value = s.versionNode < 0 ? TRANS("Original")
                                               : TRANS("Version") + " " + juce::String(s.versionNode + 1)
@@ -82,20 +83,11 @@ class SessionStateStrip final : public juce::Component {
         f[kIssues].tone = s.severe > 0 ? Tone::Severe : s.moderate > 0 ? Tone::Moderate : s.minor > 0 ? Tone::Minor
                                                                                                        : Tone::Neutral;
 
-        if (s.checked) {
-            juce::StringArray check;
-            if (s.resolved > 0) check.add(juce::String(s.resolved) + " " + TRANS("resolved"));
-            if (s.improved > 0) check.add(juce::String(s.improved) + " " + TRANS("better"));
-            if (s.worse > 0) check.add(juce::String(s.worse) + " " + TRANS("worse"));
-            f[kFixCheck].value = check.isEmpty() ? TRANS("No change") : check.joinIntoString(", ");
-            f[kFixCheck].tone = s.worse > 0 ? Tone::Moderate : (s.resolved + s.improved) > 0 ? Tone::Good : Tone::Neutral;
-        }
-
         f[kTarget].value = s.target;
 
         switch (s.analysis) {
         case State::Analysis::None: break;
-        case State::Analysis::Analysing: f[kAnalysis].value = TRANS("Analysing"); break;
+        case State::Analysis::Analysing: f[kAnalysis].value = TRANS("Analyzing"); break;
         case State::Analysis::Ready: f[kAnalysis].value = TRANS("Current"); f[kAnalysis].tone = Tone::Good; break;
         case State::Analysis::OutOfDate: f[kAnalysis].value = TRANS("Out of date"); f[kAnalysis].tone = Tone::Moderate; break;
         case State::Analysis::Failed: f[kAnalysis].value = TRANS("Failed"); f[kAnalysis].tone = Tone::Severe; break;
@@ -187,8 +179,8 @@ class SessionStateStrip final : public juce::Component {
     static constexpr int kCellPad = KhensuTheme::sp4;
     static constexpr int kDotW = 12;
     static constexpr int kLabelGap = KhensuTheme::sp2;
-    /// Dropped first to last when narrow: analysis, target, fix check, version.
-    static constexpr int kDropOrder[] = {kAnalysis, kTarget, kFixCheck, kVersion};
+    /// Dropped first to last when narrow: analysis, files, target, version.
+    static constexpr int kDropOrder[] = {kAnalysis, kFiles, kTarget, kVersion};
 
     static juce::Font labelFont() { return KhensuTheme::labelFont(KhensuTheme::kFontLabel); }
     static juce::Font valueFont() { return KhensuTheme::numericFont(KhensuTheme::kFontBody); }

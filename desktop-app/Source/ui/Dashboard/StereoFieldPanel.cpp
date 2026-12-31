@@ -101,7 +101,7 @@ void StereoFieldPanel::setData(const AnalysisResult& r)
     resized();
 
     const auto* rec =
-        explainer::findTopRecommendation(r.recommendations, {"stereo_too_wide", "stereo_too_narrow", "phase_issue"});
+        explainer::findTopRecommendation(r.recommendations, {"channel_silent", "stereo_too_wide", "stereo_too_narrow", "phase_issue"});
     setExplainer(TRANS("Stereo"), explainer::appendReasoningTrace(kStereoExplainerBase, rec), "stereo_field");
 
     lastRefDeltas_ = r.reference_deltas;

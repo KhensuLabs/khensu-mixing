@@ -180,7 +180,7 @@ void DspControlGridPanel::buildMore()
     satAutoGain_.button = std::make_unique<juce::ToggleButton>(TRANS("Auto gain"));
     addAndMakeVisible(*satAutoGain_.button);
     bindToggle(satAutoGain_, P::satAutoGain);
-    satAutoGain_.button->setTooltip(TRANS("Saturation auto gain: drive changes the colour, not the level, so the "
+    satAutoGain_.button->setTooltip(TRANS("Saturation auto gain: drive changes the color, not the level, so the "
                                           "level-matched A/B compares tone. Off: more drive is also louder."));
 
     // EQ4, EQ5, EQ6, band, dynamics | transient, saturation, bass mono, width.

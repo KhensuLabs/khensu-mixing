@@ -65,6 +65,9 @@ class MeterBridge final : public juce::Component, public juce::SettableTooltipCl
     Layout layout_;
     LiveLoudness live_;
     juce::String lastAuditionPath_;
+    /// The analysed true peak the stopped meter last showed: a new one (the
+    /// fixed version's, AUD-FALSE-002) replaces the held number.
+    float shownAnalysedPeak_ = -200.0f;
     bool scopeConnected_ = false;
     std::array<PlaybackMeterTap::Bucket, 64> scratch_{};
 

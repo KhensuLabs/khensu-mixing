@@ -56,8 +56,8 @@ juce::Colour HeatSpectrumComponent::colourForRank(float rank)
         juce::Colour col;
     };
     static const Stop stops[] = {
-        {0.0f, juce::Colour(0xff2255aa)},  {0.25f, juce::Colour(0xff00d4aa)}, {0.50f, juce::Colour(0xfff5c842)}, // theme-exempt(data-viz ramp/palette: perceptual scale, deliberately theme-independent)
-        {0.75f, juce::Colour(0xffff8c00)}, {1.0f, juce::Colour(0xffff3030)}, // theme-exempt(data-viz ramp/palette: perceptual scale, deliberately theme-independent)
+        {0.0f, KhensuTheme::heatRampStop(0)},  {0.25f, KhensuTheme::heatRampStop(1)}, {0.50f, KhensuTheme::heatRampStop(2)},
+        {0.75f, KhensuTheme::heatRampStop(3)}, {1.0f, KhensuTheme::heatRampStop(4)},
     };
     rank = juce::jlimit(0.0f, 1.0f, rank);
     for (int i = 0; i < 4; ++i) {

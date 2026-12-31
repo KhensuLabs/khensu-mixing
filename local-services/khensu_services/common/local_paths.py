@@ -72,6 +72,8 @@ def drop_network_path_params(effect):
 _PATH_KEY_NAMES = frozenset({
     "stems", "file", "files", "directory", "folder", "output_dir", "out_dir", "dir",
     "original_mix",  # stem rebalance (FEAT-4)
+    # Audit L-4: guard common audio/path field names in addition to *_path/*_file/*_dir.
+    "reference", "source", "target", "mix", "vocal", "track", "audio", "input", "output",
 })
 _MAX_GUARD_DEPTH = 8
 _MAX_GUARD_VALUES = 4096

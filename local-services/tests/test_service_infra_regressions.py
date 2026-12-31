@@ -84,13 +84,20 @@ def test_seek_generation_is_seen_by_every_instance(fresh_transport, monkeypatch)
     r = c.post("/transport/seek", params={"pos": 12.5}).json()
     assert r["generation"] == 1 and r["position_sec"] == 12.5
     # Two instances both see it: the since= read does not consume.
+    epoch = None
     for _ in range(2):
         body = c.get("/transport/seek", params={"since": 0}).json()
-        assert body == {"position_sec": 12.5, "pending": True, "generation": 1}
+        assert {k: body[k] for k in ("position_sec", "pending", "generation")} == \
+            {"position_sec": 12.5, "pending": True, "generation": 1}
+        assert isinstance(body["service_epoch"], str) and len(body["service_epoch"]) == 32
+        epoch = epoch or body["service_epoch"]
+        assert body["service_epoch"] == epoch
     assert c.get("/transport/seek", params={"since": 1}).json()["pending"] is False
     c.post("/transport/seek", params={"pos": 20.0})
-    assert c.get("/transport/seek", params={"since": 1}).json() == \
+    second = c.get("/transport/seek", params={"since": 1}).json()
+    assert {k: second[k] for k in ("position_sec", "pending", "generation")} == \
         {"position_sec": 20.0, "pending": True, "generation": 2}
+    assert second["service_epoch"] == epoch
 
 
 def test_seek_without_since_keeps_legacy_consume_semantics(fresh_transport, monkeypatch):
@@ -111,10 +118,14 @@ def test_params_targeting(fresh_transport):
     assert g2["generation"] == 2 and g2["target_instance_id"] == "vocal"
 
     vocal = c.get("/transport/params", params={"instance_id": "vocal"}).json()
-    assert vocal == {"params": {"b": 2.0}, "generation": 2, "target_instance_id": "vocal"}
+    assert vocal["params"] == {"b": 2.0} and vocal["generation"] == 2
+    epoch = vocal["service_epoch"]
+    assert isinstance(epoch, str) and len(epoch) == 32
+    assert vocal["target_instance_id"] == "vocal" and vocal["service_epoch"] == epoch
     # Another instance only sees the untargeted push.
     master = c.get("/transport/params", params={"instance_id": "master"}).json()
-    assert master == {"params": {"a": 1.0}, "generation": 1, "target_instance_id": None}
+    assert master["params"] == {"a": 1.0} and master["generation"] == 1
+    assert master["target_instance_id"] is None and master["service_epoch"] == epoch
     # A legacy poller (no id) never receives a targeted push.
     assert c.get("/transport/params").json()["params"] == {"a": 1.0}
     # A newer untargeted push supersedes the targeted one for "vocal".
@@ -123,8 +134,10 @@ def test_params_targeting(fresh_transport):
 
 
 def test_params_empty_state(fresh_transport):
-    assert fresh_transport.get("/transport/params").json() == \
-        {"params": {}, "generation": 0, "target_instance_id": None}
+    empty = fresh_transport.get("/transport/params").json()
+    assert empty["params"] == {} and empty["generation"] == 0
+    assert empty["target_instance_id"] is None
+    assert len(empty["service_epoch"]) == 32
     assert fresh_transport.post("/transport/params",
                                 json={"params": {}, "target_instance_id": 7}).status_code == 422
 

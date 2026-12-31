@@ -529,3 +529,103 @@ def test_mastering_agent_dedup_includes_parameters(client, tmp_path, monkeypatch
     b = client.post("/copilot/mastering_agent/start", json={"file_path": src, "max_iterations": 3}).json()
     assert a["job_id"] != b["job_id"]
     ma._mastering_jobs.clear()
+
+
+# ------------------------------------------------------------ Audit L-4 / L-5 / L-6
+def test_local_path_guard_covers_reference_and_source_keys():
+    """Audit L-4: common audio field names are scanned by find_network_path."""
+    from khensu_services.common.local_paths import find_network_path
+
+    for key in ("reference", "source", "target", "mix", "vocal", "track", "audio"):
+        assert find_network_path({key: r"\\evil\share\a.wav"}) == r"\\evil\share\a.wav"
+        assert find_network_path({key: r"C:\local\a.wav"}) is None
+
+
+def test_websocket_scope_requires_bearer_token(monkeypatch):
+    """Audit L-5: unauthenticated websocket scopes are closed with 1008."""
+    import asyncio
+    from khensu_services import auth as auth_mod
+    from khensu_services.server import _RequestGateMiddleware, app
+
+    monkeypatch.setattr(auth_mod, "read_local_token", lambda: "secret-tok")
+    saved_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides.pop(auth_mod.verify_token, None)
+    try:
+        inner_called = []
+        sent = []
+
+        async def fake_app(scope, receive, send):
+            inner_called.append(scope["type"])
+
+        async def fake_receive():
+            return {"type": "websocket.connect"}
+
+        async def fake_send(msg):
+            sent.append(msg)
+
+        mw = _RequestGateMiddleware(fake_app)
+
+        # Missing token -> closed with 1008, inner app not called.
+        asyncio.run(mw({"type": "websocket", "path": "/ws", "headers": [], "app": app}, fake_receive, fake_send))
+        assert inner_called == []
+        assert sent == [{"type": "websocket.close", "code": 1008}]
+
+        # Valid bearer token -> passed through to inner app.
+        sent.clear()
+        hdrs = [(b"authorization", b"Bearer secret-tok")]
+        asyncio.run(mw({"type": "websocket", "path": "/ws", "headers": hdrs, "app": app}, fake_receive, fake_send))
+        assert inner_called == ["websocket"]
+        assert sent == []
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(saved_overrides)
+
+
+def test_read_local_token_caches_by_mtime(tmp_path, monkeypatch):
+    """Audit L-6: read_local_token caches token.txt by (path, mtime_ns, size)."""
+    import builtins
+    from khensu_services import auth as auth_mod
+
+    tok_file = tmp_path / "token.txt"
+    tok_file.write_text("first-token\n", encoding="utf-8")
+    monkeypatch.setattr(auth_mod, "get_token_path", lambda: tok_file)
+    monkeypatch.setattr(auth_mod, "_token_cache", None)
+
+    opens = []
+    real_open = builtins.open
+
+    def counting_open(path, *args, **kwargs):
+        if str(path) == str(tok_file):
+            opens.append(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", counting_open)
+
+    assert auth_mod.read_local_token() == "first-token"
+    assert auth_mod.read_local_token() == "first-token"
+    assert len(opens) == 1  # second call served from mtime cache
+
+    # Updating the file invalidates the cache.
+    tok_file.write_text("second-longer-token\n", encoding="utf-8")
+    assert auth_mod.read_local_token() == "second-longer-token"
+    assert len(opens) == 2
+
+    # Deleting the file returns None and clears the cache.
+    tok_file.unlink()
+    assert auth_mod.read_local_token() is None
+
+
+def test_output_path_extension_allowlist(tmp_path):
+    """Audit L-7: validate_output_path enforces an explicit extension allowlist."""
+    from fastapi import HTTPException
+    from khensu_services.common.output_paths import validate_output_path
+
+    src = str(tmp_path / "song.wav")
+    for ok_ext in (".wav", ".flac", ".mid", ".json", ".csv", ".pdf", ".html", ".c2pa"):
+        p = validate_output_path(str(tmp_path / f"out{ok_ext}"), src)
+        assert p.suffix.lower() == ok_ext
+
+    for bad_name in ("out.exe", "out.pth", "out.pth.", "out.unknown", "no_extension"):
+        with pytest.raises(HTTPException) as exc:
+            validate_output_path(str(tmp_path / bad_name), src)
+        assert exc.value.status_code == 403

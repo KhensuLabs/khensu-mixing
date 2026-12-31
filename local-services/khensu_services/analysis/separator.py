@@ -445,111 +445,25 @@ def _accel_torch_device() -> str:
 
 # --- RoFormer (CE-AI-4) --------------------------------------------------------
 #
-# BS-RoFormer / Mel-Band-RoFormer through the optional `audio-separator`
-# package (the `[roformer]` extra). These are two-stem vocal models: they give
-# a much cleaner vocal / instrumental split than HTDemucs, but no drums/bass.
-# The instrumental is therefore split further by Demucs when it can run, else
-# by HPSS, and separation.json records per stem how each one was made.
-#
-# Memory: RoFormer checkpoints are 200-650 MB and audio-separator chunks the
-# track itself; on the CPU a 4-minute song takes minutes and ~3-4 GB of RAM.
-# The run cannot be interrupted mid-inference (audio-separator has no
-# callback), so a cancel takes effect between phases.
+# The models, their pins and the inference loop are in roformer.py. Mel-Band
+# RoFormer is a vocal model: its instrumental is split further by Demucs when
+# it can run, else by HPSS, and separation.json records per stem how each one
+# was made. BS-RoFormer 4-stem makes all four itself.
 
-#: Short names a request may choose -> audio-separator model filename.
-ROFORMER_MODELS: dict[str, str] = {
-    "bs_roformer": "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
-    "mel_roformer": "model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt",
-}
-DEFAULT_ROFORMER_MODEL = "bs_roformer"
-
-# audio-separator names outputs "<input>_(<Stem>)_<model>.wav".
-_ROFORMER_STEM_TAGS = ("vocals", "instrumental", "drums", "bass", "other", "guitar", "piano")
+DEFAULT_ROFORMER_MODEL = "mel_roformer"
+#: The models a separation request may name.
+ROFORMER_MODELS = ("mel_roformer", "bs_roformer_4stem")
 
 
-def roformer_model_dir() -> str:
-    """Where RoFormer checkpoints are kept: <config dir>/models/audio-separator."""
-    from khensu_services.common.config import config_dir
-    return str(config_dir() / "models" / "audio-separator")
-
-
-def _roformer_filename(model: str | None) -> str:
-    return ROFORMER_MODELS.get((model or "").strip() or DEFAULT_ROFORMER_MODEL,
-                               ROFORMER_MODELS[DEFAULT_ROFORMER_MODEL])
-
-
-def roformer_model_cached(model: str | None = None) -> bool:
-    return os.path.isfile(os.path.join(roformer_model_dir(), _roformer_filename(model)))
+def _roformer(model: str | None):
+    from khensu_services.analysis import roformer
+    return roformer.MODELS[model if model in ROFORMER_MODELS else DEFAULT_ROFORMER_MODEL]
 
 
 def roformer_unavailable_reason(model: str | None = None) -> str | None:
     """None when the RoFormer backend can run; otherwise why not."""
-    import importlib.util
-    try:
-        installed = importlib.util.find_spec("audio_separator") is not None
-    except (ImportError, ValueError):
-        installed = False
-    if not installed:
-        return ("RoFormer separation needs the optional audio-separator package "
-                "(pip install -e \".[roformer]\").")
-    if not roformer_model_cached(model):
-        from khensu_services.common.online import hf_downloads_allowed
-        if not hf_downloads_allowed():
-            return (f"RoFormer model {_roformer_filename(model)} is not downloaded and model "
-                    "downloads are off in Settings (Model downloads / Hugging Face Hub).")
-    return None
-
-
-def _tag_of(path: str) -> str | None:
-    name = os.path.basename(path).lower()
-    for tag in _ROFORMER_STEM_TAGS:
-        if f"({tag})" in name:
-            return tag
-    return None
-
-
-def _read_stereo(path: str) -> tuple[np.ndarray, int]:
-    data, sr = sf.read(path, dtype="float32", always_2d=True)     # (n, ch)
-    if data.shape[1] == 1:
-        data = np.repeat(data, 2, axis=1)
-    return data[:, :2], int(sr)
-
-
-def _run_audio_separator(file_path: str, work_dir: str, model_filename: str,
-                         device: str, providers: list[str]) -> list[str]:
-    """Run audio-separator once; return the absolute output paths. Imported
-    lazily - the package (and torch) only exist with the [roformer] extra."""
-    import inspect
-    from audio_separator.separator import Separator
-
-    wanted = {"output_dir": work_dir, "model_file_dir": roformer_model_dir(),
-              "output_format": "WAV"}
-    try:
-        accepted = set(inspect.signature(Separator.__init__).parameters)
-        kwargs = {k: v for k, v in wanted.items() if k in accepted}
-    except (TypeError, ValueError):
-        kwargs = wanted
-    os.makedirs(roformer_model_dir(), exist_ok=True)
-    sep = Separator(**kwargs)
-    # audio-separator picks its own device at construction; override it with
-    # the Settings choice (CE-PLT-1) before the model is loaded, so "CPU only"
-    # really means CPU and "auto" uses the same device as Demucs.
-    try:
-        import torch
-        sep.torch_device = torch.device(device)
-        if hasattr(sep, "torch_device_cpu"):
-            sep.torch_device_cpu = torch.device("cpu")
-    except Exception:
-        pass
-    if hasattr(sep, "onnx_execution_provider"):
-        sep.onnx_execution_provider = list(providers)
-    sep.load_model(model_filename=model_filename)
-    outputs = sep.separate(file_path) or []
-    result = []
-    for out in outputs:
-        p = str(out)
-        result.append(p if os.path.isabs(p) else os.path.join(work_dir, p))
-    return result
+    from khensu_services.analysis import roformer
+    return roformer.unavailable_reason(_roformer(model))
 
 
 def separate_stems_roformer(
@@ -560,126 +474,89 @@ def separate_stems_roformer(
     progress_cb: Callable[[float], None] | None = None,
     on_error: Callable[[str], None] | None = None,
 ) -> dict | None:
-    """Separate with a BS-/Mel-RoFormer model (CE-AI-4). Returns the stems
-    dict (like the Demucs path, plus "method"/"model"/"device"/
-    "stem_methods") or None when the backend is unavailable or failed - the
-    reason goes to `on_error`, and the caller falls back to Demucs, then HPSS.
+    """Separate with a RoFormer model (CE-AI-4). Returns the stems dict (like
+    the Demucs path, plus "method"/"model"/"device"/"stem_methods") or None
+    when the backend is unavailable or failed - the reason goes to `on_error`,
+    and the caller falls back to Demucs, then HPSS.
 
-    The model download (audio-separator fetches the checkpoint on first use)
-    only happens when `hf_downloads_allowed()`; with the toggles off, only an
-    already-cached checkpoint is used. A cancel raises `SeparationCancelled`
-    between phases and removes anything written.
+    The checkpoint is downloaded on first use, and only when
+    `hf_downloads_allowed()`. A cancel raises `SeparationCancelled` within one
+    chunk and removes anything written.
     """
-    def _checkpoint(frac: float) -> None:
-        if cancel_check is not None and cancel_check():
-            raise SeparationCancelled()
-        if progress_cb is not None:
-            progress_cb(frac)
+    import logging
+    import shutil
 
+    from khensu_services.analysis import roformer
+
+    def _report(start: float, end: float) -> Callable[[float], None]:
+        def tick(frac: float) -> None:
+            if cancel_check is not None and cancel_check():
+                raise SeparationCancelled()
+            if progress_cb is not None:
+                progress_cb(start + (end - start) * frac)
+        return tick
+
+    chosen = _roformer(model)
     reason = roformer_unavailable_reason(model)
     if reason is not None:
         if on_error is not None:
             on_error(reason)
         return None
-    filename = _roformer_filename(model)
-    if not roformer_model_cached(model):
-        from khensu_services.common.online import hf_downloads_allowed
-        if not hf_downloads_allowed():   # re-checked right before the fetch
-            from khensu_services.common.security_log import KIND_ONLINE_GATE_BLOCKED, record_event
-            record_event(KIND_ONLINE_GATE_BLOCKED, "roformer separation model download (not cached)")
-            if on_error is not None:
-                on_error("RoFormer model download blocked by the online settings.")
-            return None
-
-    from khensu_services.common.accel import onnx_providers
     device = _accel_torch_device()
-    providers = onnx_providers()
     os.makedirs(output_dir, exist_ok=True)
     work_dir = os.path.join(output_dir, ".roformer_work")
     written: list[str] = []
-    import shutil
     try:
-        _checkpoint(0.02)
+        cached = roformer.is_ready(chosen)
+        if not cached:
+            roformer.fetch(chosen, _report(0.0, 0.3), cancel_check)
+        sr = roformer.SAMPLE_RATE
+        mix, _ = load_audio(file_path, sr=sr)
+        mix = np.atleast_2d(mix)
+        mix = np.repeat(mix, 2, axis=0) if mix.shape[0] == 1 else mix[:2]
+        end = 0.95 if chosen.residual is None else 0.75
+        run = _report(0.0 if cached else 0.3, end)
+        run(0.0)
         try:
-            outputs = _run_audio_separator(file_path, work_dir, filename, device, providers)
-        except SeparationCancelled:
+            made = roformer.separate(chosen, mix, device, run, cancel_check)
+        except (SeparationCancelled, roformer.Cancelled):
             raise
         except Exception as exc:
             if device == "cpu":
                 raise
-            import logging
-            logging.getLogger(__name__).warning(
-                "RoFormer on %s failed (%s); retrying on the CPU", device, exc)
+            logging.getLogger(__name__).warning("RoFormer on %s failed (%s); retrying on the CPU", device, exc)
             device = "cpu"
-            shutil.rmtree(work_dir, ignore_errors=True)
-            outputs = _run_audio_separator(file_path, work_dir, filename, device, ["CPUExecutionProvider"])
-        _checkpoint(0.6)
+            made = roformer.separate(chosen, mix, device, run, cancel_check)
 
-        by_tag: dict[str, str] = {}
-        for p in outputs:
-            tag = _tag_of(p)
-            if tag and os.path.isfile(p):
-                by_tag[tag] = p
-        if "vocals" not in by_tag:
-            raise RuntimeError(f"RoFormer produced no vocal stem (outputs: "
-                               f"{[os.path.basename(p) for p in outputs]})")
-        vocals, sr = _read_stereo(by_tag["vocals"])
-        n = vocals.shape[0]
-
-        def _fit(x: np.ndarray) -> np.ndarray:
-            if x.shape[0] >= n:
-                return x[:n]
-            return np.pad(x, ((0, n - x.shape[0]), (0, 0)))
-
-        stem_methods = {"vocals": METHOD_ROFORMER}
-        parts: dict[str, np.ndarray] = {"vocals": vocals}
-        if "drums" in by_tag and "bass" in by_tag:
-            # A multi-stem RoFormer: every stem is model-separated; "other"
-            # collects whatever else the model emits.
-            parts["drums"] = _fit(_read_stereo(by_tag["drums"])[0])
-            parts["bass"] = _fit(_read_stereo(by_tag["bass"])[0])
-            rest = [t for t in ("other", "guitar", "piano") if t in by_tag]
-            other = np.zeros_like(vocals)
-            for t in rest:
-                other = other + _fit(_read_stereo(by_tag[t])[0])
-            parts["other"] = other
-            stem_methods.update({"drums": METHOD_ROFORMER, "bass": METHOD_ROFORMER,
-                                 "other": METHOD_ROFORMER})
-        else:
-            if "instrumental" in by_tag:
-                inst = _fit(_read_stereo(by_tag["instrumental"])[0])
-            else:   # the mix minus the vocal, if the model wrote no instrumental
-                mix, mix_sr = _read_stereo(file_path)
-                if mix_sr != sr:
-                    mix = librosa.resample(mix.T, orig_sr=mix_sr, target_sr=sr).T
-                inst = _fit(mix) - vocals
-            split_method, split = _split_instrumental(inst, sr, work_dir, cancel_check)
+        parts = {name: made[name].T for name in STEM_NAMES if name in made}       # (n, 2)
+        stem_methods = dict.fromkeys(parts, METHOD_ROFORMER)
+        if chosen.residual is not None:
+            split_method, split = _split_instrumental(made[chosen.residual].T, sr, work_dir, cancel_check)
             parts.update(split)
-            stem_methods.update({k: split_method for k in ("drums", "bass", "other")})
-        _checkpoint(0.9)
-
+            stem_methods.update(dict.fromkeys(split, split_method))
+        n = mix.shape[-1]
         stems: dict[str, Any] = {}
         for name, path in stem_output_paths(output_dir).items():
-            _checkpoint(0.95)
+            _report(end, 0.99)(1.0)                     # a cancellation point between stem writes
+            part = parts[name][:n]
             written.append(path)
-            sf.write(path, _fit(parts[name]).astype(np.float32), sr, subtype="FLOAT")
+            sf.write(path, np.pad(part, ((0, n - part.shape[0]), (0, 0))).astype(np.float32), sr, subtype="FLOAT")
             stems[name] = path
         stems["separation_quality_score"] = _compute_separation_quality(
             parts["vocals"].mean(axis=1), parts["drums"].mean(axis=1), sr)
         stems["method"] = METHOD_ROFORMER
-        stems["model"] = filename
+        stems["model"] = chosen.key
         stems["device"] = device
         stems["stem_methods"] = stem_methods
-        write_separation_provenance(output_dir, METHOD_ROFORMER, reason=None, model=filename,
+        write_separation_provenance(output_dir, METHOD_ROFORMER, reason=None, model=chosen.key,
                                     stem_methods=stem_methods, device=device)
         if progress_cb is not None:
             progress_cb(1.0)
         return stems
-    except SeparationCancelled:
+    except (SeparationCancelled, roformer.Cancelled):
         _remove_partial_stems(written)
-        raise
+        raise SeparationCancelled() from None
     except Exception as exc:
-        import logging
         logging.getLogger(__name__).warning("RoFormer separation failed: %s", exc)
         _remove_partial_stems(written)
         if on_error is not None:
@@ -687,6 +564,13 @@ def separate_stems_roformer(
         return None
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _read_stereo(path: str) -> tuple[np.ndarray, int]:
+    data, sr = sf.read(path, dtype="float32", always_2d=True)     # (n, ch)
+    if data.shape[1] == 1:
+        data = np.repeat(data, 2, axis=1)
+    return data[:, :2], int(sr)
 
 
 def _split_instrumental(inst: np.ndarray, sr: int, work_dir: str,

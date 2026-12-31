@@ -129,7 +129,7 @@ def _predict_window_mood_tags(seg: np.ndarray, sr: int) -> list[str] | None:
 
 
 def analyze_emotional_arc(y_mono: np.ndarray, sr: float, bpm: float, key: str,
-                           n_windows: int = 8) -> dict:
+                           n_windows: int = 8, window_tags: bool = False) -> dict:
     """Time-windowed version of estimate_energy_and_mood: runs the same
     energy/mood heuristic per time window instead of once for the whole
     track, so the dashboard can show how the track's energy/mood actually
@@ -139,6 +139,11 @@ def analyze_emotional_arc(y_mono: np.ndarray, sr: float, bpm: float, key: str,
     estimate) — tempo/key rarely change meaningfully within a track, and
     per-window re-detection of either would be far noisier than reusing the
     already-reliable whole-track value.
+
+    ``window_tags`` adds the trained tagger's labels to every point. Off by
+    default: no screen shows them (the arc card reads the track's own tags,
+    ``TrackMood``), and their 17 features per window were 26 s of every deep
+    pass on a 3:44 song (AUD-PERF-001).
 
     Returns {"points": [...], "flat_sections": [...], "max_energy_delta": ...}
     with points always covering the track (falls back to a single point if
@@ -157,7 +162,7 @@ def analyze_emotional_arc(y_mono: np.ndarray, sr: float, bpm: float, key: str,
             "energy_0_100": round(seg_energy, 2),
             "mood": seg_mood,
         }
-        mood_tags = _predict_window_mood_tags(seg, int(sr))
+        mood_tags = _predict_window_mood_tags(seg, int(sr)) if window_tags else None
         if mood_tags is not None:
             point["mood_tags"] = mood_tags
         points.append(point)
@@ -166,7 +171,7 @@ def analyze_emotional_arc(y_mono: np.ndarray, sr: float, bpm: float, key: str,
         whole = estimate_energy_and_mood(y_mono, int(sr), bpm, key)
         whole_point = {"window_index": 0, "progress_fraction": 0.0,
                        "energy_0_100": round(whole["energy"], 2), "mood": whole["mood"]}
-        mood_tags = _predict_window_mood_tags(y_mono, int(sr))
+        mood_tags = _predict_window_mood_tags(y_mono, int(sr)) if window_tags else None
         if mood_tags is not None:
             whole_point["mood_tags"] = mood_tags
         return {

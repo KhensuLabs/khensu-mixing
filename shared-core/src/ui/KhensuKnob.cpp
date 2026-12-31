@@ -394,6 +394,7 @@ KhensuKnob::KhensuKnob(const juce::String& label, Style style)
 
 KhensuKnob::~KhensuKnob()
 {
+    endWheelGesture();
     valueEditor_.reset();
     setLookAndFeel(nullptr); // the shared look-and-feel may go with the last knob
 }
@@ -497,6 +498,7 @@ void KhensuKnob::applyValueEditorColours()
 void KhensuKnob::showValueEditor()
 {
     if (!isEnabled()) return;
+    endWheelGesture();
     if (valueEditor_ == nullptr) {
         valueEditor_ = std::make_unique<juce::TextEditor>("value");
         auto& ed = *valueEditor_;
@@ -540,6 +542,7 @@ void KhensuKnob::hideValueEditor(bool commit)
 
 void KhensuKnob::mouseDown(const juce::MouseEvent& e)
 {
+    endWheelGesture();
     if (isValueEditorShowing()) hideValueEditor(true);
     lastDragPos_ = e.position;
     dragProportion_ = valueToProportionOfLength(getValue());
@@ -609,10 +612,31 @@ void KhensuKnob::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWhee
     if (std::abs(delta) < 1.0e-4f) return;
     const double step = (wheel.isReversed ? -1.0 : 1.0) * (delta > 0.0f ? 1.0 : -1.0)
                         * (e.mods.isShiftDown() ? 0.005 : 0.04);
-    const double proportion = juce::jlimit(0.0, 1.0, valueToProportionOfLength(getValue()) + step);
-    // One wheel notch is one host gesture.
-    const juce::Slider::ScopedDragNotification gesture(*this);
+    applyWheelStep(step);
+}
+
+void KhensuKnob::applyWheelStep(double proportionStep)
+{
+    const double proportion = juce::jlimit(0.0, 1.0, valueToProportionOfLength(getValue()) + proportionStep);
+    // Keep the host gesture open across a wheel burst. High-resolution mice
+    // send many small wheel events; treating each event as an edit floods the
+    // DAW automation lane and undo history with adjacent gesture pairs.
+    if (wheelGesture_ == nullptr)
+        wheelGesture_ = std::make_unique<juce::Slider::ScopedDragNotification>(*this);
+    startTimer(kWheelIdleMs);
     setValue(proportionOfLengthToValue(proportion), juce::sendNotificationSync);
+}
+
+void KhensuKnob::endWheelGesture()
+{
+    stopTimer();
+    wheelGesture_.reset();
+}
+
+void KhensuKnob::timerCallback()
+{
+    stopTimer();
+    wheelGesture_.reset();
 }
 
 double KhensuKnob::simulateDragForTest(float dx, float dy, bool fine)

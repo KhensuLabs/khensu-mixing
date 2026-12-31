@@ -37,6 +37,18 @@ def _band_energies(seg: npt.NDArray, sr: int) -> list[float]:
     return out
 
 
+def _silent_channel(left: npt.NDArray, right: npt.NDArray) -> str | None:
+    """"left" / "right" when that channel's RMS is more than 60 dB under the
+    other's and the other is above -60 dBFS (the C++ StereoAnalyzer's rule)."""
+    ms_l = float(np.mean(np.square(left, dtype=np.float64))) if left.size else 0.0
+    ms_r = float(np.mean(np.square(right, dtype=np.float64))) if right.size else 0.0
+    if ms_l >= 1e-6 and ms_r <= ms_l * 1e-6:
+        return "right"
+    if ms_r >= 1e-6 and ms_l <= ms_r * 1e-6:
+        return "left"
+    return None
+
+
 def analyze_pan_balance(file_path: str, window_sec: float = 1.0, ctx=None) -> dict[str, Any]:
     from khensu_services.analysis.context import AnalysisContext
 
@@ -82,6 +94,14 @@ def analyze_pan_balance(file_path: str, window_sec: float = 1.0, ctx=None) -> di
 
     band_summary: list[dict[str, Any]] = []
     warnings: list[str] = []
+    # AUD-FALSE-005: one dead channel makes every band read "100% left" at
+    # width 1.0. The missing channel is the fault; say that once instead.
+    dead = _silent_channel(left, right)
+    if dead:
+        live = "right" if dead == "left" else "left"
+        warnings.append(
+            f"The {dead} channel is silent — all of the audio is in the {live} channel. "
+            "Check the export or the routing; the bias and width below only reflect that.")
     for bi, (name, lo, hi) in enumerate(_BANDS):
         tot = l_total[bi] + r_total[bi]
         bias = float((r_total[bi] - l_total[bi]) / tot) if tot > 1e-9 else 0.0
@@ -97,6 +117,8 @@ def analyze_pan_balance(file_path: str, window_sec: float = 1.0, ctx=None) -> di
             "bias": round(bias, 3), "width": round(width, 3),
             "side_share": round(side_share, 3),
         })
+        if dead:
+            continue
         if abs(bias) > 0.15 and name != "sub":
             side_name = "right" if bias > 0 else "left"
             warnings.append(

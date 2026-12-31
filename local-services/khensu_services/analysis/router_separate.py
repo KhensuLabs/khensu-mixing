@@ -1,8 +1,8 @@
 from __future__ import annotations
+
+from pathlib import Path
 import logging
 import os
-import pathlib
-import tempfile
 from concurrent.futures import Future
 
 from fastapi import APIRouter
@@ -14,7 +14,6 @@ from khensu_services.common.job_status import JobStatus
 from khensu_services.common.errors import (
     check_decode_budget,
     conflict,
-    forbidden_path,
     internal_error,
     not_found,
     require_file,
@@ -53,6 +52,43 @@ def _stems_result(res: dict, method: str) -> dict:
     return out
 
 
+# The three steps that run in the separation worker process
+# (common/worker_process, AUD-CONC-001). Module-level, and they look the
+# backends up when they run: the child imports them, the tests replace them.
+def _demucs_reason() -> str | None:
+    from khensu_services.analysis import separator as _sep
+    return _sep.demucs_unavailable_reason()
+
+
+def _roformer_step(file_path: str, output_dir: str, model: str | None, **callbacks) -> dict | None:
+    from khensu_services.analysis import separator as _sep
+    return _sep.separate_stems_roformer(file_path, output_dir, model=model, **callbacks)
+
+
+def _demucs_step(file_path: str, output_dir: str, fallback_reason: str | None, *,
+                 progress_cb, on_error, cancel_check) -> dict | None:
+    import khensu_services.analysis.router as main_router
+    from khensu_services.analysis.separator import SeparationCancelled
+
+    def _progress(frac: float) -> None:
+        # AUDIT-047: the only hook inside Demucs' segment loop - a cancel
+        # raises here so the single separation worker is released now instead
+        # of after minutes of wasted inference.
+        if cancel_check():
+            raise SeparationCancelled()
+        progress_cb(frac)
+
+    kwargs = {"fallback_reason": fallback_reason} if fallback_reason else {}
+    return main_router.separate_stems_demucs(file_path, output_dir, progress_cb=_progress,
+                                             on_error=on_error, **kwargs)
+
+
+def _hpss_step(file_path: str, output_dir: str, fallback_reason: str | None, *, cancel_check) -> dict:
+    import khensu_services.analysis.router as main_router
+    return main_router.separate_stems(file_path, output_dir, cancel_check=cancel_check,
+                                      fallback_reason=fallback_reason)
+
+
 def _run_separation_task(job_id: str, file_path: str, output_dir: str, method: str,
                          roformer_model: str = ""):
     # Workers never index _jobs[job_id]: the job can be evicted underneath
@@ -62,9 +98,8 @@ def _run_separation_task(job_id: str, file_path: str, output_dir: str, method: s
     # Backend chain (CE-AI-4): "roformer"/"auto" -> RoFormer -> Demucs -> HPSS;
     # "demucs" -> Demucs -> HPSS; "hpss" -> HPSS. Every skipped backend's
     # reason is recorded on the job and in separation.json.
-    import khensu_services.analysis.router as main_router
-    from khensu_services.analysis import separator as _sep
     from khensu_services.analysis.separator import SeparationCancelled
+    from khensu_services.common import worker_process
     if not job_begin(_jobs, job_id):
         return
 
@@ -83,9 +118,10 @@ def _run_separation_task(job_id: str, file_path: str, output_dir: str, method: s
                 job_update(_jobs, job_id, progress=0.9 * frac)
 
             rof_failure: list[str] = []
-            res = _sep.separate_stems_roformer(file_path, output_dir, model=roformer_model or None,
-                                               cancel_check=_cancelled, progress_cb=_rof_progress,
-                                               on_error=rof_failure.append)
+            res = worker_process.call(
+                "separation", _roformer_step, file_path, output_dir, roformer_model or None,
+                events={"progress_cb": _rof_progress, "on_error": rof_failure.append},
+                cancel=("cancel_check", _cancelled), audio_path=file_path)
             if res is not None:
                 job_settle(_jobs, job_id, status=JobStatus.COMPLETED.value, progress=1.0,
                            result=_stems_result(res, "roformer"))
@@ -101,27 +137,23 @@ def _run_separation_task(job_id: str, file_path: str, output_dir: str, method: s
         if method in ("demucs", "roformer", "auto"):
             # Record WHY Demucs can't run (model/deps missing vs. crash) so
             # the UI can say more than "did not complete" (spec §0.5).
-            reason = _sep.demucs_unavailable_reason()
+            reason = worker_process.call("separation", _demucs_reason)
             if reason is not None:
                 reasons.append(reason if method == "demucs" else f"Demucs: {reason}")
                 job_update(_jobs, job_id, demucs_fallback_reason=reason)
                 _log.warning("Demucs unavailable (%s) — falling back to HPSS", reason)
 
             def _progress(frac: float) -> None:
-                # AUDIT-047: the only hook inside Demucs' segment loop - a
-                # cancel raises here so the single separation worker is
-                # released now instead of after minutes of wasted inference.
-                if _cancelled():
-                    raise SeparationCancelled()
                 job_update(_jobs, job_id, progress=frac)
 
             failure: list[str] = []
             res = None
             if reason is None:
-                kwargs = {"progress_cb": _progress, "on_error": failure.append}
-                if reasons:   # Demucs is the fallback for a RoFormer request
-                    kwargs["fallback_reason"] = _combined()
-                res = main_router.separate_stems_demucs(file_path, output_dir, **kwargs)
+                # With reasons, Demucs is the fallback for a RoFormer request.
+                res = worker_process.call(
+                    "separation", _demucs_step, file_path, output_dir, _combined(),
+                    events={"progress_cb": _progress, "on_error": failure.append},
+                    cancel=("cancel_check", _cancelled), audio_path=file_path)
                 if res is None:
                     demucs_reason = (
                         failure[-1] if failure else
@@ -137,8 +169,8 @@ def _run_separation_task(job_id: str, file_path: str, output_dir: str, method: s
                 job_settle(_jobs, job_id)       # acknowledge the cancel
                 return
 
-        res = main_router.separate_stems(file_path, output_dir, cancel_check=_cancelled,
-                                         fallback_reason=_combined())
+        res = worker_process.call("separation", _hpss_step, file_path, output_dir, _combined(),
+                                  cancel=("cancel_check", _cancelled), audio_path=file_path)
         job_settle(_jobs, job_id, status=JobStatus.COMPLETED.value, progress=1.0,
                    result=_stems_result(res, "hpss"))
     except SeparationCancelled:
@@ -200,15 +232,13 @@ def separate_start(req: SeparateRequest):
         from khensu_services.util.naming import amas_stem_dir
         output_dir = amas_stem_dir(req.file_path)
 
-    file_path_abs = pathlib.Path(req.file_path).resolve()
-    output_dir_abs = pathlib.Path(output_dir).resolve()
-    try:
-        output_dir_abs.relative_to(file_path_abs.parent)
-    except ValueError:
-        try:
-            output_dir_abs.relative_to(pathlib.Path(tempfile.gettempdir()).resolve())
-        except ValueError:
-            forbidden_path("Forbidden output path traversal detected")
+    # The same containment every other writer has (home, temp, the source's
+    # folder, the desktop's generated-files folder; never the config
+    # directory). It was "the source's folder or temp" while stems were only
+    # ever written beside the song (AUD-UI-001).
+    from khensu_services.common.output_paths import validate_output_dir
+    output_dir_abs = validate_output_dir(output_dir, req.file_path)
+    file_path_abs = Path(req.file_path).resolve()
 
     # AUDIT-024: separating ".../vocals.wav" into its own folder would write the
     # "vocals" stem over the source. 409 before any work starts.

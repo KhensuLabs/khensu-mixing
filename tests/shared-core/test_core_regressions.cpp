@@ -632,8 +632,10 @@ TEST_CASE("CORE-03: a service that is still computing reports Timeout, not unrea
     REQUIRE(r.is_err());
     CHECK(r.error().kind == ipc::BridgeError::Kind::Timeout);
     // WinINet does not always enforce the receive timeout on localhost; the
-    // kind is what matters - the service was alive and still working.
-    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(6));
+    // kind is what matters - the service was alive and still working. The
+    // bound only catches a call that waits for the server's late answer
+    // forever: a loaded machine took 10.1 s against the old 6 s (2026-12-03).
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(30));
 
     ipc::HttpServiceBridge closed("http://127.0.0.1:9", 600, 0); // nothing listening
     const auto c = closed.getExportTargets();

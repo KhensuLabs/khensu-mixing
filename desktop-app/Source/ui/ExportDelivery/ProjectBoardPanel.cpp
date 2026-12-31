@@ -47,7 +47,7 @@ ProjectBoardPanel::ProjectBoardPanel(IAppController& c) : PanelCard(c, TRANS("Pr
     addAndMakeVisible(statusLabel_);
 
     // ENH-4: bulk actions, one track at a time.
-    analyseAllButton_.setTooltip(TRANS("Open and analyse every track of the project in turn, so every row has "
+    analyseAllButton_.setTooltip(TRANS("Open and analyze every track of the project in turn, so every row has "
                                        "its numbers. You come back to this track afterwards."));
     analyseAllButton_.onClick = [this] { analyseAll(); };
     addAndMakeVisible(analyseAllButton_);
@@ -128,7 +128,7 @@ void ProjectBoardPanel::publish(project_tracks::Snapshot snap, const std::string
         int ready = 0;
         for (const auto& t : snapshot_.tracks)
             if (t.summary && t.summary->readiness_score >= 0.0f && !t.masterMissing) ++ready;
-        statusLabel_.setText(TRANS("%n tracks, %r analysed. Click a track to open it.")
+        statusLabel_.setText(TRANS("%n tracks, %r analyzed. Click a track to open it.")
                                  .replace("%n", juce::String((int)snapshot_.tracks.size()))
                                  .replace("%r", juce::String(ready)),
                              juce::dontSendNotification);
@@ -392,7 +392,7 @@ void ProjectBoardPanel::updateBulkButtons()
         resized();
     }
     if (!running && !hasTracks)
-        bulkLabel_.setText(TRANS("Put tracks in a project to analyse, fix, master or export them together."),
+        bulkLabel_.setText(TRANS("Put tracks in a project to analyze, fix, master or export them together."),
                            juce::dontSendNotification);
 }
 
@@ -443,7 +443,7 @@ void ProjectBoardPanel::cancelBulk()
 void ProjectBoardPanel::analyseAll()
 {
     if (!startBulk(Bulk::Analyse)) return;
-    bulkLabel_.setText(TRANS("Analysing the project's tracks one at a time..."), juce::dontSendNotification);
+    bulkLabel_.setText(TRANS("Analyzing the project's tracks one at a time..."), juce::dontSendNotification);
     startTimer(500);
 }
 
@@ -460,7 +460,7 @@ void ProjectBoardPanel::timerCallback()
 void ProjectBoardPanel::tickAnalyse()
 {
     if (bulkIndex_ >= bulkTracks_.size()) {
-        finishBulk(TRANS("Analysed %n tracks.").replace("%n", juce::String((int)bulkTracks_.size())));
+        finishBulk(TRANS("Analyzed %n tracks.").replace("%n", juce::String((int)bulkTracks_.size())));
         return;
     }
     const auto t = bulkTracks_[bulkIndex_];
@@ -494,11 +494,11 @@ void ProjectBoardPanel::tickAnalyse()
     if (activeSessionId() != t.sessionId) return next(TRANS("superseded"));
     if (controller_.analysis().hasAnalysis() && !controller_.analysis().resultsPending()) {
         const auto& r = controller_.analysis().currentAnalysis();
-        return next(TRANS("analysed: %l LUFS").replace("%l", juce::String(r.loudness.lufs_integrated, 1)));
+        return next(TRANS("analyzed: %l LUFS").replace("%l", juce::String(r.loudness.lufs_integrated, 1)));
     }
     if (juce::Time::getMillisecondCounterHiRes() - bulkStepStartMs_ > kAnalyseTimeoutMs)
         return next(TRANS("timed out"));
-    progress(TRANS("analysing..."));
+    progress(TRANS("analyzing..."));
 }
 
 void ProjectBoardPanel::fixAndMasterAll() { fixAndMasterAll(MasterOptions{}); }

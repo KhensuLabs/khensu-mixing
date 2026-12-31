@@ -50,6 +50,7 @@ class ICommandPaletteHost {
     virtual void deleteActiveSessionAndDerivedData(std::function<void(bool, juce::String)> onDone) = 0;
     virtual void exportActiveSessionToFile(std::function<void(bool, juce::String)> onDone) = 0;
     virtual void backupDatabaseToFile(std::function<void(bool, juce::String)> onDone) = 0;
+    virtual void restoreDatabaseFromFile(std::function<void(bool, juce::String)> onDone) = 0;
     virtual void deleteAllKhensuData(std::function<void(bool, juce::String)> onDone) = 0;
 
     /// CE-COL-1: .khensu session bundles and the revision report (default

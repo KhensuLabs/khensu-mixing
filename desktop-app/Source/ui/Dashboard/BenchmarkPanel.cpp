@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Dashboard/BenchmarkPanel.cpp
 #include "BenchmarkPanel.h"
+#include "../../JsonSchemaKeys.h"
 #include "../shared/PanelRunState.h"
 #include "../shared/SessionEpoch.h"
 #include "../shared/KhensuLookAndFeel.h"
@@ -82,10 +83,10 @@ void BenchmarkPanel::setData(const AnalysisResult& r)
         demo.sample_size = 85;
         demo.is_bootstrap_data = true;
         demo.competitive_summary = "(Demo) Competitive low-end and dynamics vs the reference library.";
-        demo.percentile_by_metric["lufs_integrated"] = 72.0f;
-        demo.percentile_by_metric["lra"] = 64.0f;
-        demo.percentile_by_metric["spectral_tilt_db_per_octave"] = 55.0f;
-        demo.percentile_by_metric["crest_factor_db"] = 78.0f;
+        demo.percentile_by_metric[khensu::json_keys::api_dyn::lufs_integrated] = 72.0f;
+        demo.percentile_by_metric[khensu::json_keys::api_dyn::lra] = 64.0f;
+        demo.percentile_by_metric[khensu::json_keys::api_dyn::spectral_tilt_db_per_octave] = 55.0f;
+        demo.percentile_by_metric[khensu::json_keys::api_dyn::crest_factor_db] = 78.0f;
         benchmark_ = demo;
     } else {
         // Real analysis, no reference-library entry for the genre -> honest

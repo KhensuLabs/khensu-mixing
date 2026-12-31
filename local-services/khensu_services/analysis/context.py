@@ -179,7 +179,8 @@ class AnalysisContext:
             return shared
 
         # Derive mono from an already-decoded stereo buffer at the same sr
-        # rather than decoding again — identical to librosa's mono=True path.
+        # rather than decoding again — identical to librosa's mono=True path
+        # at the native sample rate; resampled mono stays local to this context.
         if mono:
             stereo = self._audio.get((sr, False))
             if stereo is not None:
@@ -187,7 +188,8 @@ class AnalysisContext:
                 y = librosa.to_mono(np.asarray(stereo[0]))
                 out = (_readonly(y), stereo[1])
                 self._audio[key] = out
-                decoded_audio_cache.put(pkey, out)
+                if sr is None or sr == stereo[1]:
+                    decoded_audio_cache.put(pkey, out)
                 return out
 
         def _decode() -> tuple[npt.NDArray, int]:

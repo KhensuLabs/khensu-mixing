@@ -3,7 +3,7 @@
 Excluded from the default run (``-m "not bench"`` in pyproject addopts)
 because each case analyses minutes of audio. The measurement code and the
 budget tables live in ``scripts/bench/intake_bench.py``, shared with the
-standalone runner; see docs/archive/2026-10-17-performance-baseline.md.
+standalone runner.
 """
 import sys
 from pathlib import Path

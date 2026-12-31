@@ -69,6 +69,9 @@ class ISessions {
     virtual void exportActiveSessionToFile(Done onDone) = 0;
     /// Online, WAL-aware backup of the whole khensu.db to a file the user picks.
     virtual void backupDatabaseToFile(Done onDone) = 0;
+    /// Restore khensu.db from a backup the user picks; it takes effect at the
+    /// next launch and keeps the database it replaces.
+    virtual void restoreDatabaseFromFile(Done onDone) = 0;
     /// The automatic daily backup: runs if the setting is on and >= 24 h have
     /// passed since the last success; the copy runs in the background and an
     /// in-flight flag dedupes redundant calls.

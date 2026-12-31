@@ -50,9 +50,8 @@ def _hpss_ratio_from_spec(residual_spec: np.ndarray, pool: int | None = None) ->
     less accurate than the float32 whole-array sum).
     """
     import librosa
-    from scipy.ndimage import median_filter
 
-    from khensu_services.analysis._shared_analysis import _HPSS_KERNEL, _odd_at_most
+    from khensu_services.analysis._shared_analysis import _HPSS_KERNEL, _odd_at_most, median_filter_axis
 
     S = np.asarray(residual_spec, dtype=np.float32)
     # 2026-11-18: on a 2x2-pooled spectrogram (mean of 2 bins x 2 frames)
@@ -75,9 +74,9 @@ def _hpss_ratio_from_spec(residual_spec: np.ndarray, pool: int | None = None) ->
     for a in range(0, n_frames, _HPSS_BLOCK_FRAMES):
         b = min(n_frames, a + _HPSS_BLOCK_FRAMES)
         lo, hi = max(0, a - ctx), min(n_frames, b + ctx)
-        harm = median_filter(S[:, lo:hi], size=(1, win_harm), mode="reflect")[:, a - lo:b - lo]
+        harm = median_filter_axis(S[:, lo:hi], win_harm, axis=1)[:, a - lo:b - lo]
         blk = S[:, a:b]
-        perc = median_filter(blk, size=(win_perc, 1), mode="reflect")
+        perc = median_filter_axis(blk, win_perc, axis=0)
         # librosa.decompose.hpss defaults: margin 1 (split_zeros), power 2.
         mask_h = librosa.util.softmask(harm, perc * 1.0, power=2.0, split_zeros=True)
         mask_p = librosa.util.softmask(perc, harm * 1.0, power=2.0, split_zeros=True)
@@ -118,8 +117,8 @@ class CodecResidualForensicDetector:
         del Sdb
 
         # Residual = per-frame spectral detail above a frequency-smoothed floor.
-        from scipy.ndimage import median_filter
-        smooth = median_filter(S, size=(9, 1))
+        from khensu_services.analysis._shared_analysis import median_filter_axis
+        smooth = median_filter_axis(S, 9, axis=0)
         residual = np.maximum(S - smooth, 0.0)
         del smooth
 

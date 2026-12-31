@@ -81,7 +81,7 @@ void MidSideSpectrogramPanel::runAnalysis()
         [path] {
             juce::DynamicObject::Ptr body = new juce::DynamicObject();
             body->setProperty("file_path", path);
-            return ipc::HttpServiceBridge{}.postAnalyzeJson("/analyze/mid_side_spectrogram", juce::var(body.get()));
+            return ipc::HttpServiceBridge{}.postAnalyzeJson(khensu::api::routes::post_analyze_mid_side_spectrogram.path, juce::var(body.get()));
         },
         [](MidSideSpectrogramPanel& self, const juce::var& v) -> juce::String {
             auto toGrid = [](const juce::var& arr) {

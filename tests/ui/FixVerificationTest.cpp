@@ -289,3 +289,74 @@ TEST_CASE("AnalysisService re-checks a fix once the engine is back when the chec
     analysis.reanalyzeIfServiceRecovered();
     CHECK_FALSE(analysis.verificationRunning());
 }
+
+TEST_CASE("After a checked fix the screens show the fixed version's measurements (AUD-FALSE-002)", "[feat1][false2]")
+{
+    NoWork work;
+    khensu::SessionService sessions;
+    khensu::AnalysisService analysis{work, sessions};
+    analysis.attachFeedbackManager(nullptr);
+    std::vector<float> published; // the true peak every analysis listener was handed
+    int key = 0;
+    analysis.addAnalysisListener(&key, [&](const AnalysisResult& r) { published.push_back(r.loudness.true_peak_dbtp); });
+
+    khensu::Session session;
+    session.id = "s1";
+    session.name = "t";
+    khensu::AudioFileRef ref;
+    ref.id = "f1";
+    ref.path = "Z:/does-not-exist/original.wav";
+    session.files.push_back(ref);
+    sessions.adopt(std::move(session));
+
+    auto original = resultWith({finding("true_peak_over", 80.0f)});
+    original.loudness.true_peak_dbtp = -0.6f;
+    original.loudness.lufs_integrated = -9.0f;
+    original.python_data.genre_detected = "trap";
+    analysis.deliverResultForTesting(original);
+    REQUIRE(analysis.currentAnalysis().loudness.true_peak_dbtp == -0.6f);
+    CHECK(analysis.currentAnalysis().measured_version_path.empty());
+
+    // The fix is accepted and checked: the render measures -1.2 dBTP.
+    const juce::String fix1 = "Z:/does-not-exist/fix1.wav";
+    analysis.verifyRender(fix1);
+    auto render = resultWith({});
+    render.loudness.true_peak_dbtp = -1.2f;
+    render.loudness.lufs_integrated = -9.4f;
+    analysis.deliverVerificationForTesting(render);
+
+    // What every panel reads now describes the version the user hears...
+    const auto& shown = analysis.currentAnalysis();
+    CHECK(shown.loudness.true_peak_dbtp == -1.2f);
+    CHECK(shown.loudness.lufs_integrated == -9.4f);
+    CHECK(shown.measured_version_path == fix1.toStdString());
+    REQUIRE_FALSE(published.empty());
+    CHECK(published.back() == -1.2f);
+    // ...while the findings and the song's identity stay the original's,
+    CHECK(shown.recommendations.size() == 1);
+    CHECK(shown.python_data.genre_detected == "trap");
+    // and the baseline the check compares with is still the original.
+    CHECK(analysis.sessionAnalysis().loudness.true_peak_dbtp == -0.6f);
+    CHECK(analysis.currentVerification()->find("true_peak_over")->outcome == fv::Outcome::Resolved);
+
+    // Back to the original: its own numbers again. Redo: the version's.
+    analysis.verifyRender({});
+    CHECK(analysis.currentAnalysis().loudness.true_peak_dbtp == -0.6f);
+    CHECK(analysis.currentAnalysis().measured_version_path.empty());
+    CHECK(published.back() == -0.6f);
+    analysis.verifyRender(fix1);
+    CHECK(analysis.currentAnalysis().loudness.true_peak_dbtp == -1.2f);
+
+    // A second fix being checked: the original's numbers until its check lands.
+    analysis.verifyRender("Z:/does-not-exist/fix2.wav");
+    CHECK(analysis.currentAnalysis().measured_version_path.empty());
+    auto render2 = resultWith({});
+    render2.loudness.true_peak_dbtp = -2.0f;
+    analysis.deliverVerificationForTesting(render2);
+    CHECK(analysis.currentAnalysis().loudness.true_peak_dbtp == -2.0f);
+
+    // A new analysis of the original, and a new session, forget every version.
+    analysis.deliverResultForTesting(original);
+    CHECK(analysis.currentAnalysis().loudness.true_peak_dbtp == -0.6f);
+    analysis.removeAnalysisListener(&key);
+}

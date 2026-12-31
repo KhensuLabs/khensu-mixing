@@ -45,7 +45,7 @@ void TuningReferencePanel::runAnalysis()
         [path] {
             juce::DynamicObject::Ptr body = new juce::DynamicObject();
             body->setProperty("file_path", path);
-            auto result = ipc::HttpServiceBridge{}.postAnalyzeJson("/analyze/tuning_reference", juce::var(body.get()));
+            auto result = ipc::HttpServiceBridge{}.postAnalyzeJson(khensu::api::routes::post_analyze_tuning_reference.path, juce::var(body.get()));
             // Share the measurement with the intonation panels (AUDIT-016) so
             // they don't re-run it for this session.
             if (result.is_ok()) MixTuningReference::instance().store(path, session_epoch::current(), result.value());
@@ -58,10 +58,20 @@ void TuningReferencePanel::runAnalysis()
             self.driftRange_ = (float)(double)v[af::TuningReferenceResponse::drift_range_cents];
             self.drifting_ = (bool)v[af::TuningReferenceResponse::drifting];
             self.verdict_ = v[af::TuningReferenceResponse::verdict].toString();
+            // AUD-FALSE-004: noise and percussion have no tuning. An older
+            // service leaves the field out, which reads as a stable pitch.
+            const juce::var stable = v[af::TuningReferenceResponse::stable_pitch];
+            self.stablePitch_ = stable.isVoid() || stable.isUndefined() || (bool)stable;
+            const juce::var conf = v[af::TuningReferenceResponse::confidence];
+            self.confidence_ = (conf.isDouble() || conf.isInt()) ? (float)(double)conf : -1.0f;
             self.drift_.clear();
             if (auto* arr = v[af::TuningReferenceResponse::drift].getArray())
                 for (const auto& d : *arr)
                     self.drift_.push_back({(float)(double)d[af::TuningDriftPoint::time_sec], (float)(double)d[af::TuningDriftPoint::cents]});
+            if (!self.stablePitch_) {
+                if (self.onReferenceDetected) self.onReferenceDetected(0.0f); // clears the Song Info value
+                return TRANS("No stable pitch found");
+            }
             if (self.onReferenceDetected && self.refHz_ > 0.0f) self.onReferenceDetected(self.refHz_);
             return TRANS("A=") + juce::String(self.refHz_, 1) + " Hz";
         },
@@ -79,12 +89,25 @@ void TuningReferencePanel::paint(juce::Graphics& g)
     auto b = bodyArea();
     b.removeFromTop(28);
 
+    if (!stablePitch_) {
+        // No reading: say so, and say why, instead of an A= number.
+        g.setFont(KhensuTheme::metricFont(type::heading));
+        g.setColour(KhensuTheme::textSecondary);
+        g.drawText(TRANS("No stable pitch found"), b.removeFromTop(26), juce::Justification::centredLeft, false);
+        g.setFont(KhensuTheme::bodyFont(type::caption));
+        g.setColour(KhensuTheme::textTertiary);
+        g.drawFittedText(TRANS("Too little steady pitched content to read a tuning from (noise or percussion). "
+                               "A=440 is assumed."),
+                         b.removeFromTop(32), juce::Justification::topLeft, 2);
+        return;
+    }
     g.setFont(KhensuTheme::metricFont(type::heading));
     g.setColour(drifting_ ? KhensuTheme::accentAmber : KhensuTheme::accentTeal);
     g.drawText("A=" + juce::String(refHz_, 1) + " Hz", b.removeFromTop(26), juce::Justification::centredLeft, false);
     g.setFont(KhensuTheme::bodyFont(type::caption));
     g.setColour(KhensuTheme::textSecondary);
-    g.drawText(verdict_, b.removeFromTop(16), juce::Justification::centredLeft, false);
+    g.drawText(confidence_ >= 0.0f && confidence_ < 0.5f ? verdict_ + "  (" + TRANS("low confidence") + ")" : verdict_,
+               b.removeFromTop(16), juce::Justification::centredLeft, false);
     g.setFont(KhensuTheme::labelFont(type::caption));
     g.setColour(drifting_ ? KhensuTheme::accentAmber : KhensuTheme::textTertiary);
     g.drawText("Drift: " + juce::String(juce::roundToInt(driftRange_)) + " cents" +

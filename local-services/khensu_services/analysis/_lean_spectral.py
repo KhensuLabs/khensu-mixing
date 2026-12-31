@@ -151,6 +151,44 @@ def estimate_tuning(y: np.ndarray, sr: float, *, bins_per_octave: int = 12,
                                       bins_per_octave=bins_per_octave))
 
 
+def estimate_tuning_with_stats(y: np.ndarray, sr: float, *, bins_per_octave: int = 12,
+                               n_fft: int = 2048, hop_length: int = 512, resolution: float = 0.01,
+                               chunk_frames: int = CHUNK_FRAMES) -> tuple[float, float, float]:
+    """:func:`estimate_tuning` plus what the estimate rests on (AUD-FALSE-004).
+
+    Returns ``(tuning, concentration, pitched_share)``:
+
+    * ``tuning``: librosa's value, in fractions of a semitone.
+    * ``concentration``: 0..1, how tightly the detected peaks agree on one
+      offset from the 12-TET grid - the resultant length of their offsets on
+      the one-semitone circle. Noise spreads its peaks evenly (about 0.01);
+      a tuned instrument holds them together (0.99 for a pure triad, 0.15 to
+      0.5 for most finished songs).
+    * ``pitched_share``: 0..1, the share of frames that carry any peak. A
+      click track is pitched for a fraction of its length.
+    """
+    import librosa
+
+    pitches, mags = [], []
+    frames = pitched_frames = 0
+    for S in iter_stft_magnitude(y, n_fft=n_fft, hop_length=hop_length, chunk_frames=chunk_frames):
+        pitch, mag = librosa.piptrack(S=S, sr=sr, n_fft=n_fft)
+        mask = pitch > 0
+        frames += int(mask.shape[-1])
+        pitched_frames += int(np.count_nonzero(mask.any(axis=0)))
+        pitches.append(pitch[mask])
+        mags.append(mag[mask])
+    pitch_all = np.concatenate(pitches) if pitches else np.zeros(0)
+    mag_all = np.concatenate(mags) if mags else np.zeros(0)
+    if pitch_all.size == 0:
+        return 0.0, 0.0, 0.0
+    kept = pitch_all[mag_all >= np.median(mag_all)]
+    tuning = float(librosa.pitch_tuning(kept, resolution=resolution, bins_per_octave=bins_per_octave))
+    offsets = np.mod(bins_per_octave * np.log2(kept / 440.0), 1.0)
+    concentration = float(np.abs(np.exp(2j * np.pi * offsets).mean())) if kept.size else 0.0
+    return tuning, concentration, (pitched_frames / frames if frames else 0.0)
+
+
 def estimate_tuning_from_spectrogram(S: np.ndarray, sr: float, *, bins_per_octave: int = 12,
                                      n_fft: int = 2048, resolution: float = 0.01,
                                      chunk_frames: int = CHUNK_FRAMES) -> float:

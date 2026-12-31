@@ -54,11 +54,11 @@ BatchRenderPanel::BatchRenderPanel(PanelCardController& c, const juce::String& b
 
     // ENH-4: the mode picker.
     modeBox_.addItem(TRANS("Same chain for every file"), kSameChainMode);
-    modeBox_.addItem(TRANS("Each file on its own (analyse, fix, master)"), kPerFileMode);
+    modeBox_.addItem(TRANS("Each file on its own (analyze, fix, master)"), kPerFileMode);
     modeBox_.setSelectedId(kSameChainMode, juce::dontSendNotification);
     modeBox_.setTitle(TRANS("Batch mode"));
     modeBox_.setTooltip(TRANS("Same chain: your last applied chain on every file. Each file on its own: every file "
-                              "is analysed and its own findings with a verified fix are fixed (each move kept only "
+                              "is analyzed and its own findings with a verified fix are fixed (each move kept only "
                               "when it helped), then mastered if you ask."));
     modeBox_.onChange = [this] { setPerFileMode(perFileMode()); };
     addAndMakeVisible(modeBox_);
@@ -134,7 +134,7 @@ void BatchRenderPanel::refreshReadiness()
 {
     if (perFileMode()) {
         if (folder_ == juce::File{}) {
-            statusLabel_.setText(TRANS("Pick a folder: each file is analysed, fixed and mastered on its own."),
+            statusLabel_.setText(TRANS("Pick a folder: each file is analyzed, fixed and mastered on its own."),
                                  juce::dontSendNotification);
             runButton_.setEnabled(false);
             return;
@@ -523,7 +523,7 @@ void BatchRenderPanel::runPerFile()
     modeBox_.setEnabled(false);
     cancelButton_.setVisible(true);
     resized();
-    statusLabel_.setText(TRANS("Starting: each file is analysed, fixed%m on its own...")
+    statusLabel_.setText(TRANS("Starting: each file is analyzed, fixed%m on its own...")
                              .replace("%m", req.master ? TRANS(" and mastered") : juce::String()),
                          juce::dontSendNotification);
     smartResults_.setResult({});

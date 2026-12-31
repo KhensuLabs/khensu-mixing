@@ -1,10 +1,12 @@
 #include <khensu/mixerchain/PluginScanner.h>
+#include <khensu/common/AppPaths.h>
 #include <JuceHeader.h>
 #include <khensu/common/LogRetention.h>
 #include <exception>
 #include "MainWindow.h"
 #include "HeadlessCli.h"
 #include "CrashReporter.h"
+#include "diagnostics/RunProfile.h"
 #include "UpdateInstaller.h"
 #include "PythonServiceManager.h"
 #include <khensu/common/Version.h>
@@ -34,9 +36,7 @@ namespace {
         }
     }
 
-    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                   .getChildFile("KhensuMixing")
-                   .getChildFile("logs");
+    auto dir = juce::File(juce::String(khensu::AppPaths::dataDirectory())).getChildFile("logs");
     dir.createDirectory();
     const auto stamp = juce::Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S");
     dir.getChildFile("terminate-" + stamp + ".log")
@@ -61,7 +61,7 @@ class KhensuApplication final : public juce::JUCEApplication {
     bool moreThanOneInstanceAllowed() override
     {
         // The plugin-scan worker (CORE-07) runs beside the open app too.
-        return headless::isHeadlessRequest(getCommandLineParameterArray()) || isScanWorker() || demoSongPath().isNotEmpty();
+        return headless::isIndependentInstanceRequest(getCommandLineParameterArray()) || isScanWorker() || demoSongPath().isNotEmpty();
     }
 
     /// VIZ-F3: `--write-demo-song=<path>` writes the demo song and exits (the
@@ -83,6 +83,9 @@ class KhensuApplication final : public juce::JUCEApplication {
 
     void initialise(const juce::String& /*commandLine*/) override
     {
+        // AUD-DB-001: decide where this run keeps its data before anything
+        // (crash folder, database, the engine it starts) resolves a path.
+        run_profile::apply(getCommandLineParameterArray());
         // CORE-07: the plugin-scan worker probes one plugin file and exits.
         // Before the crash handler: a plugin crashing here is the point of the
         // worker, not an app crash to report at the next launch.
@@ -104,24 +107,22 @@ class KhensuApplication final : public juce::JUCEApplication {
                        PythonServiceManager::kExpectedServiceVersion);
         std::set_terminate(logUncaughtAndTerminate);
         // SHIP-7: the handler above writes one file per crash; keep the newest.
-        khensu::logs::pruneOldLogs(juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                                       .getChildFile("KhensuMixing")
-                                       .getChildFile("logs"),
+        khensu::logs::pruneOldLogs(juce::File(juce::String(khensu::AppPaths::dataDirectory())).getChildFile("logs"),
                                    "terminate-*.log", khensu::logs::kKeepCrashLogs);
         if (headless::isHeadlessRequest(getCommandLineParameterArray())) { // --analyze / --targets: no GUI
             setApplicationReturnValue(headless::run(getCommandLineParameterArray()));
             quit();
             return;
         }
+        // AUD-CODE-001: a normal run keeps a log too.
+        run_profile::startAppLog(getApplicationVersion(), PythonServiceManager::kExpectedServiceVersion);
         mainWindow = std::make_unique<MainWindow>(getApplicationName());
     }
 
     void shutdown() override
     {
         mainWindow.reset();
-        // v1.0.0: a verified update the service downloaded installs now, as
-        // the app closes ("Restart now" already launched it, with a relaunch).
-        update_installer::launchPending(/*relaunch=*/false);
+        run_profile::shutDown();
     }
 
     void systemRequestedQuit() override { quit(); }

@@ -106,7 +106,7 @@ void EmotionalArcPanel::paint(juce::Graphics& g)
     g.setFont(KhensuTheme::labelFont(type::caption));
     g.setColour(KhensuTheme::textTertiary);
     // NEW-9: the whole-track mood from the CLAP probe (experimental), when it ran.
-    juce::String legend = TRANS("Energy 0-100, colour = mood per window - dashed = flat section");
+    juce::String legend = TRANS("Energy 0-100, color = mood per window - dashed = flat section");
     if (!arc_.track_mood_tags.empty()) {
         juce::StringArray tags;
         for (const auto& t : arc_.track_mood_tags)

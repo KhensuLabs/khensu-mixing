@@ -85,7 +85,6 @@ def _get_conn() -> sqlite3.Connection:
             except Exception:
                 conn.close()   # never leak a half-initialised handle
                 raise
-            _conn = conn
             try:
                 prune_events(conn=conn)
             except sqlite3.Error:
@@ -93,6 +92,7 @@ def _get_conn() -> sqlite3.Connection:
             _legacy_path = legacy
             _import_pending = True
             _next_import_at = 0.0
+            _conn = conn
         # AUDIT-057: a failed legacy import is logged and retried later rather
         # than discarding the connection (see feedback/db.py).
         if _import_pending and time.monotonic() >= _next_import_at:
@@ -103,6 +103,22 @@ def _get_conn() -> sqlite3.Connection:
             _import_pending = not ok
             _next_import_at = time.monotonic() + IMPORT_RETRY_INTERVAL_SEC
     return _conn
+
+
+def close() -> None:
+    """Close the shared connection cleanly during service shutdown."""
+    global _conn, _legacy_path, _import_pending, _next_import_at
+    with _init_lock:
+        with _lock:
+            if _conn is not None:
+                try:
+                    _conn.close()
+                except sqlite3.Error:
+                    pass
+                _conn = None
+            _legacy_path = None
+            _import_pending = False
+            _next_import_at = 0.0
 
 
 def _row_to_dict(row: sqlite3.Row) -> dict:

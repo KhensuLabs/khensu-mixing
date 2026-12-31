@@ -93,7 +93,11 @@ void LoudnessAnalyzer::process(const float** channelData, int numChannels, int n
 
         for (int i = 0; i < toProcess; ++i) {
             for (int c = 0; c < ch; ++c) {
-                const float s = channelData[c][offset + i];
+                // Audit L-2: a single NaN/Inf sample would poison the K-weighting
+                // biquad state and true-peak history, silently collapsing the
+                // rest of the track to -70 LUFS. Treat non-finite samples as 0.
+                const float raw = channelData[c][offset + i];
+                const float s = std::isfinite(raw) ? raw : 0.0f;
 
                 // Track true peak (MEAS-5). The history is stored twice (idx
                 // and idx + N) so the newest N samples are always one
@@ -158,9 +162,12 @@ AnalysisResult::LoudnessData LoudnessAnalyzer::getResult() const
     }
     result.true_peak_dbtp = static_cast<float>(analysis::peakToDb(peak));
 
-    // Flush partial trailing block
+    // Audit L-3: per ITU-R BS.1770-4, integrated loudness uses complete 400 ms
+    // gating blocks (4 x 100 ms blocks). Only include a partial trailing 100 ms
+    // block as a short-clip fallback when the entire file is under 400 ms.
+    const int kBlocks400 = 4;
     std::vector<double> blocks = m_blockPowers;
-    if (m_blockCount > 0) {
+    if (static_cast<int>(blocks.size()) < kBlocks400 && m_blockCount > 0) {
         blocks.push_back(m_blockSumSq / static_cast<double>(m_blockCount));
     }
 
@@ -174,7 +181,6 @@ AnalysisResult::LoudnessData LoudnessAnalyzer::getResult() const
 
     // --- Integrated LUFS (gated) ---
     // 400ms windows = 4 x 100ms blocks with 1-block step
-    const int kBlocks400 = 4;
     const double kAbsGate = std::pow(10.0, (-70.0 + 0.691) / 10.0);
 
     std::vector<double> windows400;

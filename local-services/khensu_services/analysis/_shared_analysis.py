@@ -34,6 +34,43 @@ def bpm_confidence_from_beats(beat_times: list[float]) -> float:
     return float(np.clip(1.0 - cv, 0.0, 1.0))
 
 
+# AUD-FALSE-004: white noise read 122.7 BPM at confidence 0.95. The tracker
+# always lays down an evenly spaced grid, so even spacing alone says nothing.
+# What a real beat has is onsets ON the grid: the onset envelope at the tracked
+# beats against its mean. White and pink noise measure 3.8 to 5.8 (8 s to
+# 2 min, 8 seeds each; the short clips read highest), 14 finished songs 7.1 to
+# 19.5, a click track over 20. The margin is thin, so the confidence ramps
+# between the two limits instead of switching. Not covered: a signal whose
+# onset envelope is almost all zeros (a random walk), where the mean is too
+# small for the ratio to mean anything.
+_BEAT_CONTRAST_NONE = 6.0
+_BEAT_CONTRAST_CLEAR = 8.0
+
+
+def beat_contrast(onset_envelope: Any, beat_frames: Any) -> float:
+    """Mean onset strength at the tracked beats over the envelope's mean
+    (0 with no beats or a flat envelope)."""
+    env = np.asarray(onset_envelope, dtype=float)
+    frames = np.asarray(beat_frames, dtype=int)
+    frames = frames[(frames >= 0) & (frames < env.size)]
+    mean = float(env.mean()) if env.size else 0.0
+    if frames.size == 0 or mean <= 0.0:
+        return 0.0
+    return float(env[frames].mean() / mean)
+
+
+def bpm_confidence(bpm: float, beat_times: list[float], onset_envelope: Any, beat_frames: Any) -> float:
+    """BPM confidence: the beats' regularity (:func:`bpm_confidence_from_beats`)
+    scaled by how much they stand out of the onset envelope. 0 when no tempo
+    was found, and for a grid laid over material with no beat."""
+    if not math.isfinite(float(bpm)) or bpm <= 0.0 or len(beat_times) == 0:
+        return 0.0
+    contrast = beat_contrast(onset_envelope, beat_frames)
+    strength = float(np.clip((contrast - _BEAT_CONTRAST_NONE) / (_BEAT_CONTRAST_CLEAR - _BEAT_CONTRAST_NONE),
+                             0.0, 1.0))
+    return float(bpm_confidence_from_beats(beat_times) * strength)
+
+
 _MIN_BEATS_FOR_REFINED_BPM = 8
 
 
@@ -583,9 +620,40 @@ def _odd_at_most(limit: int, want: int) -> int:
     return k if k % 2 else max(1, k - 1)
 
 
-def hpss(S, *, kernel_size: int = _HPSS_KERNEL, **kwargs):
+#: Samples per block of :func:`median_filter_axis` (a few tens of MB).
+_MEDIAN_BLOCK = 4_000_000
+
+
+def median_filter_axis(S, width: int, axis: int):
+    """``scipy.ndimage.median_filter`` along one axis of a 2-D array
+    (``mode="reflect"``), bit for bit, about seven times faster.
+
+    scipy's N-D rank filter re-ranks the whole window at every sample; its
+    1-D one keeps the window sorted. So the rows are padded by reflection,
+    laid end to end and filtered as one long signal, a block of rows at a
+    time. The two median filters of an HPSS took 18 of its 25 seconds on a
+    3:44 song (AUD-PERF-001).
+    """
+    from scipy.ndimage import median_filter
+    if width <= 1 or S.size == 0:
+        return S.copy()
+    half = width // 2
+    rows = S if axis in (1, -1) else S.T
+    out = np.empty_like(rows)
+    per_block = max(1, _MEDIAN_BLOCK // (rows.shape[1] + 2 * half))
+    for start in range(0, rows.shape[0], per_block):
+        # numpy calls scipy's "reflect" (edge sample repeated) "symmetric".
+        padded = np.pad(rows[start:start + per_block], ((0, 0), (half, half)), mode="symmetric")
+        filtered = median_filter(padded.ravel(), size=width, mode="reflect").reshape(padded.shape)
+        out[start:start + per_block] = filtered[:, half:-half]
+    return out if axis in (1, -1) else out.T
+
+
+def hpss(S, *, kernel_size: int = _HPSS_KERNEL, power: float = 2.0, margin: float = 1.0,
+         mask: bool = False):
     """``librosa.decompose.hpss`` with each median kernel clamped to the
-    spectrogram's extent along its axis.
+    spectrogram's extent along its axis, and its two median filters done by
+    :func:`median_filter_axis` (same values, a fraction of the time).
 
     scipy's ``median_filter`` (mode="reflect", which librosa uses) returns
     NaN for some inputs when the kernel is longer than the axis it slides
@@ -598,8 +666,21 @@ def hpss(S, *, kernel_size: int = _HPSS_KERNEL, **kwargs):
     """
     import librosa
     n_bins, n_frames = S.shape[-2], S.shape[-1]
-    kernel = (_odd_at_most(n_frames, kernel_size), _odd_at_most(n_bins, kernel_size))
-    return librosa.decompose.hpss(S, kernel_size=kernel, **kwargs)
+    win_harm, win_perc = _odd_at_most(n_frames, kernel_size), _odd_at_most(n_bins, kernel_size)
+    if S.ndim != 2:
+        return librosa.decompose.hpss(S, kernel_size=(win_harm, win_perc), power=power,
+                                      margin=margin, mask=mask)
+    if margin < 1:
+        raise ValueError("HPSS margin must be at least 1")
+    mag, phase = librosa.magphase(S) if np.iscomplexobj(S) else (S, 1)
+    harm = median_filter_axis(mag, win_harm, axis=1)
+    perc = median_filter_axis(mag, win_perc, axis=0)
+    split_zeros = margin == 1
+    mask_harm = librosa.util.softmask(harm, perc * margin, power=power, split_zeros=split_zeros)
+    mask_perc = librosa.util.softmask(perc, harm * margin, power=power, split_zeros=split_zeros)
+    if mask:
+        return mask_harm, mask_perc
+    return (mag * mask_harm) * phase, (mag * mask_perc) * phase
 
 
 def hpss_signal(y, *, n_fft: int = 2048, hop_length: int = 512, **kwargs):

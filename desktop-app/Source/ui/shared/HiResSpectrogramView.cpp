@@ -39,8 +39,8 @@ HiResSpectrogramView::HiResSpectrogramView()
     setTooltip(TRANS("Level over time and frequency. Scroll to zoom, drag to pan, double-click for the whole song, "
                      "click to play from there."));
     addAndMakeVisible(rangeButton_);
-    rangeButton_.setTitle(TRANS("Colour range"));
-    rangeButton_.setTooltip(TRANS("How many dB below the loudest point the colours reach. Smaller shows more contrast "
+    rangeButton_.setTitle(TRANS("Color range"));
+    rangeButton_.setTooltip(TRANS("How many dB below the loudest point the colors reach. Smaller shows more contrast "
                                   "in the loud parts; larger shows quiet detail."));
     rangeButton_.onClick = [this] {
         rangeDb_ = rangeDb_ <= 60.0f ? 84.0f : rangeDb_ <= 84.0f ? 108.0f : 60.0f;
@@ -345,7 +345,7 @@ void HiResSpectrogramView::paint(juce::Graphics& g)
         g.fillRect(plot);
         g.drawImageAt(viewImage_, static_cast<int>(plot.getX()), static_cast<int>(plot.getY()));
         // A soft inner vignette gives the plot depth without hiding data.
-        juce::ColourGradient top(juce::Colours::black.withAlpha(0.28f), plot.getX(), plot.getY(), // theme-exempt(drawn over the always-dark spectrogram map)
+        juce::ColourGradient top(KhensuTheme::overlayInk().withAlpha(0.28f), plot.getX(), plot.getY(),
                                  juce::Colours::transparentBlack, plot.getX(), plot.getY() + 14.0f, false);
         g.setGradientFill(top);
         g.fillRect(plot.withHeight(14.0f));
@@ -367,7 +367,7 @@ void HiResSpectrogramView::drawAxes(juce::Graphics& g, juce::Rectangle<float> pl
     // Frequency: the standard axis's ticks (VIS-3) with faint grid lines across the plot.
     for (const float hz : ui::viz::kFreqTicksHz) {
         const float y = yAtHz(hz);
-        g.setColour(juce::Colours::white.withAlpha(0.07f)); // theme-exempt(drawn over the always-dark spectrogram map)
+        g.setColour(KhensuTheme::specularWhite().withAlpha(0.07f));
         g.drawHorizontalLine(juce::roundToInt(y), plot.getX(), plot.getRight());
         g.setColour(KhensuTheme::textTertiary);
         const float ty = juce::jlimit(plot.getY(), plot.getBottom() - 12.0f, y - 6.0f);
@@ -437,15 +437,15 @@ void HiResSpectrogramView::drawCursor(juce::Graphics& g, juce::Rectangle<float> 
     // The playhead: a bright line with a soft glow.
     if (playhead_ >= viewStart_ && playhead_ <= viewEnd_) {
         const float x = xAtTime(playhead_);
-        g.setColour(juce::Colours::white.withAlpha(0.18f)); // theme-exempt(drawn over the always-dark spectrogram map)
+        g.setColour(KhensuTheme::specularWhite().withAlpha(0.18f));
         g.fillRect(x - 2.0f, plot.getY(), 5.0f, plot.getHeight());
-        g.setColour(juce::Colours::white.withAlpha(0.95f)); // theme-exempt(drawn over the always-dark spectrogram map)
+        g.setColour(KhensuTheme::specularWhite().withAlpha(0.95f));
         g.fillRect(x - 0.5f, plot.getY(), 1.5f, plot.getHeight());
     }
     if (dragging_ || !plot.contains(hover_)) return;
 
     // The crosshair and its readout chip.
-    g.setColour(juce::Colours::white.withAlpha(0.35f)); // theme-exempt(drawn over the always-dark spectrogram map)
+    g.setColour(KhensuTheme::specularWhite().withAlpha(0.35f));
     const float dashes[] = {3.0f, 3.0f};
     g.drawDashedLine(juce::Line<float>(hover_.x, plot.getY(), hover_.x, plot.getBottom()), dashes, 2, 1.0f);
     g.drawDashedLine(juce::Line<float>(plot.getX(), hover_.y, plot.getRight(), hover_.y), dashes, 2, 1.0f);

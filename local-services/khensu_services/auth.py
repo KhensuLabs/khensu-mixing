@@ -9,6 +9,10 @@ from khensu_services.common.security_log import KIND_AUTH_FAILURE, record_event
 
 _log = logging.getLogger(__name__)
 security = HTTPBearer(auto_error=False)
+# Audit L-6: cache token.txt by (path, mtime_ns, size) to avoid synchronous disk
+# reads from the event loop on every authenticated request.
+_token_cache: tuple[str, int, int, str] | None = None
+
 
 def get_token_path() -> Path:
     from khensu_services.common.config import config_dir
@@ -18,11 +22,25 @@ def get_token_path() -> Path:
 def read_local_token() -> str | None:
     """The per-machine token as stored in token.txt (stripped), or None when
     the file does not exist. Raises OSError/UnicodeError on a read failure."""
+    global _token_cache
     token_path = get_token_path()
-    if not token_path.exists():
+    try:
+        st = token_path.stat()
+    except FileNotFoundError:
+        _token_cache = None
         return None
+    path_key = str(token_path)
+    if (
+        _token_cache is not None
+        and _token_cache[0] == path_key
+        and _token_cache[1] == st.st_mtime_ns
+        and _token_cache[2] == st.st_size
+    ):
+        return _token_cache[3]
     with open(token_path, "r", encoding="utf-8") as f:
-        return f.read().strip()
+        token = f.read().strip()
+    _token_cache = (path_key, st.st_mtime_ns, st.st_size, token)
+    return token
 
 
 def check_bearer_token(token: str | None) -> None:

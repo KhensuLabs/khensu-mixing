@@ -68,6 +68,9 @@ class ServiceLifecycle final : public IServiceLifecycle {
 
     // ---- IServiceLifecycle ----
     PythonStatus getPythonServiceStatus() const noexcept override { return status_; }
+    bool engineBusy() const noexcept override { return busy_; }
+    /// The engine stopped / resumed answering probes while it works.
+    std::function<void(bool busy)> onBusyChanged;
     void restartPythonService() override;
     void copyServiceLogsToClipboard() override;
     void diagnoseServiceStatus() override;
@@ -162,6 +165,7 @@ class ServiceLifecycle final : public IServiceLifecycle {
     // unhealthy->healthy EDGE, so it never leaves a stale C++-only result behind.
     ServiceHealthMonitor serviceHealth_; // health edge + one-shot gave-up rules
     PythonStatus status_ = PythonStatus::Stopped;
+    bool busy_ = false;
 
     // Outbox dispatch single-flight guard (shared so a pass can finish after teardown).
     /// MAC-1: the service holds the app's saved keys for this run (it no

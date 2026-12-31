@@ -26,6 +26,9 @@ EXCLUDED_ROUTES = frozenset({
     # .khensu bundles: export reads a stored session, inspect/import take a
     # bundle archive, not audio (covered by test_collab_bundle.py).
     "/bundle/export", "/bundle/inspect", "/bundle/import",
+    # backup_path is the DAW project file, checked on disk and never decoded
+    # (covered by test_screen_control.py).
+    "/daw/screen_control/run",
 })
 
 # Non-audio required fields: a single valid value each.
@@ -105,6 +108,8 @@ _ROUTE_EXTRAS: dict[str, dict[str, Any]] = {
     # An automation export needs a fix (or lanes) to write.
     "/automation/export": {"fix": {"parameters": {"eq_gain_db": -2.0},
                                    "start_sec": 0.0, "end_sec": 1.0}},
+    # The level that measures a file; unset, it is the one saved in Settings.
+    "/daw/autopilot/run": {"level": 1},
 }
 # Optional audio fields a route needs to be callable at all (set to the
 # swept file): partial loudness needs a masker as well as the target.
@@ -156,6 +161,7 @@ def route_url(path: str) -> str:
 _STATUS_URLS = {
     "/analyze/start": "/analyze/status/{}",
     "/separate/start": "/separate/status/{}",
+    "/dereverb/start": "/dereverb/status/{}",
     "/copilot/stem_rebalance/suggest/start": "/copilot/stem_rebalance/suggest/status/{}",
     # /analyze/full_intake/start is deliberately absent: its job is an asyncio
     # task on the request's event loop, which a non-context-manager

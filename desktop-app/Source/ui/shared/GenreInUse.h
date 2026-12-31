@@ -35,6 +35,18 @@ inline std::vector<std::pair<GenreEntry, float>> blendEntries(const std::string&
     return out;
 }
 
+/// The detected blend a result's findings are judged against. A fix check
+/// passes the original's (`judgeAs`), so both analyses use one set of
+/// targets: with no genre stated, a check whose deep pass was missing (or an
+/// original that had none) was judged against different targets, and a
+/// finding whose measurement had not moved read "Resolved".
+inline const std::vector<AnalysisResult::GenreBlendEntry>&
+blendJudgedAgainst(const std::optional<std::vector<AnalysisResult::GenreBlendEntry>>& judgeAs,
+                   const std::vector<AnalysisResult::GenreBlendEntry>& own) noexcept
+{
+    return judgeAs ? *judgeAs : own;
+}
+
 /// The finding wording's genre name for a detected (not stated) target:
 /// "detected Glitch Hop", so "below the 10.7 dB floor for detected Glitch Hop".
 inline std::string detectedName(const std::string& name) { return "detected " + name; }

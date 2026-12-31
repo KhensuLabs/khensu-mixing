@@ -708,6 +708,10 @@ class NullSessions : public ISessions {
     {
         juce::ignoreUnused(onDone);
     }
+    void restoreDatabaseFromFile(Done onDone) override
+    {
+        juce::ignoreUnused(onDone);
+    }
     void runScheduledBackupIfDue() override
     {
     }

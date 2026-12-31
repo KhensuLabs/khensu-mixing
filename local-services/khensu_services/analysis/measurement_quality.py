@@ -66,7 +66,8 @@ def analyze_measurement_quality(file_path: str, ctx=None) -> dict[str, Any]:
     bpm_conf = float(quick.get("bpm_confidence", 0.5)) * short_scale
     measurements["bpm"] = qualified(
         quick.get("bpm"), bpm_conf,
-        note=("irregular / rubato timing" if bpm_conf < 0.4 else "") or short_note.strip())
+        note=("no steady beat found" if bpm_conf <= 0.0
+              else "irregular / rubato timing" if bpm_conf < 0.4 else "") or short_note.strip())
     key_conf = float(quick.get("key_confidence", 0.5)) * short_scale
     measurements["key"] = qualified(
         quick.get("key"), key_conf,

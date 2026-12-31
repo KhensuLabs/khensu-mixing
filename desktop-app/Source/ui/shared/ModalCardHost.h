@@ -36,6 +36,10 @@ class ModalCardHost : public juce::Component {
     /// True while any ModalCardHost dialog is showing. Message thread only.
     static bool anyModalShowing();
 
+    /// Dismisses every dialog that is showing, as Esc would (the screenshot
+    /// harness closes what it opened, AUD-CI-002). Message thread only.
+    static void dismissAll();
+
     /// Whether a key that reached the dialog unused stops there: everything
     /// but Tab / Shift+Tab, which the peer needs for focus traversal (kept
     /// inside the dialog by the focus container). Pure, for the tests.

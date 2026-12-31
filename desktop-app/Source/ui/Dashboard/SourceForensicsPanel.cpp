@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Dashboard/SourceForensicsPanel.cpp
 #include "SourceForensicsPanel.h"
+#include "../../JsonSchemaKeys.h"
 #include "../shared/SessionEpoch.h"
 #include "../shared/KhensuTheme.h"
 #include <khensu/ipc/HttpServiceBridge.h>
@@ -45,7 +46,7 @@ void SourceForensicsPanel::runAnalysis()
         [path] {
             juce::DynamicObject::Ptr body = new juce::DynamicObject();
             body->setProperty(af::SourceForensicsRequest::file_path, path);
-            return ipc::HttpServiceBridge{}.postAnalyzeJson("/analyze/source_forensics", juce::var(body.get()));
+            return ipc::HttpServiceBridge{}.postAnalyzeJson(khensu::api::routes::post_analyze_source_forensics.path, juce::var(body.get()));
         },
         [](SourceForensicsPanel& self, const juce::var& v) -> juce::String {
             self.controller_.analysis().recordScanResult("source_forensics", v); // WF-14
@@ -55,17 +56,17 @@ void SourceForensicsPanel::runAnalysis()
                            v[af::SourceForensicsResponse::subtype].toString() + ")";
             self.findings_.clear();
             const juce::var bw = v[af::SourceForensicsResponse::brickwall];
-            self.findings_.push_back({"Bandwidth", bw["likely_source"].toString(), (bool)bw["brickwall_detected"]});
+            self.findings_.push_back({"Bandwidth", bw[khensu::json_keys::api_dyn::likely_source].toString(), (bool)bw[khensu::json_keys::api_dyn::brickwall_detected]});
             const juce::var hr = v[af::SourceForensicsResponse::hi_res];
-            if ((bool)hr["applicable"])
+            if ((bool)hr[khensu::json_keys::api_dyn::applicable])
                 self.findings_.push_back({"Hi-res",
-                                          (bool)hr["upsampled_suspected"]
+                                          (bool)hr[khensu::json_keys::api_dyn::upsampled_suspected]
                                               ? juce::String("Upsampled - hard cliff at the source Nyquist")
                                               : juce::String("Genuine ultrasonic content present"),
-                                          (bool)hr["upsampled_suspected"]});
+                                          (bool)hr[khensu::json_keys::api_dyn::upsampled_suspected]});
             const juce::var bd = v[af::SourceForensicsResponse::bit_depth];
             self.findings_.push_back(
-                {"Bit depth", bd["evidence"].toString(), bd["verdict"].toString() == "possibly_16bit_source"});
+                {"Bit depth", bd[khensu::json_keys::api_dyn::evidence].toString(), bd[khensu::json_keys::api_dyn::verdict].toString() == "possibly_16bit_source"});
             return self.header_;
         },
         std::move(options));

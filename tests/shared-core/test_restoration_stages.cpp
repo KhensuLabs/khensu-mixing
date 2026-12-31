@@ -166,6 +166,23 @@ TEST_CASE("UpwardExpander matches the service's render", "[t3][chain][parity]")
                 {11501.331283460117, 11453.205181974969});
 }
 
+TEST_CASE("UpwardExpander's crest solve matches the service's render (TD-13)", "[t3][chain][parity][td13]")
+{
+    // local-services/tests/test_restoration_stages.py SOLVE_PARAMS /
+    // SOLVE_PROBES: a 1.5 dB crest gain, solved to 1.4:1 on the grid.
+    const std::map<std::string, float> params = {
+        {"threshold_db", -12.0f}, {"ratio", 3.0f},      {"knee_db", 0.0f},     {"attack_ms", 1.0f},
+        {"release_ms", 10.0f},    {"max_gain_db", 12.0f}, {"auto_gain", 1.0f}, {"crest_gain_db", 1.5f}};
+    const auto x = limitedDrums();
+    const auto y = renderOffline("UpwardExpander", params, x);
+    checkProbes(y,
+                {-0.656980137200244, -0.35196941502891027, -0.29747485096196197, -0.11966137517559111,
+                 -0.3458994871590792, -0.004755729728259308, -0.029126590679417245, -0.004638051502466359},
+                {11499.312910660257, 11455.22355477482});
+    CHECK(std::max(crestDb(y[0]), crestDb(y[1])) - std::max(crestDb(x[0]), crestDb(x[1])) >= 1.5);
+    CHECK(std::abs(10.0 * std::log10(energy(y) / energy(x))) < 0.01);
+}
+
 TEST_CASE("UpwardExpander raises the crest factor of a limited signal at matched level", "[t3][chain]")
 {
     const auto x = limitedDrums();

@@ -132,6 +132,8 @@ Source: "licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion; Component
 ; statically (cmake/CompilerFlags.cmake), so no VC++ redistributable is needed.
 Source: "{#DesktopAppDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion; Components: app
 Source: "{#DesktopAppDir}\resources\*"; DestDir: "{app}\resources"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: app; Excludes: "desktop.ini"
+; FL Studio SysEx DAW bridge controller script (copy into <FL user data>\Settings\Hardware\Khensu Bridge\).
+Source: "fl\device_KhensuBridge.py"; DestDir: "{app}\fl-bridge\Khensu Bridge"; Flags: ignoreversion; Components: app
 ; The staged service is already clean (stage_local_services.py --check fails
 ; on test scratch, caches, venvs and dev lock files); the excludes are a second
 ; line in case the stage is built by hand.
@@ -194,8 +196,13 @@ begin
     'DAW is set up to scan it.', False, '');
   PluginDirPage.Add('VST3 plugins folder (also holds the ARA plugin):');
   PluginDirPage.Add('CLAP plugins folder:');
-  PluginDirPage.Values[0] := GetPreviousData('VST3Dir', DefaultPluginRoot('VST3'));
-  PluginDirPage.Values[1] := GetPreviousData('CLAPDir', DefaultPluginRoot('CLAP'));
+  // /VST3DIR= and /CLAPDIR= choose the folders in a silent install.
+  PluginDirPage.Values[0] := ExpandConstant('{param:VST3DIR|}');
+  if PluginDirPage.Values[0] = '' then
+    PluginDirPage.Values[0] := GetPreviousData('VST3Dir', DefaultPluginRoot('VST3'));
+  PluginDirPage.Values[1] := ExpandConstant('{param:CLAPDIR|}');
+  if PluginDirPage.Values[1] = '' then
+    PluginDirPage.Values[1] := GetPreviousData('CLAPDir', DefaultPluginRoot('CLAP'));
 end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);
@@ -230,8 +237,51 @@ begin
     Result := DefaultPluginRoot(Format);
 end;
 
-// The app's "Restart now": a silent update started with /RELAUNCH=1.
+// The app's "Install and restart": a silent update started with /RELAUNCH=1.
 function RelaunchAfterSilentUpdate: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
+// True when an installed plugin binary cannot be replaced: a DAW has it loaded.
+function PluginInUse(FileName: String): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := False;
+  if not FileExists(FileName) then Exit;
+  try
+    Stream := TFileStream.Create(FileName, fmOpenReadWrite or fmShareDenyNone);
+    Stream.Free;
+  except
+    Result := True;
+  end;
+end;
+
+// AUD-SEC-002: the app, its engine and the plugin only work together at one
+// version. A plugin a DAW has loaded cannot be replaced, so nothing is
+// installed at all until it is free (exit code 7 or 8 in a silent install).
+// The app asks before it starts the installer; this also covers a DAW opened
+// since, and an installer the user runs by hand.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if (WizardIsComponentSelected('vst3') and
+      PluginInUse(PluginRoot('VST3') + '\Khensu Copilot.vst3\Contents\x86_64-win\Khensu Copilot.vst3'))
+#ifexist AbsPath(ClapFile)
+     or (WizardIsComponentSelected('clap') and PluginInUse(PluginRoot('CLAP') + '\Khensu Copilot.clap'))
+#endif
+#ifdef HaveAra
+     or (WizardIsComponentSelected('ara') and
+         PluginInUse(PluginRoot('VST3') + '\Khensu Copilot ARA.vst3\Contents\x86_64-win\Khensu Copilot ARA.vst3'))
+#endif
+  then begin
+    Result := 'A DAW has the Khensu Copilot plugin loaded, so it cannot be replaced. Close the DAW and run this ' +
+              'setup again. Nothing was installed.';
+    // The app closed for this update: open it again, still on the old version.
+    if RelaunchAfterSilentUpdate and FileExists(ExpandConstant('{app}\{#MyAppExeName}')) then
+      ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  end;
 end;

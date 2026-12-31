@@ -23,7 +23,7 @@ void VocalWorkspaceScreen::applyThemeColours()
 
 VocalWorkspaceScreen::VocalWorkspaceScreen(IAppController& ctrl)
     : controller(ctrl), analysisPanel(ctrl), strategyPanel(ctrl), macroPanel(ctrl), renderPanel(ctrl), gainRider_(ctrl),
-      preflight_(ctrl), comping_(ctrl), pitchAccuracy_(ctrl), hookPanel(ctrl), vocalStats_(ctrl),
+      dereverb_(ctrl), preflight_(ctrl), comping_(ctrl), pitchAccuracy_(ctrl), hookPanel(ctrl), vocalStats_(ctrl),
       lyricIntelligibility_(ctrl), pitchEditor_(ctrl), wordClipGain_(ctrl), takeAlignment_(ctrl), vocalHarmony_(ctrl), mixMap_(ctrl),
       stemsLink_(TRANS("Stem energy and masking live in Analysis > Stems"),
                  TRANS("Each stem's share of the mix and where stems collide. The mix map below places the "
@@ -47,7 +47,7 @@ VocalWorkspaceScreen::VocalWorkspaceScreen(IAppController& ctrl)
 
     separationMethodBox.addItem(TRANS("HPSS (Local CPU)"), 1);
     separationMethodBox.addItem(TRANS("Demucs (AI Deep)"), 2);
-    // CE-AI-4: BS-RoFormer vocal model (optional [roformer] extra); the
+    // CE-AI-4: Mel-Band RoFormer vocal model (downloaded on first use); the
     // service falls back to Demucs, then HPSS, and says why.
     separationMethodBox.addItem(TRANS("RoFormer (AI Vocal)"), 3);
     separationMethodBox.setSelectedId(2, juce::dontSendNotification);
@@ -158,6 +158,7 @@ VocalWorkspaceScreen::VocalWorkspaceScreen(IAppController& ctrl)
     toneContent_.addAndMakeVisible(macroPanel);
     toneContent_.addAndMakeVisible(renderPanel);
     editContent_.addAndMakeVisible(gainRider_);
+    editContent_.addAndMakeVisible(dereverb_);
     diagnoseContent_.addAndMakeVisible(preflight_);
     editContent_.addAndMakeVisible(comping_);
     diagnoseContent_.addAndMakeVisible(pitchAccuracy_);
@@ -248,6 +249,7 @@ std::vector<std::pair<std::string, PanelCard*>> VocalWorkspaceScreen::dockableCa
             {"hooks", &hookPanel},             {"strategy", &strategyPanel},
             {"analysis", &analysisPanel},      {"macros", &macroPanel},
             {"render", &renderPanel},          {"gain_rider", &gainRider_},
+            {"dereverb", &dereverb_},
             {"preflight", &preflight_},        {"comping", &comping_},
             {"pitch_accuracy", &pitchAccuracy_}};
 }
@@ -371,7 +373,8 @@ void VocalWorkspaceScreen::layoutContent()
         content.setSize(w, juce::jmax(0, y - gap));
     };
     layoutTab(editContent_, {{&pitchEditor_, "pitch_editor", 340}, {&wordClipGain_, "word_clip_gain", 230},
-                             {&gainRider_, "gain_rider", 150}, {&comping_, "comping", 180},
+                             {&gainRider_, "gain_rider", 150}, {&dereverb_, "dereverb", 110},
+                             {&comping_, "comping", 180},
                              {&takeAlignment_, "take_alignment", 210}, {&vocalHarmony_, "vocal_harmony", 170}});
     // 300 fits the 6 masking cells at their 30px floor plus the collision strip.
     layoutTab(diagnoseContent_,

@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Settings/LlmProviderPanel.cpp
 #include "LlmProviderPanel.h"
+#include "../../JsonSchemaKeys.h"
 #include "../../settings/OnlineSettings.h"
 #include "../shared/ServiceErrorHint.h"
 #include <khensu/common/AppPaths.h>
@@ -12,7 +13,7 @@ namespace apif = api::fields;
 juce::String LlmProviderPanel::formatReport(const juce::var& report)
 {
     juce::String out;
-    const auto chat = report[apif::ProvidersResponse::active]["chat"];
+    const auto chat = report[apif::ProvidersResponse::active][khensu::json_keys::prefs::chat];
     const juce::String provider = chat[apif::ActiveProviderInfo::provider].toString();
     const juce::String choice = report[apif::ProvidersResponse::choice].toString();
     if (provider.isEmpty()) {
@@ -157,7 +158,11 @@ void LlmProviderPanel::refresh(bool reprobe)
             self->detectButton_.setEnabled(true);
             // Machine-wide state, not session-scoped: no epoch check needed.
             if (result.is_err()) {
-                self->reportLabel_.setText(TRANS("Could not ask the service: ") + serviceErrorLine(result.error()),
+                // The message without the shared remedy: that one says "press
+                // Retry", and this card's button is Detect local models (AUD-UI-003).
+                self->reportLabel_.setText(TRANS("Could not ask the service: ")
+                                               + classifyServiceError(result.error()).message + "  "
+                                               + TRANS("Press Detect local models to try again."),
                                            juce::dontSendNotification);
                 return;
             }

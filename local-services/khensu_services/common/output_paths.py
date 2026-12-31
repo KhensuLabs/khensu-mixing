@@ -8,6 +8,8 @@ are allowed under:
   - the user's home directory (Desktop/Documents/Downloads/AppData all live here)
   - the system temp directory
   - the source file's own directory (renders next to the session audio)
+  - the desktop's generated-files folder (``config.generated_files_roots()``;
+    it is under the home directory unless the user chose another drive)
 
 and never (AUDIT-023):
 
@@ -39,13 +41,19 @@ from khensu_services.common.errors import conflict, forbidden_path, invalid_inpu
 
 from khensu_services.common.local_paths import is_network_path, require_local_path
 
-# Extensions no writer here ever produces and that execute or auto-load when
-# placed in the right directory. A defence in depth under the per-writer
-# allowlists, for writers that derive a name rather than allowlisting.
-_FORBIDDEN_OUTPUT_EXTS = frozenset({
-    ".pth", ".py", ".pyw", ".pyc", ".pyd", ".exe", ".dll", ".com", ".scr", ".cpl",
-    ".msi", ".sys", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse",
-    ".wsf", ".wsh", ".hta", ".lnk", ".url", ".reg", ".inf", ".ini", ".sh",
+# Audit L-7: explicit output-extension allowlist (defense in depth under the
+# per-writer allowlists). Unknown, empty, or executable extensions are rejected
+# with 403 before any file is written.
+_ALLOWED_OUTPUT_EXTS = frozenset({
+    # Audio formats
+    ".wav", ".wave", ".flac", ".aiff", ".aif", ".ogg", ".mp3", ".m4a", ".aac", ".opus",
+    # MIDI / DAW / lyrics
+    ".mid", ".midi", ".rpp", ".lrc",
+    # Reports, data, images, packages, album DDP/CUE, provenance sidecars
+    ".json", ".csv", ".pdf", ".html", ".htm", ".txt", ".md", ".xml",
+    ".png", ".svg", ".zip", ".c2pa", ".cue", ".dat",
+    # Session bundles (collab/bundle.py BUNDLE_EXT)
+    ".khensu",
 })
 
 
@@ -84,6 +92,10 @@ def allowed_output_roots(source_path: str | None = None) -> list[Path]:
             roots.append(Path(source_path).resolve().parent)
         except OSError:
             pass
+    from khensu_services.common.config import generated_files_roots
+    for root in generated_files_roots():
+        if not is_network_path(str(root)) and root not in roots:
+            roots.append(root)
     return roots
 
 
@@ -105,8 +117,9 @@ def validate_output_path(output_path: str, source_path: str | None = None) -> Pa
         # stream, which would sidestep the extension checks below.
         forbidden_path(f"Output path names an alternate data stream: {output_path}")
     # Windows drops trailing dots/spaces, so "x.pth." is written as "x.pth".
-    if os.path.splitext(output_path.rstrip(" ."))[1].lower() in _FORBIDDEN_OUTPUT_EXTS:
-        forbidden_path(f"Output path has a forbidden file type: {output_path}")
+    ext = os.path.splitext(output_path.rstrip(" ."))[1].lower()
+    if ext not in _ALLOWED_OUTPUT_EXTS:
+        forbidden_path(f"Output path has an unsupported file type: {output_path}")
     resolved = Path(output_path).resolve()
     if _inside_config_dir(resolved):
         forbidden_path(f"Output path inside the service configuration directory: {output_path}")
@@ -119,6 +132,23 @@ def validate_output_path(output_path: str, source_path: str | None = None) -> Pa
             continue
 
     forbidden_path(f"Output path outside allowed directories: {output_path}")
+
+
+def validate_output_dir(output_dir: str, source_path: str | None = None) -> Path:
+    """Return the resolved output folder, or raise 403 when it is outside the
+    allowed roots or inside the configuration directory. For writers that
+    choose their own file names inside a caller's folder (stem separation)."""
+    require_local_path(output_dir, "Output folder")
+    resolved = Path(output_dir).resolve()
+    if _inside_config_dir(resolved):
+        forbidden_path(f"Output folder inside the service configuration directory: {output_dir}")
+    for root in allowed_output_roots(source_path):
+        try:
+            resolved.relative_to(root)
+            return resolved
+        except ValueError:
+            continue
+    forbidden_path(f"Output folder outside allowed directories: {output_dir}")
 
 
 def require_output_extension(output_path: str, allowed: tuple[str, ...]) -> None:

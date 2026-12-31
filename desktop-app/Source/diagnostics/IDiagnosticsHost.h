@@ -51,7 +51,7 @@ class IDiagnosticsHost {
     /// 2 running, 3 gave up) - the gate log follows it (RUN-14).
     virtual int serviceStatusForDiagnostics() const = 0;
     /// Starts a throwaway session on `audio`; false if it could not start.
-    virtual bool startDiagnosticSession(const juce::File& audio) = 0;
+    virtual bool startDiagnosticSession(const juce::File& audio, const juce::String& genreId) = 0;
     /// Deletes the active session and its derived data, then calls `done`.
     virtual void deleteDiagnosticSession(std::function<void()> done) = 0;
 
@@ -77,6 +77,15 @@ class IDiagnosticsHost {
     /// Fixes the top open issue through the issue queue (CON-1 / WF-1), as the
     /// F key does; `done` gets the render result.
     virtual void fixTopIssueForDiagnostics(std::function<void(bool ok, juce::String message)> done) = 0;
+    /// AUD-UX-002: the result card of the fix in the current version, held
+    /// against the file itself. `problem` says what does not agree: the card
+    /// is missing, its After is not what measuring the render again gives, or
+    /// an issue the check still raises is not open. Measures on this thread.
+    struct FixCardCheck {
+        juce::String line;    ///< what the card says, for the log
+        juce::String problem; ///< empty = the card is right
+    };
+    virtual FixCardCheck checkFixCardForDiagnostics() = 0;
     /// The Dashboard expanded on its "All" tab, laid out, and its group cards
     /// (CON-2..8) by id - each is captured on its own (21b-card-<id>.png).
     virtual std::vector<std::pair<juce::String, juce::Component*>> dashboardCardsForDiagnostics() = 0;
@@ -92,6 +101,20 @@ class IDiagnosticsHost {
     virtual void dropIntoIntakeForDiagnostics(const juce::File& audio) = 0;
     /// Intake's Create Session is enabled (its first file is analysed).
     virtual bool intakeReadyForDiagnostics() const = 0;
+
+    /// AUD-CI-002 / UI reach: a dialog or overlay the harness opens itself,
+    /// captures and closes - the first-run setup, the keyboard help, the
+    /// command palette, the reference ritual... `open` returns false when it
+    /// cannot be shown now (it needs a session and there is none).
+    struct Overlay {
+        juce::String shotName;
+        std::function<bool()> open;
+        /// How the host closes it, at once. The harness cannot see an overlay
+        /// that is a plain child component as a dialog, and a dialog's own
+        /// close may be deferred, so every overlay gives one (AUD-CI-002).
+        std::function<void()> close = {};
+    };
+    virtual std::vector<Overlay> diagnosticOverlays() = 0;
 };
 
 } // namespace khensu

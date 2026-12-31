@@ -301,3 +301,38 @@ TEST_CASE("SpectralAnalyzer: a file shorter than one FFT frame keeps the same un
     CHECK(shortR1.fft_mid_magnitudes.size() == 2048);
     CHECK(shortR1.fft_mid_magnitudes[static_cast<size_t>(1000.0 / (fs / 4096.0))] > -40.0f);
 }
+
+// AUD-DSP-001: one signal, synthesised at three sample rates, must read one
+// tilt. Six equal tones per octave fill the octaves from 31.5 Hz to 8 kHz and
+// the 16 kHz octave sits 40 dB lower (a band-limited master). With one
+// 4096-point transform the bottom octave had no bin at 192 kHz and left the
+// fit, which moved the slope by about half a dB/octave.
+TEST_CASE("Spectral tilt does not depend on the sample rate", "[spectral][audit]")
+{
+    auto tiltAt = [](double sampleRate) {
+        const double kTwoPi = 6.283185307179586;
+        const int n = static_cast<int>(sampleRate * 4.0);
+        std::vector<float> signal(static_cast<size_t>(n), 0.0f);
+        const double lowestEdge = 31.5 / std::sqrt(2.0);
+        for (int t = 0; t < 60; ++t) {
+            const double hz = lowestEdge * std::pow(2.0, (static_cast<double>(t) + 0.5) / 6.0);
+            if (hz >= 20000.0) break;
+            const double amp = (t < 54 ? 1.0 : 0.01) * 0.01;
+            const double phase = 2.399963 * static_cast<double>(t); // golden-angle steps: no aligned peaks
+            const double step = kTwoPi * hz / sampleRate;
+            for (int i = 0; i < n; ++i)
+                signal[static_cast<size_t>(i)] += static_cast<float>(amp * std::sin(step * static_cast<double>(i) + phase));
+        }
+        khensu::SpectralAnalyzer analyzer;
+        analyzer.reset(sampleRate, 1);
+        const float* channels[] = {signal.data()};
+        analyzer.process(channels, 1, n);
+        return analyzer.getResult().tilt_db_per_octave;
+    };
+    const float at44 = tiltAt(44100.0);
+    const float at96 = tiltAt(96000.0);
+    const float at192 = tiltAt(192000.0);
+    CHECK(at44 < -1.0f); // the quiet top octave tilts the fit down
+    CHECK_THAT(at96, Catch::Matchers::WithinAbs(at44, 0.2f));
+    CHECK_THAT(at192, Catch::Matchers::WithinAbs(at44, 0.2f));
+}

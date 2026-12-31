@@ -163,8 +163,14 @@ TEST_CASE("DynamicsRecommender", "[dynamics]")
         REQUIRE(findings.size() == 1);
         const auto& p = findings[0].suggested_parameters;
         REQUIRE(p.count("upexp_threshold_db") == 1);
-        CHECK_THAT(p.at("upexp_threshold_db"), WithinAbs(-3.0f, 0.001f)); // halfway from peak to RMS
+        CHECK_THAT(p.at("upexp_threshold_db"), WithinAbs(-5.0f, 0.001f)); // TD-13: the RMS level (peak - crest)
         CHECK_THAT(p.at("upexp_ratio"), WithinAbs(DynamicsRecommender::kUpwardExpansionRatio, 1e-6f));
+        // TD-13: the crest gain the render must reach - the gap to the floor
+        // plus the margin.
+        REQUIRE(p.count("upexp_crest_gain_db") == 1);
+        const float gap = DynamicsRecommender::overCompressedFloorDb(genre) - 4.0f;
+        CHECK_THAT(p.at("upexp_crest_gain_db"),
+                   WithinAbs(gap + DynamicsRecommender::kUpwardExpansionCrestMarginDb, 0.001f));
     }
 
     SECTION("an on-target hyperpop master is not over_compressed (AUDIT-070)")

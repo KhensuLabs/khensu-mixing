@@ -13,10 +13,13 @@
 namespace khensu::service_status {
 
 /// The short state, e.g. for the sidebar row: "Analysis engine: starting...".
-inline juce::String stateLine(PythonStatus status, int restartAttempt = 0)
+/// `busy`: running, but working too hard to answer a status check in time
+/// (AUD-CONC-001) - never worded as "starting".
+inline juce::String stateLine(PythonStatus status, int restartAttempt = 0, bool busy = false)
 {
     switch (status) {
-    case PythonStatus::Running: return TRANS("Analysis engine: running");
+    case PythonStatus::Running:
+        return busy ? TRANS("Analysis engine: busy") : TRANS("Analysis engine: running");
     case PythonStatus::GaveUp: return TRANS("Analysis engine: unavailable");
     case PythonStatus::Starting:
         return restartAttempt > 0
@@ -29,10 +32,10 @@ inline juce::String stateLine(PythonStatus status, int restartAttempt = 0)
 
 /// The same state in two words, for a header where the full line would be
 /// ellipsized (UX2-3): "Engine running", "Engine starting...".
-inline juce::String shortStateLine(PythonStatus status)
+inline juce::String shortStateLine(PythonStatus status, bool busy = false)
 {
     switch (status) {
-    case PythonStatus::Running: return TRANS("Engine running");
+    case PythonStatus::Running: return busy ? TRANS("Engine busy") : TRANS("Engine running");
     case PythonStatus::GaveUp: return TRANS("Engine unavailable");
     case PythonStatus::Starting: return TRANS("Engine starting...");
     case PythonStatus::Stopped: break;
@@ -90,6 +93,13 @@ inline bool deepPassOffersRerun(DeepPassState state) noexcept
 inline juce::String waitingPlaceholder()
 {
     return TRANS("Waiting for the analysis engine - this fills in once it is running.");
+}
+
+/// What a panel shows when a request ran out of time on an engine that is
+/// running: it is occupied, and asking again will work.
+inline juce::String busyPlaceholder()
+{
+    return TRANS("The analysis engine is busy with other work - this fills in when it is free.");
 }
 
 } // namespace khensu::service_status

@@ -15,7 +15,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "local-services"))
 
-from khensu_services.evaluation.corpus_schema import CorpusItem, validate_split  # noqa: E402
+from khensu_services.evaluation.corpus_schema import (
+    CorpusItem,
+    validate_split,
+)
 
 
 def main(argv: list[str]) -> int:

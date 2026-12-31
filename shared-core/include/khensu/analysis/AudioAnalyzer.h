@@ -2,6 +2,7 @@
 #include <khensu/analysis/AnalysisResult.h>
 #include <khensu/session/AudioFileRef.h>
 #include <khensu/common/Result.h>
+#include <functional>
 #include <string>
 
 namespace khensu {
@@ -17,7 +18,8 @@ class AudioAnalyzer {
 
     /// Analyze the file referenced by fileRef.
     /// sessionId and fileRef.id are copied into the returned AnalysisResult.
-    Result<AnalysisResult> analyze(const AudioFileRef& fileRef, const std::string& sessionId = "");
+    Result<AnalysisResult> analyze(const AudioFileRef& fileRef, const std::string& sessionId = "",
+                                   const std::function<bool()>& shouldCancel = {});
 
   private:
     static constexpr int kReadBlockSize = 4096;

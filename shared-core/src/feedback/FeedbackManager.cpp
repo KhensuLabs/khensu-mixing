@@ -57,10 +57,11 @@ struct FeedbackManager::Impl {
 
     void provision(SQLite::Database& db)
     {
+        db.exec("PRAGMA busy_timeout=5000");      // first: WAL switch needs a write lock
+        db.exec("PRAGMA foreign_keys=ON");
         db.exec("PRAGMA journal_mode=WAL");
         db.exec("PRAGMA synchronous=NORMAL");     // WAL mode: NORMAL is safe and fast
         db.exec("PRAGMA wal_autocheckpoint=200"); // checkpoint every 200 pages (~1.5 MB)
-        db.exec("PRAGMA busy_timeout=5000");
         // ENG-8: the store's tables come from the migration chain itself -
         // 008 recommendation_feedback, 009 parameter_overrides, 010
         // recommendation_prefs (NOT `user_preferences`: on khensu.db that is
@@ -197,32 +198,23 @@ Result<void> FeedbackManager::recordActedOn(const std::string& recommendation_id
     try {
         const std::string now = juce::Time::getCurrentTime().toISO8601(true).toStdString();
 
-        // Check whether a row already exists for this recommendation_id.
-        SQLite::Statement check(impl_->database(), "SELECT id FROM recommendation_feedback WHERE recommendation_id = ?");
-        check.bind(1, recommendation_id);
-
-        if (check.executeStep()) {
-            SQLite::Statement upd(impl_->database(), "UPDATE recommendation_feedback "
-                                             "SET acted_on=?, feedback_note=?, updated_at=? "
-                                             "WHERE recommendation_id=?");
-            upd.bind(1, acted_on ? 1 : 0);
-            upd.bind(2, note);
-            upd.bind(3, now);
-            upd.bind(4, recommendation_id);
-            upd.exec();
-        } else {
-            const std::string id = juce::Uuid().toString().toStdString();
-            SQLite::Statement ins(impl_->database(), "INSERT INTO recommendation_feedback "
-                                             "(id, recommendation_id, acted_on, feedback_note, created_at, updated_at) "
-                                             "VALUES (?,?,?,?,?,?)");
-            ins.bind(1, id);
-            ins.bind(2, recommendation_id);
-            ins.bind(3, acted_on ? 1 : 0);
-            ins.bind(4, note);
-            ins.bind(5, now);
-            ins.bind(6, now);
-            ins.exec();
-        }
+        // Atomic upsert (matches Python feedback/db.py) so concurrent desktop
+        // and service writes cannot race on UNIQUE(recommendation_id).
+        const std::string id = juce::Uuid().toString().toStdString();
+        SQLite::Statement stmt(impl_->database(),
+                               "INSERT INTO recommendation_feedback "
+                               "(id, recommendation_id, acted_on, feedback_note, created_at, updated_at) "
+                               "VALUES (?,?,?,?,?,?) "
+                               "ON CONFLICT(recommendation_id) DO UPDATE SET "
+                               "acted_on=excluded.acted_on, feedback_note=excluded.feedback_note, "
+                               "updated_at=excluded.updated_at");
+        stmt.bind(1, id);
+        stmt.bind(2, recommendation_id);
+        stmt.bind(3, acted_on ? 1 : 0);
+        stmt.bind(4, note);
+        stmt.bind(5, now);
+        stmt.bind(6, now);
+        stmt.exec();
 
         return Result<void>::ok();
     } catch (const std::exception& e) {

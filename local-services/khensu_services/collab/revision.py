@@ -171,9 +171,11 @@ def normalize_findings(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def load_stored_result(result_id: str, db_path: str) -> dict[str, Any] | None:
     """One analysis_results row (written by the desktop) as metrics."""
+    from pathlib import Path
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    except sqlite3.Error:
+        uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+    except (OSError, ValueError, sqlite3.Error):
         return None
     try:
         conn.row_factory = sqlite3.Row

@@ -30,6 +30,19 @@ class AgentApi : public virtual BridgeTransport {
     khensu::Result<juce::String, BridgeError> startAgentMixJob(const AgentMixOptions& options);
     /// GET /agent/mix/{id}: status, live progress (step log) and the result.
     khensu::Result<juce::var, BridgeError> getAgentMixJobStatus(const juce::String& jobId);
+    struct AutopilotOptions {
+        int level = 1;
+        juce::String filePath;  ///< level 1: the version to measure
+        juce::String sessionId;
+        juce::String planId;    ///< levels 3-4: the plan being confirmed
+        bool confirmed = false;
+    };
+    /// POST /daw/autopilot/run: one autopilot level (AutopilotRunResponse).
+    /// Levels 3-4 return a plan unless `confirmed`, which applies `planId`.
+    khensu::Result<juce::var, BridgeError> runAutopilot(const AutopilotOptions& options);
+    /// GET /daw/autopilot/levels: the level in Settings (the ceiling), the
+    /// level that runs by default.
+    khensu::Result<juce::var, BridgeError> autopilotLevels();
     /// GET /agent/sessions?limit=N (AUTO-5): the sessions in khensu.db, most
     /// recently updated first, each with its file paths (AgentSessionsResponse).
     khensu::Result<juce::var, BridgeError> listAgentSessions(int limit = 100);

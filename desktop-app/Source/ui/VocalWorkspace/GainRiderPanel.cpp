@@ -127,7 +127,7 @@ void GainRiderPanel::renderRide()
         body->setProperty(af::GainRiderRequest::target_rms_db, -18.0f);
         body->setProperty(af::GainRiderRequest::render, true);
         body->setProperty(af::GainRiderRequest::output_path, outPath); // fresh name per render (UIX-11)
-        auto result = bridge.postAnalyzeJson("/analyze/gain_rider", juce::var(body.get()));
+        auto result = bridge.postAnalyzeJson(khensu::api::routes::post_analyze_gain_rider.path, juce::var(body.get()));
         postIfCurrent(self, work, [result, scope, sessionId, target](GainRiderPanel& panel) {
             if (result.is_err()) {
                 panel.statusLabel_.setText(TRANS("Render failed: ") + serviceErrorLine(result.error()),

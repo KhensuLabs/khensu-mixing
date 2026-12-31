@@ -29,10 +29,12 @@ the feature-distance ranker.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -326,6 +328,55 @@ def features_for_file(path: str) -> np.ndarray | None:
             _feat_cache.pop(next(iter(_feat_cache)))
         _feat_cache[key] = v
     return v
+
+
+WAIT_STEP_S = 30.0
+WAIT_STEPS = 20
+
+
+class Ahead:
+    """A track's features being computed on another worker (:func:`start_ahead`)."""
+
+    def __init__(self, future: Any | None) -> None:
+        self._future = future
+
+    def settle(self, waiting: Callable[[int], None] = lambda n: None) -> None:
+        """Wait for the features, or take the work back when no worker had
+        started on it: the caller then computes them itself, so a full pool
+        can never be waited on by the jobs that fill it.
+
+        ``waiting(n)`` is called every ``WAIT_STEP_S`` of the wait, at most
+        ``WAIT_STEPS`` times. On a disk that other programs keep busy the
+        model took over two minutes to read, and the desktop gives a job up
+        after 120 s without news; a load that is truly stuck falls silent
+        and is still given up."""
+        if self._future is None or self._future.cancel():
+            return
+        for n in range(1, WAIT_STEPS + 1):
+            if self._future in concurrent.futures.wait([self._future], timeout=WAIT_STEP_S).done:
+                break
+            waiting(n)
+        try:
+            self._future.result()
+        except Exception:  # noqa: BLE001 - predict_file tries, and reports, again
+            _log.debug("genre features ahead of time failed", exc_info=True)
+
+
+def start_ahead(path: str) -> Ahead:
+    """Start :func:`features_for_file` beside the analysis that will need it.
+
+    Loading CLAP (torch, transformers, 2 GB of weights) took 20 to 120 s of a
+    cold deep pass, all of it after the DSP stages that do not depend on it
+    (AUD-PERF-001). The model is loaded either way, so this moves the work
+    and adds none. ``predict_file`` finds the features in the cache."""
+    if not available():
+        return Ahead(None)
+    from khensu_services.common.executors import dsp_executor
+
+    try:
+        return Ahead(dsp_executor.submit(features_for_file, path))
+    except RuntimeError:            # the pools are shutting down
+        return Ahead(None)
 
 
 def predict_file(path: str, top_k: int = 5, *, personal: bool = True) -> dict[str, Any] | None:

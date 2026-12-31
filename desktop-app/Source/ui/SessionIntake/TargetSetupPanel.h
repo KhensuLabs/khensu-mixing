@@ -55,6 +55,10 @@ class TargetSetupPanel final : public juce::Component {
     /// (PlaybackIntentTargets.h compares them).
     static std::string playbackIntentIdForComboId(int comboId);
 
+    /// Selects the intent-combo item for a playback-intent id; false (and no
+    /// change) for an id the combo does not offer.
+    bool selectPlaybackIntent(const std::string& intentId);
+
   private:
     bool genreStatedByUser_ = false;
     bool fillingFromAnalysis_ = false;
@@ -94,6 +98,9 @@ class TargetSetupPanel final : public juce::Component {
 
     juce::Label intentLabel;
     juce::ComboBox intentCombo;
+    // AUD-WIRE-001: mix or master decides how far a one-click EQ fix may move.
+    juce::Label materialLabel;
+    juce::ComboBox materialCombo;
 
     juce::Label hookLabel;
     juce::Slider hookSlider{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};

@@ -42,7 +42,6 @@ def _mel_project(spec: np.ndarray, sr: int, n_fft: int) -> np.ndarray:
 def extract_forensic_features(y: np.ndarray, sr: int) -> np.ndarray:
     """Return the (N_CHANNELS, N_MELS, n_frames) forensic feature tensor."""
     import librosa
-    from scipy.ndimage import median_filter
 
     y = np.asarray(y, dtype=np.float32)
     if sr != _SR and y.size > 0:
@@ -55,11 +54,11 @@ def extract_forensic_features(y: np.ndarray, sr: int) -> np.ndarray:
     n_frames = S.shape[1]
 
     # HPSS on the magnitude spectrogram.
-    from khensu_services.analysis._shared_analysis import hpss  # kernel-clamped (short clips)
+    from khensu_services.analysis._shared_analysis import hpss, median_filter_axis
     H, P = hpss(S)
 
     # Codec residual: detail above a frequency-smoothed floor.
-    smooth = median_filter(S, size=(9, 1))
+    smooth = median_filter_axis(S, 9, axis=0)
     residual = np.maximum(S - smooth, 0.0) + 1e-9
 
     # Per-frame spectral flatness, broadcast across the band axis.

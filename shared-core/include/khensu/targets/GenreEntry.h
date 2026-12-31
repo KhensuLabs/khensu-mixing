@@ -25,6 +25,13 @@ struct GenreEntry {
     float lra_range_min = 5.0f;
     float lra_range_max = 10.0f;
     float true_peak_max = -1.0f;
+    /// Set by UserPreferenceModel::adapt (AUD-FALSE-001): the loudness
+    /// offset learned from the user's choices that the window above already
+    /// includes, and the genre's own window before it. Zero / unset for an
+    /// entry straight from the genre table.
+    float learned_lufs_offset = 0.0f;
+    float genre_lufs_range_min = 0.0f;
+    float genre_lufs_range_max = 0.0f;
 
     // --- Spectral ---
     float spectral_centroid_hz = 3000.0f;

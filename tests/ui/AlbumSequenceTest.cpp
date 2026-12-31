@@ -67,7 +67,7 @@ TEST_CASE("Album sequence: reorder, remove, trims and validation", "[album]")
 
 TEST_CASE("Album master bridge: plan / start bodies and status parsing", "[album]")
 {
-    FakeApplyChainServer server(19891);
+    FakeApplyChainServer server;
     server.setResponse("POST /album/master/plan", {200, R"({"total_msf":"00:12:00","tracks":[],"warnings":[]})"});
     server.setResponse("POST /album/master/start", {200, R"({"job_id":"job-album","total":2,"output_dir":"Z:/m"})"});
     server.setResponse("GET /album/master/status/job-album",

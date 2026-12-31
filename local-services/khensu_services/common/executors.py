@@ -22,7 +22,9 @@ routers dispatch them to small, bounded ``ThreadPoolExecutor`` pools:
   Never put decode/DSP work here - the pool is only fast because nothing on
   it is slow.
 * ``separation_executor`` (1 worker) - Demucs/HPSS stem separation, one pass
-  at a time.
+  at a time. Its thread only waits: separation, and every render, runs in a
+  worker process (``common.worker_process``), because Python code on a thread
+  here holds the interpreter lock the event loop needs (AUD-CONC-001).
 * ``llm_executor`` (4 workers) - LLM/copilot provider calls (chat, explain,
   mixer-chain generation). Network/model latency is unbounded from our side
   (a cloud call can sit for its full timeout, a local model can take minutes),
@@ -175,3 +177,5 @@ def shutdown_executors() -> None:
     """
     for ex in ALL_EXECUTORS:
         ex.shutdown(wait=False, cancel_futures=True)
+    from khensu_services.common import worker_process
+    worker_process.shutdown()

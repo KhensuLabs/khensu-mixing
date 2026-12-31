@@ -38,6 +38,7 @@ class GrowableDelayLine {
         channels_ = juce::jmax(1, channels);
         releaseAll();
         active_ = makeLine(juce::jmax(1, capacitySamples)).release();
+        activeCap_.store(active_->capacity, std::memory_order_release);
         reserved_.store(active_->capacity, std::memory_order_release);
     }
 
@@ -82,11 +83,12 @@ class GrowableDelayLine {
             if (active_ != nullptr) carryHistory(*active_, *next);
             retired_.store(active_, std::memory_order_release);
             active_ = next;
+            activeCap_.store(active_->capacity, std::memory_order_release);
         }
     }
 
-    /// Capacity of the line the audio thread is using now.
-    int activeCapacity() const noexcept { return active_ != nullptr ? active_->capacity : 0; }
+    /// Capacity of the line the audio thread is using now (atomic, Audit L-10).
+    int activeCapacity() const noexcept { return activeCap_.load(std::memory_order_acquire); }
 
     /// Delays `samples` in place on `channel` by `delay` samples (clamped to
     /// the active capacity).
@@ -195,6 +197,7 @@ class GrowableDelayLine {
         delete retired_.exchange(nullptr, std::memory_order_acq_rel);
         delete active_;
         active_ = nullptr;
+        activeCap_.store(0, std::memory_order_release);
         reserved_.store(0, std::memory_order_release);
     }
 
@@ -204,6 +207,7 @@ class GrowableDelayLine {
     Box* active_ = nullptr; // audio thread (and prepare)
     std::atomic<Box*> pending_{nullptr};
     std::atomic<Box*> retired_{nullptr};
+    std::atomic<int> activeCap_{0};
     std::atomic<int> reserved_{0};
 };
 

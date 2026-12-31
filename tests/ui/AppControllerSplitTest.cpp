@@ -55,9 +55,18 @@ TEST_CASE("ServiceHealthMonitor leaves a busy but listening service alone", "[sp
 {
     ServiceHealthMonitor m;
     m.onHealthResult(true, true, false, false);
-    for (int i = 0; i < 3 * ServiceHealthMonitor::kWedgedProbes; ++i) {
+    // AUD-CONC-001: late answers from a working engine are "busy", still
+    // Running, for about two minutes; after that it is not answering.
+    for (int i = 0; i < ServiceHealthMonitor::kBusyProbes + 6; ++i) {
         const auto d = m.onHealthResult(false, true, false, false, /*portListening*/ true);
-        CHECK(d.status == ServiceHealthMonitor::Status::Starting);
+        if (i < ServiceHealthMonitor::kBusyProbes) {
+            CHECK(d.status == ServiceHealthMonitor::Status::Running);
+            CHECK(d.busy);
+            CHECK_FALSE(d.reanalyze);
+        } else {
+            CHECK(d.status == ServiceHealthMonitor::Status::Starting);
+            CHECK_FALSE(d.busy);
+        }
         CHECK_FALSE(d.restartWedged);
     }
     // A listener coming back resets the count.

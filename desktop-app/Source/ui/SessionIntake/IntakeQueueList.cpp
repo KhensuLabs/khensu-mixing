@@ -70,6 +70,12 @@ struct IntakeQueueList::Row final : public juce::Component {
         g.drawText(juce::CharPointer_UTF8("\xe2\x8b\x80\xe2\x8b\x80"), b.removeFromLeft(26.0f).reduced(4.0f, 0.0f),
                    juce::Justification::centred, false);
 
+        // Cover art, once it is loaded
+        if (const auto art = owner_.getThumbnail(index_); art.isValid()) {
+            artwork::paintRoundedThumbnail(g, art, b.removeFromLeft(40.0f).withSizeKeepingCentre(40.0f, 40.0f));
+            b.removeFromLeft(6.0f);
+        }
+
         // Format badge
         auto badge = b.removeFromLeft(44.0f).reduced(2.0f, 14.0f);
         g.setColour(KhensuTheme::bgOverlay);
@@ -131,8 +137,11 @@ struct IntakeQueueList::Row final : public juce::Component {
     }};
 };
 
-IntakeQueueList::IntakeQueueList()
+IntakeQueueList::IntakeQueueList(IBackgroundWork& work) : thumbnails_(work, 80)
 {
+    thumbnails_.onChange = [this] {
+        for (auto& row : rows_) row->repaint();
+    };
     addAndMakeVisible(viewport_);
     viewport_.setViewedComponent(&content_, false);
     viewport_.setScrollBarsShown(true, false);
@@ -149,17 +158,24 @@ void IntakeQueueList::setFiles(const std::vector<AudioFileRef>& files)
 
 void IntakeQueueList::setFilesAndPreserveStatus(const std::vector<AudioFileRef>& files)
 {
-    std::vector<Status> oldStatus = std::move(status_);
+    // A status belongs to its file, not to its row: match each new entry to
+    // the old list by path, so a reorder or a removal keeps "Done" on the
+    // file that is done. An old entry is used once (the same path queued
+    // twice keeps two statuses).
+    const std::vector<AudioFileRef> oldFiles = std::move(files_);
+    const std::vector<Status> oldStatus = std::move(status_);
+    std::vector<bool> used(oldFiles.size(), false);
     setFiles(files);
     for (size_t i = 0; i < files_.size(); ++i) {
-        // Try to preserve status for files that existed before.
-        for (size_t j = 0; j < oldStatus.size(); ++j) {
-            if (files_[i].path == files[j].path) {
+        for (size_t j = 0; j < oldFiles.size() && j < oldStatus.size(); ++j) {
+            if (!used[j] && files_[i].path == oldFiles[j].path) {
                 status_[i] = oldStatus[j];
+                used[j] = true;
                 break;
             }
         }
     }
+    for (auto& row : rows_) row->repaint();
 }
 
 void IntakeQueueList::setStatus(int row, Status status)
@@ -184,6 +200,9 @@ void IntakeQueueList::clear()
 
 void IntakeQueueList::rebuildRows()
 {
+    juce::StringArray paths;
+    for (const auto& file : files_) paths.add(juce::String(file.path));
+    thumbnails_.setFiles(paths);
     rows_.clear();
     content_.removeAllChildren();
     for (size_t i = 0; i < files_.size(); ++i) {

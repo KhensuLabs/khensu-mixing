@@ -75,6 +75,22 @@ struct OnboardingPlan {
         return {};
     }
 
+    /// AUD-FEAT-002: the session playback intent (CreativeTarget::playback_intent,
+    /// PlaybackIntentTargets.h) a finished onboarding pre-selects on Intake.
+    /// That is where the platform's loudness and true-peak numbers take
+    /// effect: the loudness findings read the intent, and Export reads the
+    /// platform (exportTargetIdForPlatformName). The streaming services share
+    /// the "streaming" intent; their own numbers apply at delivery.
+    static juce::String playbackIntentIdForPlatformName(const juce::String& name)
+    {
+        if (name == platformName(Platform::Club)) return "club";
+        if (name == platformName(Platform::Broadcast)) return "broadcast";
+        if (name == platformName(Platform::Streaming) || name == platformName(Platform::AppleMusic) ||
+            name == platformName(Platform::YouTube))
+            return "streaming";
+        return {};
+    }
+
     static juce::String platformName(Platform p)
     {
         switch (p) {

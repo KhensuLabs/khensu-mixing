@@ -19,6 +19,18 @@ TEST_CASE("Headless CLI: only --analyze / --targets select headless mode", "[hea
     CHECK_FALSE(headless::isHeadlessRequest(juce::StringArray{"song.wav"}));
 }
 
+TEST_CASE("Diagnostics run in an independent app instance", "[headless]")
+{
+    CHECK(headless::isIndependentInstanceRequest(juce::StringArray{"--ui-bench=report.json"}));
+    CHECK(headless::isIndependentInstanceRequest(juce::StringArray{"--a11y-audit=report.json"}));
+    CHECK(headless::isIndependentInstanceRequest(juce::StringArray{"--screenshot=shots"}));
+    CHECK(headless::isIndependentInstanceRequest(juce::StringArray{"--soak-audio=mix.wav"}));
+    CHECK(headless::isIndependentInstanceRequest(juce::StringArray{"--write-demo-song=mix.wav"}));
+    CHECK(headless::isIndependentInstanceRequest(juce::StringArray{"--analyze", "mix.wav"}));
+    CHECK_FALSE(headless::isIndependentInstanceRequest(juce::StringArray{"--screenshot-audio=mix.wav"}));
+    CHECK_FALSE(headless::isIndependentInstanceRequest(juce::StringArray{"mix.wav"}));
+}
+
 TEST_CASE("Headless CLI: app arguments map to CLI arguments in order", "[headless]")
 {
     const juce::StringArray app{"--analyze", "C:/mixes/a b.wav", "--report", "out.html", "--fail-on", "severe"};
@@ -224,4 +236,49 @@ TEST_CASE("Headless CLI: the native master lands on the loudness target under th
     CHECK(headless::runNativeMaster(req, json, sourceTreeData()) == 2);
     src.deleteFile();
     out.deleteFile();
+}
+
+
+// AUD-FEAT-004: a 5.1 file used to fail with "the chain needs the analysis
+// engine: " and nothing after the colon.
+TEST_CASE("Headless CLI: --fix and --master refuse a surround file and name its layout", "[headless][feat004]")
+{
+    const double sr = 48000.0;
+    const int n = static_cast<int>(sr * 4.0);
+    juce::AudioBuffer<float> surround(6, n);
+    for (int ch = 0; ch < 6; ++ch)
+        for (int i = 0; i < n; ++i)
+            surround.setSample(ch, i, 0.2f * std::sin(2.0f * juce::MathConstants<float>::pi * 1000.0f *
+                                                      static_cast<float>(i) / static_cast<float>(sr)));
+    const auto in = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("khensu_feat004_51.wav");
+    in.deleteFile();
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = in.createOutputStream();
+        REQUIRE(stream != nullptr);
+        const auto options = juce::AudioFormatWriterOptions{}.withSampleRate(sr).withNumChannels(6).withBitsPerSample(24);
+        auto writer = wav.createWriterFor(stream, options);
+        REQUIRE(writer != nullptr);
+        REQUIRE(writer->writeFromAudioSampleBuffer(surround, 0, n));
+    }
+    const auto out = in.getSiblingFile("khensu_feat004_51_out.wav");
+    out.deleteFile();
+
+    for (const char* verb : {"--fix=", "--master="}) {
+        auto req = headless::parseNativeRequest(
+            juce::StringArray{juce::String(verb) + in.getFullPathName(), "--out=" + out.getFullPathName(), "--native"});
+        REQUIRE(req.error.isEmpty());
+        juce::String json;
+        const int code = juce::String(verb) == "--fix=" ? headless::runNativeFix(req, json, sourceTreeData())
+                                                        : headless::runNativeMaster(req, json, sourceTreeData());
+        INFO(json);
+        CHECK(code == 3);
+        const auto message = juce::JSON::parse(json)["error"].toString();
+        CHECK(message.contains("surround files are analysed but not rendered"));
+        CHECK(message.contains("6 channels"));
+        CHECK(message.contains("5.1"));
+        CHECK_FALSE(message.contains("analysis engine"));
+        CHECK_FALSE(out.existsAsFile());
+    }
+    in.deleteFile();
 }

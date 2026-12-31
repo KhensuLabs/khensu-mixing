@@ -15,6 +15,7 @@
 #include "LyricIntelligibilityPanel.h"
 #include "VocalRenderPanel.h"
 #include "GainRiderPanel.h"
+#include "DereverbPanel.h"
 #include "PreflightPanel.h"
 #include "CompingPanel.h"
 #include "PitchAccuracyPanel.h"
@@ -117,6 +118,7 @@ class VocalWorkspaceScreen final : public juce::Component {
     VocalMacroPanel macroPanel;
     VocalRenderPanel renderPanel;
     GainRiderPanel gainRider_;
+    DereverbPanel dereverb_;
     PreflightPanel preflight_;
     CompingPanel comping_;
     PitchAccuracyPanel pitchAccuracy_;

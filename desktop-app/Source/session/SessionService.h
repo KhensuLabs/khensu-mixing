@@ -66,7 +66,14 @@ class SessionService {
 
     /// Makes `session` the open one. Callers reset the session-scoped state
     /// FIRST (see AppController::resetSessionScopedState).
-    void adopt(Session session) { state_.session = std::make_unique<Session>(std::move(session)); }
+    void adopt(Session session)
+    {
+        // AUD-CODE-001: the log says which session the lines after it belong to.
+        juce::Logger::writeToLog("Session: opened \"" + juce::String(session.name) + "\" - "
+                                 + juce::String(static_cast<int>(session.files.size())) + " file(s)"
+                                 + (session.is_multitrack() ? ", multitrack" : ""));
+        state_.session = std::make_unique<Session>(std::move(session));
+    }
 
     // ---- Database half of starting / loading a session ----------------------
     /// Creates and saves a session holding `files`. Nothing is left behind on

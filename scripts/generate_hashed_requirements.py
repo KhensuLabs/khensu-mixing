@@ -133,6 +133,7 @@ def run_command(command: list[str], *, cwd: Path) -> str:
         cwd=cwd,
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.returncode != 0:
         stderr = result.stderr.strip()
@@ -229,7 +230,7 @@ def main() -> int:
             for profile in REQUIREMENTS_PROFILES
         }
         expected_outputs[LOCAL_SERVICES / SBOM_FILENAME] = export_runtime_sbom(uv)
-    except Exception as exc:  # pragma: no cover - surfaced directly to CLI/CI
+    except Exception as exc:  # noqa: BLE001 - pragma: no cover - surfaced directly to CLI/CI
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

@@ -1,16 +1,18 @@
-"""Background download of a newer release's installer (v1.0.0).
+"""Download of a newer release's installer, when the user asks for it.
 
-When the release check finds a newer version whose release carries an
-installer for this OS (``khensu-setup-<v>.exe`` on Windows, a ``.pkg`` on
-macOS), the installer is downloaded to ``<config dir>/updates/`` and kept only
-if it matches the SHA-256 digest GitHub publishes for the asset (and its
-size). The desktop then offers "restart to install" and runs it when the app
-closes. Nothing here runs the installer.
+The release check only reports. When the user chooses "Install now"
+in the update notice, the desktop posts ``/updates/download`` and this module
+downloads the installer for this OS (``khensu-setup-<v>.exe`` on Windows, a
+``.pkg`` on macOS) to ``<config dir>/updates/``, reporting bytes as it goes so
+the notice can show a progress bar. The file is kept only if it matches the
+SHA-256 digest GitHub publishes for the asset (and its size). A release that
+publishes no digest is not downloaded at all (AUD-SEC-001: size alone proves
+nothing). Nothing here runs the installer, and nothing downloads on its own:
+the older ``updates.auto_download`` setting is no longer read.
 
-Gating: the same toggles as the check (master + ``update_check``) plus
-settings.json ``updates.auto_download`` (default on). Redirects are followed
-only over https and only between GitHub's own hosts: the asset URL on
-github.com answers with a redirect to its storage host.
+Gating: the same toggles as the check (master + ``update_check``). Redirects
+are followed only over https and only between GitHub's own hosts: the asset
+URL on github.com answers with a redirect to its storage host.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from khensu_services.common.config import config_dir
-from khensu_services.common.online import load_settings, online_allowed
+from khensu_services.common.online import online_allowed
 
 ALLOWED_HOSTS = {
     "github.com",
@@ -34,23 +36,27 @@ ALLOWED_HOSTS = {
 MAX_BYTES = 1024 * 1024 * 1024  # an installer is ~100 MB; refuse anything absurd
 TIMEOUT_S = 60.0
 PENDING = "pending.json"
+CHUNK_BYTES = 256 * 1024       # small enough that a progress bar moves smoothly
+NO_DIGEST = "This release publishes no SHA-256 for its installer, so it cannot be checked. Get it from the release page."
 
 _lock = threading.Lock()
 _thread: threading.Thread | None = None
 _failure: dict[str, str] = {}  # version -> reason of the last failed attempt
+_progress: dict[str, Any] = {}  # {"version", "downloaded", "total"} of the running download
+_cancel = threading.Event()
+
+
+class _Cancelled(Exception):
+    pass
 
 
 def updates_dir() -> Path:  # indirection so tests can monkeypatch
     return config_dir() / "updates"
 
 
-def auto_download_allowed() -> bool:
-    if not online_allowed("update_check"):
-        return False
-    updates = load_settings().get("updates")
-    if isinstance(updates, dict) and updates.get("auto_download") is False:
-        return False
-    return True
+def download_allowed() -> bool:
+    """The online toggles the check obeys (master + ``update_check``)."""
+    return online_allowed("update_check")
 
 
 def _allowed_url(url: str) -> bool:
@@ -75,21 +81,27 @@ def _read_pending() -> dict[str, Any] | None:
 
 
 def status(version: str) -> dict[str, Any]:
-    """``{"state": none|downloading|ready|failed, "installer_path", "reason"}``
-    for the given release version."""
+    """``{"state": none|downloading|ready|failed, "installer_path", "reason",
+    "downloaded_bytes", "total_bytes"}`` for the given release version."""
+    with _lock:
+        if _thread is not None and _thread.is_alive() and _progress.get("version") == version:
+            return {"state": "downloading", "installer_path": None, "reason": None,
+                    "downloaded_bytes": int(_progress.get("downloaded") or 0),
+                    "total_bytes": _progress.get("total")}
     pending = _read_pending()
     if pending and pending.get("version") == version:
         path = Path(str(pending.get("path", "")))
         # The recorded digest was checked at download; re-check that the file
         # is still the one we verified (it may have been replaced since).
         if path.is_file() and path.parent == updates_dir() and _sha256(path) == pending.get("sha256"):
-            return {"state": "ready", "installer_path": str(path), "reason": None}
+            size = path.stat().st_size
+            return {"state": "ready", "installer_path": str(path), "reason": None,
+                    "downloaded_bytes": size, "total_bytes": size}
     with _lock:
-        if _thread is not None and _thread.is_alive():
-            return {"state": "downloading", "installer_path": None, "reason": None}
         if version in _failure:
-            return {"state": "failed", "installer_path": None, "reason": _failure[version]}
-    return {"state": "none", "installer_path": None, "reason": None}
+            return {"state": "failed", "installer_path": None, "reason": _failure[version],
+                    "downloaded_bytes": 0, "total_bytes": None}
+    return {"state": "none", "installer_path": None, "reason": None, "downloaded_bytes": 0, "total_bytes": None}
 
 
 def _client():
@@ -109,8 +121,8 @@ def _download(version: str, url: str, sha256: str | None, size: int | None) -> N
     out_dir = updates_dir()
     name = Path(urlparse(url).path).name
     try:
-        if not sha256 and not size:
-            raise ValueError("the release publishes no digest or size for its installer")
+        if not sha256:
+            raise ValueError(NO_DIGEST)
         out_dir.mkdir(parents=True, exist_ok=True)
         part = out_dir / (name + ".part")
         final = out_dir / name
@@ -119,11 +131,15 @@ def _download(version: str, url: str, sha256: str | None, size: int | None) -> N
             if resp.status_code != 200:
                 raise ValueError(f"HTTP {resp.status_code}")
             with part.open("wb") as f:
-                for chunk in resp.iter_bytes(1024 * 1024):
+                for chunk in resp.iter_bytes(CHUNK_BYTES):
+                    if _cancel.is_set():
+                        raise _Cancelled()
                     total += len(chunk)
                     if total > MAX_BYTES:
                         raise ValueError("installer larger than 1 GB")
                     f.write(chunk)
+                    with _lock:
+                        _progress["downloaded"] = total
         if size and total != size:
             raise ValueError(f"size {total} != published {size}")
         digest = _sha256(part)
@@ -139,26 +155,62 @@ def _download(version: str, url: str, sha256: str | None, size: int | None) -> N
         tmp.replace(out_dir / PENDING)
         with _lock:
             _failure.pop(version, None)
-    except Exception as exc:  # network, disk, verification - recorded, retried on a later check
+    except _Cancelled:
+        _remove_part(out_dir, name)        # the user stopped it: not a failure
+    except Exception as exc:  # network, disk, verification - recorded; the user may try again
         with _lock:
             _failure[version] = str(exc)[:200]
-        try:
-            (out_dir / (name + ".part")).unlink(missing_ok=True)
-        except OSError:
-            pass
+        _remove_part(out_dir, name)
 
 
-def ensure_downloaded(version: str, url: str, sha256: str | None, size: int | None) -> dict[str, Any]:
-    """Start the download unless it is ready or running; returns ``status``."""
+def _remove_part(out_dir: Path, name: str) -> None:
+    try:
+        (out_dir / (name + ".part")).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def start(version: str, url: str, sha256: str | None, size: int | None) -> dict[str, Any]:
+    """Start the download the user asked for, unless it is ready or running;
+    returns ``status``. Refused (``failed`` with a reason) when the online
+    toggles are off, the URL is not GitHub's, or the release has no digest."""
     global _thread
     current = status(version)
-    if current["state"] in ("ready", "downloading") or not auto_download_allowed() or not _allowed_url(url):
+    if current["state"] in ("ready", "downloading"):
         return current
+    refusal = None
+    if not download_allowed():
+        refusal = "Update checks are turned off in Settings."
+    elif not _allowed_url(url):
+        refusal = "The installer is not hosted on GitHub."
+    elif not sha256:
+        refusal = NO_DIGEST
     with _lock:
+        if refusal is not None:
+            _failure[version] = refusal
+            return {"state": "failed", "installer_path": None, "reason": refusal,
+                    "downloaded_bytes": 0, "total_bytes": None}
         if _thread is not None and _thread.is_alive():
-            return {"state": "downloading", "installer_path": None, "reason": None}
+            # One download at a time; it is for another version.
+            return {"state": "downloading", "installer_path": None, "reason": None,
+                    "downloaded_bytes": int(_progress.get("downloaded") or 0), "total_bytes": _progress.get("total")}
         _failure.pop(version, None)
+        _cancel.clear()
+        _progress.clear()
+        _progress.update({"version": version, "downloaded": 0, "total": size})
         _thread = threading.Thread(target=_download, args=(version, url, sha256, size),
                                    name="khensu-update-download", daemon=True)
         _thread.start()
-    return {"state": "downloading", "installer_path": None, "reason": None}
+    return {"state": "downloading", "installer_path": None, "reason": None, "downloaded_bytes": 0, "total_bytes": size}
+
+
+def cancel() -> None:
+    """Stop the running download, if any; its partial file is removed."""
+    _cancel.set()
+
+
+def wait(timeout: float | None = None) -> None:
+    """Block until the running download ends (tests)."""
+    thread = _thread
+    if thread is not None:
+        thread.join(timeout)

@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Copilot/SectionIntensityPanel.cpp
 #include "SectionIntensityPanel.h"
+#include "../../JsonSchemaKeys.h"
 #include <khensu/ipc/generated/ApiJobStatus.h>
 #include "../shared/GuardrailText.h"
 #include "../shared/JobPoller.h"
@@ -207,13 +208,13 @@ void SectionIntensityPanel::apply()
         if (effective >= 0.02) {
             ipc::HttpServiceBridge::EffectSpec comp;
             comp.effect = "Compressor";
-            comp.parameters["threshold_db"] = -18.0f;
-            comp.parameters["ratio"] = static_cast<float>(1.0 + 5.0 * effective);
+            comp.parameters[khensu::json_keys::params::threshold_db] = -18.0f;
+            comp.parameters[khensu::json_keys::params::ratio] = static_cast<float>(1.0 + 5.0 * effective);
             spec.effects.push_back(comp);
 
             ipc::HttpServiceBridge::EffectSpec gain;
             gain.effect = "Gain";
-            gain.parameters["gain_db"] = static_cast<float>(4.0 * effective);
+            gain.parameters[khensu::json_keys::params::gain_db] = static_cast<float>(4.0 * effective);
             spec.effects.push_back(gain);
         }
         specs.push_back(std::move(spec));

@@ -68,6 +68,7 @@ add_library(KhensuServiceClient STATIC
     src/ipc/HttpConnectionLimit.cpp
     src/ipc/HttpServiceBridge_Analysis.cpp
     src/ipc/HttpServiceBridge_Copilot.cpp
+    src/ipc/HttpServiceBridge_DeliveryDaw.cpp
     src/ipc/HttpServiceBridge_Updates.cpp
     src/ipc/HttpServiceBridge_Delivery.cpp
     src/ipc/HttpServiceBridge_Performance.cpp
@@ -82,6 +83,7 @@ add_library(KhensuServiceClient STATIC
 )
 
 add_library(KhensuData STATIC
+    src/session/DatabaseRestore.cpp
     src/session/SessionManager.cpp
     src/session/OutboxDispatcher.cpp
     src/systembrain/SystemBrainDatabase.cpp

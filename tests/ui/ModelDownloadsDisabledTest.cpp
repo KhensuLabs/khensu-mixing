@@ -30,7 +30,7 @@ void checkDisabledError(const khensu::ipc::BridgeError& e)
 
 TEST_CASE("Watermark precache 403 surfaces 'disabled in Settings', not unreachable", "[ipc][integration][errors]")
 {
-    khensu::test::FakeApplyChainServer server(19861);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("POST /analyze/models/watermark/precache", {403, kDisabledBody});
 
     HttpServiceBridge bridge(server.baseUrl().toStdString(), 1000, 0);
@@ -42,7 +42,7 @@ TEST_CASE("Watermark precache 403 surfaces 'disabled in Settings', not unreachab
 
 TEST_CASE("Demucs start_download 403 surfaces 'disabled in Settings', not unreachable", "[ipc][integration][errors]")
 {
-    khensu::test::FakeApplyChainServer server(19862);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("POST /copilot/start_download", {403, kDisabledBody});
     server.setResponse("POST /copilot/pause_download", {200, R"({"status":"success"})"});
     server.setResponse("POST /copilot/stop_download", {200, R"({"status":"success"})"});
@@ -58,7 +58,7 @@ TEST_CASE("Demucs start_download 403 surfaces 'disabled in Settings', not unreac
 
 TEST_CASE("set_models_dir keeps the 422 detail for a rejected folder", "[ipc][integration][errors]")
 {
-    khensu::test::FakeApplyChainServer server(19863);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("POST /copilot/set_models_dir",
                        {422, R"({"detail": "models_dir must be a local path, not a UNC/network path"})"});
 

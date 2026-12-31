@@ -625,3 +625,199 @@ TEST_CASE("A mono-only hosted plugin on a stereo track processes both channels, 
     CHECK(buffer.getSample(0, 255) == Catch::Approx(0.3f).margin(1.0e-6));
     CHECK(buffer.getSample(1, 255) == Catch::Approx(0.3f).margin(1.0e-6));
 }
+
+TEST_CASE("Audit L-1: off-thread captureState returns cached state without calling hosted getStateInformation",
+          "[plugin][hosted][audit]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    struct CountingStateInstance final : khensu::test::FakeLatencyInstance {
+        explicit CountingStateInstance(juce::String tag) : FakeLatencyInstance(0), payload(std::move(tag)) {}
+        void getStateInformation(juce::MemoryBlock& dest) override
+        {
+            calls.fetch_add(1, std::memory_order_relaxed);
+            dest.replaceAll(payload.toRawUTF8(), payload.getNumBytesAsUTF8());
+        }
+        juce::String payload;
+        std::atomic<int> calls{0};
+    };
+
+    HostedPluginChainManager manager;
+    manager.prepareToPlay(48000.0, 256, 2);
+    auto inst = std::make_unique<CountingStateInstance>("cached-v1");
+    auto* raw = inst.get();
+    manager.addPluginInstance(std::move(inst), "Cached");
+    REQUIRE(raw->calls.load() == 1); // seeded on message thread in readyNewSlot
+
+    // Call captureState from a worker thread: must return cached state without
+    // touching the hosted instance's getStateInformation().
+    std::vector<HostedPluginChainManager::PersistedSlot> offThread;
+    std::thread worker([&] { offThread = manager.captureState(); });
+    worker.join();
+    REQUIRE(offThread.size() == 1);
+    CHECK(offThread[0].pluginState.toString() == "cached-v1");
+    CHECK(raw->calls.load() == 1);
+}
+
+namespace {
+/// Holds one setting, changed the way a user changes a hosted plugin.
+struct EditableInstance : khensu::test::FakeLatencyInstance {
+    struct Knob final : juce::AudioPluginInstance::HostedParameter {
+        juce::String getParameterID() const override { return "knob"; }
+        float getValue() const override { return value.load(); }
+        void setValue(float v) override { value.store(v); }
+        float getDefaultValue() const override { return 0.0f; }
+        juce::String getName(int) const override { return "Knob"; }
+        juce::String getLabel() const override { return {}; }
+        float getValueForText(const juce::String& t) const override { return t.getFloatValue(); }
+        std::atomic<float> value{0.0f};
+    };
+
+    EditableInstance() : FakeLatencyInstance(0)
+    {
+        auto owned = std::make_unique<Knob>();
+        knob = owned.get();
+        addHostedParameter(std::move(owned));
+    }
+    void getStateInformation(juce::MemoryBlock& dest) override
+    {
+        calls.fetch_add(1);
+        if (!juce::MessageManager::getInstance()->isThisTheMessageThread()) offThreadCalls.fetch_add(1);
+        const juce::String text = preset + ":" + juce::String(knob->value.load(), 2);
+        dest.replaceAll(text.toRawUTF8(), text.getNumBytesAsUTF8());
+        if (notifiesWhileSaving) updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    }
+    void loadPreset(const juce::String& name)
+    {
+        preset = name;
+        updateHostDisplay(ChangeDetails().withProgramChanged(true));
+    }
+
+    Knob* knob = nullptr;
+    juce::String preset{"init"};
+    bool notifiesWhileSaving = false;
+    std::atomic<int> calls{0}, offThreadCalls{0};
+};
+
+juce::String savedState(const HostedPluginChainManager& manager)
+{
+    const auto slots = manager.captureState();
+    return slots.size() == 1 ? slots[0].pluginState.toString() : juce::String("?");
+}
+
+/// What a host worker thread saves while the message thread is free to run
+/// (`pump`), or blocked waiting for that save.
+juce::String saveFromWorker(const HostedPluginChainManager& manager, bool pump)
+{
+    juce::String saved;
+    std::atomic<bool> done{false};
+    std::thread worker([&] {
+        saved = savedState(manager);
+        done.store(true);
+    });
+    while (pump && !done.load()) juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+    worker.join();
+    return saved;
+}
+} // namespace
+
+TEST_CASE("A save from a host worker thread has the edits made since the last one", "[plugin][hosted][state]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    HostedPluginChainManager manager;
+    manager.prepareToPlay(48000.0, 256, 2);
+    auto inst = std::make_unique<EditableInstance>();
+    auto* raw = inst.get();
+    manager.addPluginInstance(std::move(inst), "Editable");
+
+    SECTION("a parameter the user moved")
+    {
+        raw->knob->setValueNotifyingHost(0.75f);
+        CHECK(saveFromWorker(manager, true) == "init:0.75");
+    }
+    SECTION("a preset the user loaded")
+    {
+        raw->loadPreset("Warm");
+        CHECK(saveFromWorker(manager, true) == "Warm:0.00");
+    }
+    SECTION("an edit followed by some idle time, when the host blocks its message thread on the save")
+    {
+        raw->knob->setValueNotifyingHost(0.5f);
+        manager.reap();
+        manager.reap(); // quiet since the last tick: refreshed
+        CHECK(saveFromWorker(manager, false) == "init:0.50");
+    }
+    SECTION("an edit a moment ago, when the host blocks its message thread on the save")
+    {
+        raw->knob->setValueNotifyingHost(0.25f);
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        CHECK(saveFromWorker(manager, false) == "init:0.00"); // the last known state, and no deadlock
+        CHECK(juce::Time::getMillisecondCounterHiRes() - start < 3000.0);
+    }
+    // A hosted VST3's state call takes the MessageManagerLock: never off it.
+    CHECK(raw->offThreadCalls.load() == 0);
+}
+
+TEST_CASE("The hosted state cache is refreshed only when something changed", "[plugin][hosted][state]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    HostedPluginChainManager manager;
+    manager.prepareToPlay(48000.0, 256, 2);
+    auto inst = std::make_unique<EditableInstance>();
+    auto* raw = inst.get();
+    raw->notifiesWhileSaving = true; // some plugins report a change from their own save
+    manager.addPluginInstance(std::move(inst), "Editable");
+    for (int i = 0; i < 4; ++i) manager.reap();
+    const int seeded = raw->calls.load();
+    for (int i = 0; i < 10; ++i) manager.reap();
+    CHECK(raw->calls.load() == seeded);
+
+    // A parameter automated without a pause is not saved on every tick.
+    for (int i = 0; i < 10; ++i) {
+        raw->knob->setValueNotifyingHost(0.05f * (float)i);
+        manager.reap();
+    }
+    CHECK(raw->calls.load() <= seeded + 1);
+    manager.reap();
+    manager.reap();
+    CHECK(saveFromWorker(manager, false) == "init:0.45");
+}
+
+TEST_CASE("Edits made in an open plugin window are kept", "[plugin][hosted][state]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    struct WindowedInstance final : EditableInstance {
+        juce::AudioProcessorEditor* createEditor() override { return new juce::GenericAudioProcessorEditor(*this); }
+        bool hasEditor() const override { return true; }
+    };
+    HostedPluginChainManager manager;
+    manager.prepareToPlay(48000.0, 256, 2);
+    auto inst = std::make_unique<WindowedInstance>();
+    auto* raw = inst.get();
+    manager.addPluginInstance(std::move(inst), "Windowed");
+    std::unique_ptr<juce::AudioProcessorEditor> editor(raw->createEditorAndMakeActive());
+    REQUIRE(raw->getActiveEditor() != nullptr);
+    for (int i = 0; i < 3; ++i) manager.reap();
+    const int seeded = raw->calls.load();
+
+    SECTION("a reported edit is read as soon as it pauses, though the window stays open")
+    {
+        raw->knob->setValueNotifyingHost(0.5f);
+        manager.reap();
+        manager.reap();
+        CHECK(saveFromWorker(manager, false) == "init:0.50");
+    }
+    SECTION("an edit the plugin does not report")
+    {
+        raw->knob->value.store(0.75f);
+        for (int i = 0; i < 5; ++i) manager.reap();
+        CHECK(raw->calls.load() == seeded); // an open window alone is not a read per tick
+        CHECK(saveFromWorker(manager, true) == "init:0.75");
+        raw->knob->value.store(0.25f);
+        raw->editorBeingDeleted(editor.get());
+        editor.reset(); // closing the window reads it once more
+        manager.reap();
+        CHECK(saveFromWorker(manager, false) == "init:0.25");
+    }
+    if (editor != nullptr) raw->editorBeingDeleted(editor.get());
+}

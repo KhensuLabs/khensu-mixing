@@ -121,14 +121,38 @@ TEST_CASE("ServiceLifecycle fires the recovery hook once per healthy edge", "[sp
     CHECK(running == 2);
     CHECK(recovered == 1); // still healthy: no edge
 
-    // Alive but not answering (cold start / busy): Starting, no restart.
+    // AUD-CONC-001: it answered before, is alive and listening, and misses a
+    // probe: busy. Still Running - no "starting", no recovery re-run.
+    std::vector<bool> busy;
+    f.lifecycle.onBusyChanged = [&](bool b) { busy.push_back(b); };
+    f.lifecycle.applyHealthResult(false, true);
+    CHECK(f.lifecycle.getPythonServiceStatus() == PythonStatus::Running);
+    CHECK(f.lifecycle.engineBusy());
+    CHECK(running == 2); // nothing is pushed to an occupied engine
+    f.lifecycle.applyHealthResult(true, true);
+    CHECK_FALSE(f.lifecycle.engineBusy());
+    CHECK(recovered == 1);
+    CHECK(gaveUp == 0);
+    CHECK(busy == std::vector<bool>{true, false});
+    CHECK(statuses == std::vector<PythonStatus>{PythonStatus::Running, PythonStatus::Running, PythonStatus::Running});
+
+    // Unanswered for about two minutes: not busy any more - not answering.
+    for (int i = 0; i < khensu::ServiceHealthMonitor::kBusyProbes; ++i)
+        f.lifecycle.applyHealthResult(false, true);
+    CHECK(f.lifecycle.getPythonServiceStatus() == PythonStatus::Running);
     f.lifecycle.applyHealthResult(false, true);
     CHECK(f.lifecycle.getPythonServiceStatus() == PythonStatus::Starting);
+    CHECK_FALSE(f.lifecycle.engineBusy());
     f.lifecycle.applyHealthResult(true, true);
-    CHECK(recovered == 2);
-    CHECK(gaveUp == 0);
-    CHECK(statuses == std::vector<PythonStatus>{PythonStatus::Running, PythonStatus::Running, PythonStatus::Starting,
-                                                PythonStatus::Running});
+    CHECK(recovered == 2); // that one was an outage
+}
+
+TEST_CASE("ServiceLifecycle: a cold start that has never answered is starting, not busy", "[split][lifecycle]")
+{
+    Fixture f;
+    f.lifecycle.applyHealthResult(/*responding*/ false, /*processRunning*/ true);
+    CHECK(f.lifecycle.getPythonServiceStatus() == PythonStatus::Starting);
+    CHECK_FALSE(f.lifecycle.engineBusy());
 }
 
 TEST_CASE("ServiceLifecycle restarts a service that is alive but no longer listening", "[split][lifecycle]")

@@ -1,5 +1,6 @@
 // desktop-app/Source/analysis/AnalysisController.cpp
 #include "AnalysisController.h"
+#include "../JsonSchemaKeys.h"
 #include "../ui/shared/BackgroundStop.h"
 #include "../ui/shared/GenreInUse.h"
 #include "DeepAnalysisJobRunner.h"
@@ -10,7 +11,9 @@
 #include <khensu/ipc/HttpServiceBridge.h>
 #include <khensu/targets/GenreDatabase.h>
 #include <khensu/targets/UserPreferenceModel.h>
+#include <chrono>
 #include <future>
+#include <memory>
 #include <optional>
 
 namespace khensu {
@@ -74,7 +77,6 @@ AnalysisServiceCalls AnalysisServiceCalls::fixCheck(std::shared_ptr<const servic
     };
     calls.chords = nullptr;    // no finding is built from chords
     calls.reference = nullptr; // nor from the reference deltas
-    calls.scansWithDeep = true;
     return calls;
 }
 
@@ -222,7 +224,8 @@ void AnalysisController::analyzeSession(const Session& session, ResultCallback o
     pool_.addJob([state = sharedState_, myGen, session, sessionId, genre, genreId, target, onUpdate, onProgress,
                   storedNative = storedNative_,
                   service = service_, currentMtime, localFeedbackMgr, &genres = genres_,
-                  preloadedDeep = std::move(preloadedDeep), localRefPath = referenceFilePath_]() mutable {
+                  preloadedDeep = std::move(preloadedDeep), localRefPath = referenceFilePath_,
+                  targetBlend = targetBlend_, scanPool = scanPool_]() mutable {
         // Any uncaught exception here previously killed the ThreadPool job
         // silently - the final MessageManager::callAsync below never ran, so
         // the UI (sidebar "Analyzing..." status) waited forever with no error.
@@ -352,12 +355,13 @@ void AnalysisController::analyzeSession(const Session& session, ResultCallback o
                 // --- sections, drums, reference, chords, trust map ---
                 // Independent requests, so they run at the same time
                 // (PERF-2): one waits on the slowest instead of the sum.
-                // Each has its own bridge; every future is joined below,
+                // Each has its own bridge; every answer is collected below,
                 // before the result is assembled. Once sent they are not
-                // aborted: a run superseded from then on still waits for
-                // them, bounded by each request's own timeout. An empty
-                // call is a scan this pipeline does not need (the fix
-                // check reads no chords or reference deltas).
+                // aborted, but a superseded run leaves without them
+                // (landed()): they end on scanPool_, bounded by their own
+                // timeouts, and the run that replaced this one starts at
+                // once. An empty call is a scan this pipeline does not need
+                // (the fix check reads no chords or reference deltas).
                 struct Scans {
                     std::future<Result<SectionAnalysis, ipc::BridgeError>> sections;
                     std::future<Result<AnalysisResult::DrumData, ipc::BridgeError>> drums;
@@ -367,22 +371,38 @@ void AnalysisController::analyzeSession(const Session& session, ResultCallback o
                 };
                 std::optional<Scans> scans;
                 const std::string path = file.path;
-                const auto startScans = [&scans, &service, &path, &localRefPath] {
-                    Scans s;
-                    s.sections = std::async(std::launch::async, [service, path] { return service->sections(path); });
-                    s.drums = std::async(std::launch::async, [service, path] { return service->drums(path); });
-                    if (!localRefPath.empty() && service->reference)
-                        s.reference = std::async(std::launch::async, [service, path, localRefPath] {
-                            return service->reference(path, localRefPath);
+                const auto startScans = [&scans, &service, &path, &localRefPath, &scanPool] {
+                    const auto send = [&scanPool](auto request) {
+                        using Answer = decltype(request());
+                        auto promise = std::make_shared<std::promise<Answer>>();
+                        auto answer = promise->get_future();
+                        scanPool->addJob([promise, request] {
+                            try {
+                                promise->set_value(request());
+                            } catch (...) {
+                                promise->set_exception(std::current_exception());
+                            }
                         });
-                    if (service->chords)
-                        s.chords = std::async(std::launch::async, [service, path] { return service->chords(path); });
+                        return answer;
+                    };
+                    Scans s;
+                    s.sections = send([service, path] { return service->sections(path); });
+                    s.drums = send([service, path] { return service->drums(path); });
+                    if (!localRefPath.empty() && service->reference)
+                        s.reference = send([service, path, localRefPath] { return service->reference(path, localRefPath); });
+                    if (service->chords) s.chords = send([service, path] { return service->chords(path); });
                     // Trust map (pipeline #5): best-effort - on failure the map
                     // stays empty and the engine's trust pass is a no-op. The
                     // second generate() below down-weights recommendations
                     // built on tentative or unreliable measurements.
-                    s.trust = std::async(std::launch::async, [service, path] { return service->trust(path); });
+                    s.trust = send([service, path] { return service->trust(path); });
                     scans.emplace(std::move(s));
+                };
+                // Waits for one answer; false when this run was superseded.
+                const auto landed = [&superseded](auto& answer) {
+                    while (answer.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready)
+                        if (superseded()) return false;
+                    return true;
                 };
 
                 // OVH-1: a deep pass that does not run (switched off, or no
@@ -391,10 +411,6 @@ void AnalysisController::analyzeSession(const Session& session, ResultCallback o
                 if (!engineReady && singleFile) reportProgress("deep_analysis:skipped", 2, 6);
                 if (engineReady) {
                     if (singleFile) reportProgress("deep_analysis", 2, 6);
-                    // The fix check sends them with the deep job rather than
-                    // after it: its wait is the slower of the two, not the sum.
-                    if (service->scansWithDeep) startScans();
-
                     // Reuse the deep response Session Intake already computed for
                     // this exact file (path+mtime matched on the UI thread) instead
                     // of paying the 15-60 s Python pass a second time.
@@ -424,8 +440,16 @@ void AnalysisController::analyzeSession(const Session& session, ResultCallback o
                                 state->currentJobGeneration = myGen;
                             }
                         };
-                        if (singleFile)
-                            hooks.onProgress = [reportProgress](int stageIndex, int totalStages) {
+                        hooks.onProgress = [reportProgress, singleFile, &scans, &startScans](int stageIndex,
+                                                                                              int totalStages) {
+                            // The scans go beside the deep job, not after it:
+                            // the wait is the slower of the two, not the sum,
+                            // and the deep pass is no slower for it
+                            // (AUD-PERF-001). From its first finished stage,
+                            // because until then the engine is still loading
+                            // the libraries and the audio they all share.
+                            if (stageIndex >= 1 && !scans) startScans();
+                            if (singleFile) {
                                 // The sub-phase number is smuggled through the stage
                                 // string ("deep_analysis:<stage_index>:<total_stages>")
                                 // since ProgressCallback has no room for a second pair
@@ -433,7 +457,8 @@ void AnalysisController::analyzeSession(const Session& session, ResultCallback o
                                 reportProgress("deep_analysis:" + std::to_string(stageIndex) + ":" +
                                                    std::to_string(totalStages),
                                                2, 6);
-                            };
+                            }
+                        };
 
                         auto deepResult = service->deep(file.path, hooks);
 
@@ -444,12 +469,8 @@ void AnalysisController::analyzeSession(const Session& session, ResultCallback o
                                 state->currentJobGeneration = -1;
                             }
                         }
-                        // Cancelled while the deep job ran: the five requests
-                        // below would each cost the engine a scan whose answer
-                        // is thrown away, and hold this pool's one thread - and
-                        // the run that replaced this one - until the slowest
-                        // came back. (The fix check sent them already; leaving
-                        // joins them, bounded by their timeouts.)
+                        // Cancelled while the deep job ran: nothing more is
+                        // sent, and the scans already sent are not waited for.
                         if (deepResult.outcome == DeepAnalysisOutcome::Cancelled || superseded()) return;
                         if (deepResult.outcome == DeepAnalysisOutcome::FailedServerSide && singleFile)
                             reportProgress("deep_analysis:failed", 2, 6);
@@ -470,35 +491,40 @@ void AnalysisController::analyzeSession(const Session& session, ResultCallback o
                             result.inputs_failed |= input;
                     };
 
+                    if (!landed(scans->sections)) return;
                     auto sections = scans->sections.get();
                     if (sections.is_ok()) result.section_analysis = sections.value();
                     noteUnanswered(sections, analysis_inputs::kSections);
                     if (singleFile) reportProgress("drums", 4, 6);
+                    if (!landed(scans->drums)) return;
                     auto drumsResult = scans->drums.get();
                     if (drumsResult.is_ok()) result.drums = drumsResult.value();
                     noteUnanswered(drumsResult, analysis_inputs::kDrums);
                     if (scans->reference.has_value()) {
                         if (singleFile) reportProgress("reference", 5, 6);
+                        if (!landed(*scans->reference)) return;
                         auto refResult = scans->reference->get();
                         if (refResult.is_ok()) result.reference_deltas = refResult.value();
                         noteUnanswered(refResult, analysis_inputs::kReference);
                     }
                     if (scans->chords.has_value()) {
                         if (singleFile) reportProgress("chords", 5, 6);
+                        if (!landed(*scans->chords)) return;
                         auto chordsResult = scans->chords->get();
                         if (chordsResult.is_ok()) result.chord_analysis = chordsResult.value();
                         noteUnanswered(chordsResult, analysis_inputs::kChords);
                     }
 
+                    if (!landed(scans->trust)) return;
                     auto trustResult = scans->trust.get();
                     noteUnanswered(trustResult, analysis_inputs::kTrust);
                     if (trustResult.is_ok()) {
-                        if (auto* ms = trustResult.value()["measurements"].getDynamicObject()) {
+                        if (auto* ms = trustResult.value()[khensu::json_keys::api_dyn::measurements].getDynamicObject()) {
                             for (const auto& prop : ms->getProperties()) {
                                 AnalysisResult::MeasurementTrust t;
-                                t.confidence = static_cast<float>(static_cast<double>(prop.value["confidence"]));
-                                t.quality_flag = prop.value["quality_flag"].toString().toStdString();
-                                t.note = prop.value["note"].toString().toStdString();
+                                t.confidence = static_cast<float>(static_cast<double>(prop.value[khensu::json_keys::api_dyn::confidence]));
+                                t.quality_flag = prop.value[khensu::json_keys::api_dyn::quality_flag].toString().toStdString();
+                                t.note = prop.value[khensu::json_keys::api_dyn::note].toString().toStdString();
                                 result.measurement_trust[prop.name.toString().toStdString()] = t;
                             }
                         }
@@ -523,7 +549,8 @@ void AnalysisController::analyzeSession(const Session& session, ResultCallback o
                 // BUG-1: the rule lives in GenreInUse.h, which the strip and
                 // the sidebar read too; a detected (not stated) genre is
                 // worded as such in the findings ("floor for detected X").
-                if (const auto blendEntries = genre_in_use::blendEntries(genreId, result.genre_blend, genres);
+                if (const auto blendEntries = genre_in_use::blendEntries(
+                        genreId, genre_in_use::blendJudgedAgainst(targetBlend, result.genre_blend), genres);
                     !blendEntries.empty()) {
                     genreForRecs = blendGenreEntries(blendEntries);
                     if (genreId.empty())

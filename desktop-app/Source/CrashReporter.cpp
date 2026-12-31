@@ -1,5 +1,6 @@
 // desktop-app/Source/CrashReporter.cpp
 #include "CrashReporter.h"
+#include <khensu/common/AppPaths.h>
 #include <khensu/common/Version.h>
 
 #include <algorithm>
@@ -186,15 +187,7 @@ juce::File defaultCrashesDir()
     // large and machine-specific, so they must not roam with the profile.
     // The plugin and the Python service (crash_log.crashes_dir) use the same
     // folder.
-#if JUCE_WINDOWS
-    return juce::File::getSpecialLocation(juce::File::windowsLocalAppData)
-        .getChildFile("KhensuMixing")
-        .getChildFile("crashes");
-#else
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-        .getChildFile("KhensuMixing")
-        .getChildFile("crashes");
-#endif
+    return juce::File(juce::String(khensu::AppPaths::localDataDirectory())).getChildFile("crashes");
 }
 
 void install(const juce::File& crashesDir, const juce::String& appVersion, const juce::String& serviceVersion)

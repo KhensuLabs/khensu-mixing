@@ -104,11 +104,11 @@ def _render(file_path: str, effects: list[dict], output_path: str) -> dict:
     guardrail -> promote pipeline. Blocking."""
     from khensu_services.copilot.dsp import apply_pedalboard_chain
     from khensu_services.copilot.router_render import (
-        PostRenderGuardrailError, RenderBlocked, render_through_pipeline)
+        PostRenderGuardrailError, RenderBlocked, RenderCall, render_through_pipeline)
     try:
         render_through_pipeline(
             file_path, output_path,
-            lambda quarantine: apply_pedalboard_chain(file_path, quarantine, effects, normalize=False),
+            RenderCall(apply_pedalboard_chain, file_path, effects, normalize=False),
             effects=effects)
     except RenderBlocked as blocked:
         return {"render_state": "blocked",

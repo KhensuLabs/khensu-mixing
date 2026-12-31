@@ -22,6 +22,10 @@ class IServiceLifecycle {
 
     /// What the sidebar shows for the service.
     virtual PythonStatus getPythonServiceStatus() const noexcept = 0;
+    /// Running, but its last health probe went unanswered because it is
+    /// working (AUD-CONC-001). Requests still reach it; only the wording
+    /// changes ("busy", never "starting").
+    virtual bool engineBusy() const noexcept { return false; }
     /// Off the message thread; a second request while one runs is dropped.
     virtual void restartPythonService() = 0;
     virtual void copyServiceLogsToClipboard() = 0;

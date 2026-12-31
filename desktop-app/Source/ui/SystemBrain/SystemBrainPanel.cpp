@@ -70,6 +70,7 @@ void SystemBrainPanel::timerCallback()
 {
     stopTimer();
     refreshFeatureList();
+    if (serviceInfoWaitingForEngine_) fetchServiceInfo();
 }
 
 void SystemBrainPanel::rebuildCategoryChips()
@@ -293,13 +294,16 @@ void SystemBrainPanel::fetchServiceInfo()
         if (result.is_err()) {
             const bool engineDown =
                 self.controller.lifecycle().getPythonServiceStatus() != PythonStatus::Running;
+            self.serviceInfoWaitingForEngine_ = engineDown;
             self.serviceInfoLabel_.setText(engineDown ? service_status::waitingPlaceholder()
                                                        : TRANS("Engine details are unavailable right now."),
                                             juce::dontSendNotification);
+            if (engineDown) self.startTimer(1000);
             return;
         }
         auto* obj = result.value().getDynamicObject();
         if (obj == nullptr) return;
+        self.serviceInfoWaitingForEngine_ = false;
         self.serviceInfoLabel_.setText(
             TRANS("Service v") + obj->getProperty(af::AnalysisMetadataResponse::service_version).toString() + "  -  Python " +
                 obj->getProperty(af::AnalysisMetadataResponse::python_version).toString() + "  -  librosa " +

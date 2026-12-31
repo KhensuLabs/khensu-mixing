@@ -99,7 +99,7 @@ AlbumMasterDialog::AlbumMasterDialog(const juce::StringArray& trackPaths, Runner
     removeButton_.onClick = [this] { removeSelected(); };
     trimsButton_.onClick = [this] { suggestTrims(); };
     trimsButton_.setTooltip(TRANS("Measure every track and suggest static trims that bring the loudest passages "
-                                  "within 1.5 LU - album-mode, nothing is normalised to a target."));
+                                  "within 1.5 LU - album-mode, nothing is normalized to a target."));
     planButton_.onClick = [this] { checkLayout(); };
     planButton_.setTooltip(TRANS("Validate ISRCs and the catalogue number and show every CD index point."));
     folderButton_.onClick = [this] { chooseOutputDir(); };

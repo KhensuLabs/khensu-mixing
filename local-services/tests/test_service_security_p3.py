@@ -575,6 +575,6 @@ def test_matcher_waits_out_a_brief_writer_lock(tmp_path, monkeypatch):
 def test_wav_fixture_helper_sanity(tmp_path):
     # Guard: a plain local WAV still passes every new path check end to end.
     path = tmp_path / "ok.wav"
-    sf.write(str(path), np.zeros(800, dtype=np.float32), 8000)
+    sf.write(str(path), np.zeros(8000, dtype=np.float32), 8000)  # 1 s: under 2048 frames is refused
     from khensu_services.common.errors import check_decode_budget
     check_decode_budget(str(path))

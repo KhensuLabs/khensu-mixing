@@ -26,6 +26,8 @@ class FakeBridge : public khensu::test::StubLocalServiceBridge {
     bool analyzeOk = true;
 
     // --- observed ---
+    int startTimeouts = 0; ///< this many starts time out before startOk applies
+    int startCount = 0;
     int cancelCount = 0;
     int analyzeCount = 0;
     std::string startedFile;
@@ -35,6 +37,12 @@ class FakeBridge : public khensu::test::StubLocalServiceBridge {
     {
         startedFile = file_path;
         startedMode = mode;
+        ++startCount;
+        if (startTimeouts > 0) {
+            --startTimeouts;
+            return Result<std::string, BridgeError>::err(
+                {BridgeError::Kind::Timeout, "Timed out after 30 s waiting for /analyze/start"});
+        }
         if (!startOk) return Result<std::string, BridgeError>::err(startError);
         return Result<std::string, BridgeError>::ok("job-1");
     }
@@ -119,6 +127,7 @@ TEST_CASE("runDeepAnalysisJob: exhausting the consecutive-error budget POSTs a s
 
     DeepAnalysisPollConfig cfg;
     cfg.maxConsecutiveErrors = 3; // give up after 3 in a row
+    cfg.minErrorWindowMs = 0; // count alone decides in these tests
     cfg.deadlineMs = 1'000'000;   // deadline must NOT be what ends this
 
     auto r = runDeepAnalysisJob(bridge, "in.wav", silentHooks(), cfg);
@@ -139,6 +148,7 @@ TEST_CASE("runDeepAnalysisJob: a single transient poll error does not trip the b
 
     DeepAnalysisPollConfig cfg;
     cfg.maxConsecutiveErrors = 3;
+    cfg.minErrorWindowMs = 0; // count alone decides in these tests
 
     auto r = runDeepAnalysisJob(bridge, "in.wav", silentHooks(), cfg);
 
@@ -217,6 +227,7 @@ TEST_CASE("runDeepAnalysisJob says when the engine did not answer, as opposed to
 {
     DeepAnalysisPollConfig cfg;
     cfg.maxConsecutiveErrors = 3;
+    cfg.minErrorWindowMs = 0; // count alone decides in these tests
     cfg.deadlineMs = 1'000'000;
 
     SECTION("the start was refused: an answer about the request")
@@ -415,4 +426,91 @@ TEST_CASE("runDeepAnalysisJob gives a job loading its libraries the start-up all
         CHECK(r.outcome == DeepAnalysisOutcome::TimedOutOrError);
         CHECK(fakeNow < 300'000); // gave up on the 120 s stall, not later
     }
+}
+
+TEST_CASE("runDeepAnalysisJob: a start that times out is asked again, not abandoned (AUD-FEAT-001)", "[deepjob][feat001]")
+{
+    FakeBridge bridge;
+    bridge.startTimeouts = 2; // a cold engine: the first two 30 s waits run out
+    bridge.polls.push_back(statusOk("running"));
+    bridge.polls.push_back(statusOk("completed", /*hasResult=*/true));
+
+    auto r = runDeepAnalysisJob(bridge, "in.wav", silentHooks());
+
+    CHECK(bridge.startCount == 3);
+    CHECK(r.outcome == DeepAnalysisOutcome::Completed);
+    CHECK(r.hasResponse);
+}
+
+TEST_CASE("runDeepAnalysisJob: start retries end at the start-up allowance", "[deepjob][feat001]")
+{
+    FakeBridge bridge;
+    bridge.startTimeouts = 1000;
+    unsigned int clock = 0;
+    DeepAnalysisJobHooks h;
+    h.sleep = [&](int) { clock += 30'000; }; // each attempt costs its 30 s timeout
+    h.now = [&] { return clock; };
+    DeepAnalysisPollConfig cfg;
+    cfg.startupDeadlineMs = 300'000;
+
+    auto r = runDeepAnalysisJob(bridge, "in.wav", h, cfg);
+
+    CHECK(r.outcome == DeepAnalysisOutcome::JobStartFailed);
+    CHECK(r.engineDidNotAnswer);
+    CHECK(bridge.startCount == 11); // the first ask, then one per 30 s up to 300 s
+}
+
+TEST_CASE("runDeepAnalysisJob: an engine that is down fails the start at once", "[deepjob][feat001]")
+{
+    FakeBridge bridge;
+    bridge.startOk = false;
+    bridge.startError = {BridgeError::Kind::ServiceUnavailable, "connection refused"};
+
+    auto r = runDeepAnalysisJob(bridge, "in.wav", silentHooks());
+
+    CHECK(bridge.startCount == 1);
+    CHECK(r.outcome == DeepAnalysisOutcome::JobStartFailed);
+    CHECK(r.engineDidNotAnswer);
+}
+
+TEST_CASE("runDeepAnalysisJob: cancelling while the start is being retried ends as Cancelled", "[deepjob][feat001]")
+{
+    FakeBridge bridge;
+    bridge.startTimeouts = 1000;
+    DeepAnalysisJobHooks h = silentHooks();
+    int asked = 0;
+    h.shouldCancel = [&] { return ++asked > 2; };
+
+    auto r = runDeepAnalysisJob(bridge, "in.wav", h);
+
+    CHECK(r.outcome == DeepAnalysisOutcome::Cancelled);
+}
+
+TEST_CASE("runDeepAnalysisJob: polls refused at once do not spend the error budget in two seconds (AUD-FEAT-001)",
+          "[deepjob][feat001]")
+{
+    // The engine misses one health probe, its identity is re-proved, and for
+    // a few seconds every poll is refused immediately. The job is still
+    // running and its result arrives afterwards.
+    FakeBridge bridge;
+    for (int i = 0; i < 60; ++i) bridge.polls.push_back(pollErr());
+    bridge.polls.push_back(statusOk("running"));
+    bridge.polls.push_back(statusOk("completed", /*hasResult=*/true));
+    unsigned int clock = 0;
+    DeepAnalysisJobHooks h;
+    h.sleep = [&](int ms) { clock += static_cast<unsigned int>(ms); }; // 100 ms per poll: 6 s of refusals
+    h.now = [&] { return clock; };
+
+    auto r = runDeepAnalysisJob(bridge, "in.wav", h);
+
+    CHECK(r.outcome == DeepAnalysisOutcome::Completed);
+    CHECK(bridge.cancelCount == 0);
+
+    // Refused for longer than the window: given up, and cancelled server-side.
+    FakeBridge dead;
+    for (int i = 0; i < 400; ++i) dead.polls.push_back(pollErr());
+    clock = 0;
+    auto gone = runDeepAnalysisJob(dead, "in.wav", h);
+    CHECK(gone.outcome == DeepAnalysisOutcome::TimedOutOrError);
+    CHECK(dead.cancelCount == 1);
 }

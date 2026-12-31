@@ -126,3 +126,28 @@ TEST_CASE("MH-1: the vintage design is the cookbook biquad the renderer always r
     CHECK(a.a1 == b.a1);
     CHECK(a.a2 == b.a2);
 }
+
+TEST_CASE("Audit M-1: vintage EQ stays stable above Nyquist and for non-positive Q", "[dsp][eq][mh1]")
+{
+    for (double fs : {16000.0, 22050.0, 32000.0, 44100.0}) {
+        for (auto shape : {EqShape::Peak, EqShape::LowShelf, EqShape::HighShelf}) {
+            for (double f0 : {10000.0, 15000.0, 20000.0, 40000.0}) {
+                for (double q : {0.0, -1.0, 1.0e-5, 0.7071, 2.0}) {
+                    for (double g : {-24.0, 6.0, 24.0}) {
+                        const auto c = eqBand(shape, EqDesign::Vintage, fs, f0, q, g);
+                        REQUIRE(std::isfinite(c.b0));
+                        REQUIRE(std::isfinite(c.b1));
+                        REQUIRE(std::isfinite(c.b2));
+                        REQUIRE(std::isfinite(c.a1));
+                        REQUIRE(std::isfinite(c.a2));
+                        REQUIRE(stable(c));
+                    }
+                }
+            }
+        }
+    }
+    const auto badSr = peakFilter(0.0, 1000.0, 1.0, 6.0);
+    CHECK(badSr.b0 == 1.0);
+    CHECK(badSr.a1 == 0.0);
+    CHECK(badSr.a2 == 0.0);
+}

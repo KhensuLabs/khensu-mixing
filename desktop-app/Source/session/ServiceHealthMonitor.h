@@ -28,7 +28,17 @@ class ServiceHealthMonitor final {
         /// relaunch it (restartBlocking) - the launch path above never
         /// fires while the process is alive.
         bool restartWedged = false;
+        /// AUD-CONC-001: status is Running, but this probe went unanswered.
+        /// The engine answered earlier in this launch, its process is alive
+        /// and it still listens: it is working (a render, a separation), not
+        /// starting. Requests still reach it, so nothing should refuse.
+        bool busy = false;
     };
+
+    /// Missed probes in a row a working engine may have before it is shown as
+    /// not answering after all. ~2.5 s timeout + ~1.6 s between probes each:
+    /// about two minutes.
+    static constexpr int kBusyProbes = 30;
 
     /// Probes (~1.6 s apart, a refused connection answers at once) a service
     /// that answered before may go without a listener before it is restarted.
@@ -50,7 +60,17 @@ class ServiceHealthMonitor final {
             healthy_ = true;
             answeredSinceLaunch_ = true;
             wedgedProbes_ = 0;
+            busyProbes_ = 0;
             gaveUpNotified_ = false;
+            return d;
+        }
+        if (healthy_ && processRunning && answeredSinceLaunch_ && portListening && busyProbes_ < kBusyProbes) {
+            // Late, not gone. Still "healthy": coming back is not a recovery
+            // edge, so nothing is re-run for a probe that was merely slow.
+            ++busyProbes_;
+            wedgedProbes_ = 0;
+            d.status = Status::Running;
+            d.busy = true;
             return d;
         }
         healthy_ = false;
@@ -87,6 +107,7 @@ class ServiceHealthMonitor final {
     bool gaveUpNotified_ = false;
     bool answeredSinceLaunch_ = false;
     int wedgedProbes_ = 0;
+    int busyProbes_ = 0;
 };
 
 } // namespace khensu

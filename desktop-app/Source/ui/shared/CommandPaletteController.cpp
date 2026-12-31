@@ -93,7 +93,7 @@ void CommandPaletteController::buildCommands()
     const auto verb = [this](Verb v) { return [this, v]() { host_.runCoreVerb(v); }; };
     commands_.push_back({TRANS("Open audio file...") + "  (Ctrl+O)", "Do",
                          "load import browse track mix new session", verb(Verb::OpenFile)});
-    commands_.push_back({TRANS("Analyse again") + "  (Ctrl+R)", "Do", "reanalyse reanalyze rerun scan refresh",
+    commands_.push_back({TRANS("Analyze again") + "  (Ctrl+R)", "Do", "reanalyse reanalyze rerun scan refresh",
                          verb(Verb::Analyse)});
     commands_.push_back({TRANS("Fix top issue") + "  (F)", "Do", "guided wizard repair recommendation render",
                          verb(Verb::FixTopIssue)});
@@ -198,6 +198,12 @@ void CommandPaletteController::buildCommands()
                                  host_.showExplainer(TRANS("Back up database"), TRANS("Backup"),
                                                      ok ? "Database backed up to:\n" + messageOrPath
                                                         : "Backup failed: " + messageOrPath);
+                             });
+                         }});
+    commands_.push_back({TRANS("Restore Khensu database from a backup"), "Do",
+                         "restore backup recover database undo delete old sessions", [this]() {
+                             host_.restoreDatabaseFromFile([this](bool, juce::String message) {
+                                 host_.showExplainer(TRANS("Restore database"), TRANS("Backup"), message);
                              });
                          }});
     commands_.push_back({TRANS("Delete ALL Khensu data"), "Do",

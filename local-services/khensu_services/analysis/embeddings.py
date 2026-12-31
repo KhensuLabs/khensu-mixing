@@ -569,6 +569,31 @@ def _rank(query: np.ndarray, entries: list[dict[str, Any]], k: int,
     return out
 
 
+#: Fewer references than this say nothing about a set.
+MIN_SET = 5
+
+
+def set_closeness(query: np.ndarray, entries: list[dict[str, Any]],
+                  exclude_id: str | None = None) -> dict[str, Any] | None:
+    """How close a mix is to a set of references, on the set's own scale.
+
+    A cosine has no meaning by itself (0.8 is close for one backend and far
+    for another), so the mix's mean similarity to the references is ranked
+    among each reference's mean similarity to the others: ``closer_than`` of
+    the ``references`` are further from the set than the mix is. None below
+    ``MIN_SET`` references."""
+    vectors = [_l2(np.asarray(e["vector"], dtype=np.float64)) for e in entries if e["id"] != exclude_id]
+    n = len(vectors)
+    if n < MIN_SET:
+        return None
+    mat = np.stack(vectors)
+    among = mat @ mat.T
+    own = (among.sum(axis=1) - np.diag(among)) / (n - 1)
+    mix = float((mat @ _l2(query)).mean())
+    return {"references": n, "closer_than": int(np.count_nonzero(own < mix)),
+            "mean_similarity": round(mix, 4), "typical_similarity": round(float(np.median(own)), 4)}
+
+
 def similar(backend: str, *, file_path: str | None = None, entry: str | None = None,
             start_s: float | None = None, end_s: float | None = None, k: int = 10,
             tag: str | None = None, genre: str | None = None) -> dict[str, Any]:
@@ -588,7 +613,8 @@ def similar(backend: str, *, file_path: str | None = None, entry: str | None = N
         query, _ = embed_file(str(file_path), backend, start_s, end_s)
         exclude = entry_id(str(file_path)) if start_s is None and end_s is None else None
         qinfo = {"id": entry_id(str(file_path)), "path": str(file_path)}
-    return {"query": qinfo, "results": _rank(query, entries, k, exclude), "index_size": len(all_entries)}
+    return {"query": qinfo, "results": _rank(query, entries, k, exclude), "index_size": len(all_entries),
+            "closeness": set_closeness(query, entries, exclude)}
 
 
 def search_text(text: str, k: int = 10, tag: str | None = None, genre: str | None = None) -> dict[str, Any]:

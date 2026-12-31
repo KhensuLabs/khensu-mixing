@@ -1,6 +1,8 @@
 // desktop-app/Source/session/IssueService.cpp
 #include "IssueService.h"
+#include "RenderNaming.h"
 #include <algorithm>
+#include <set>
 #include "../analysis/FixVerification.h"
 #include "../services/IAnalysisHub.h"
 #include "../services/IRenders.h"
@@ -60,7 +62,10 @@ void IssueService::attach()
         reloadStates();
         notify();
     });
-    analysis_.addVerificationListener(this, [this] { notify(); });
+    analysis_.addVerificationListener(this, [this] {
+        applyCheckToFixes();
+        notify();
+    });
     renders_.addRenderTreeListener(this, [this] { onRenderHistoryChanged(); });
 }
 
@@ -73,6 +78,7 @@ void IssueService::resetForSession()
     ++generation_;
     fixInFlight_ = false;
     fixRenders_.clear();
+    stillRaised_.clear();
     rows_.clear();
     notify();
 }
@@ -115,6 +121,11 @@ std::vector<IIssues::Issue> IssueService::list() const
     if (!analysis_.hasAnalysis()) return out;
     const auto& result = analysis_.currentAnalysis();
     const auto* check = analysis_.currentVerification();
+    const juce::String current = renders_.currentRenderPath();
+    const bool checking = analysis_.verificationRunning();
+    std::set<std::string> fixedIds;
+    for (const auto& [path, fixRender] : fixRenders_)
+        if (fixRender.kept) fixedIds.insert(fixRender.recId);
 
     for (const auto& rec : result.recommendations) {
         if (rec.type == RecommendationType::Strength) continue;
@@ -123,8 +134,15 @@ std::vector<IIssues::Issue> IssueService::list() const
         issue.code = issueCodeOf(rec, result.file_id);
         issue.rec = rec;
         issue.renderable = hasRenderableChain(rec);
-        for (const auto& [path, fixRender] : fixRenders_)
-            if (fixRender.kept && fixRender.recId == rec.id) issue.fixedAmount += fixRender.amount;
+        int newest = -1;
+        for (const auto& [path, fixRender] : fixRenders_) {
+            if (!fixRender.kept || fixRender.recId != rec.id) continue;
+            issue.fixedAmount += fixRender.amount;
+            if (fixRender.order <= newest) continue;
+            newest = fixRender.order;
+            issue.fix = Issue::Fix{path, fixRender.what, fixRender.amount, path == current, checking,
+                                   static_cast<int>(fixedIds.size())};
+        }
         if (auto it = rows_.find(rec.id); it != rows_.end()) issue.state = stateOf(it->second);
         if (check != nullptr)
             if (const auto* c = check->find(issue.code)) issue.check = checkOf(c->outcome);
@@ -222,9 +240,10 @@ void IssueService::fixScaled(const std::string& recId, float amount, Done onDone
     }
     fixInFlight_ = true; // before the call: a refusal answers synchronously
     juce::WeakReference<IssueService> self(this);
+    const Recommendation scaled = amount == 1.0f ? *rec : scaledRecommendation(*rec, amount);
     renders_.applyRecommendationChain(
-        amount == 1.0f ? *rec : scaledRecommendation(*rec, amount),
-        [self, recId, amount, onDone, generation = generation_](bool ok, juce::String pathOrError) {
+        scaled,
+        [self, recId, amount, what = describeChain(buildRecommendationChain(scaled, renders_.fixTarget())), onDone, generation = generation_](bool ok, juce::String pathOrError) {
             auto* s = self.get();
             if (s != nullptr && s->generation_ != generation) {
                 // The session changed underneath (REF-2): nothing to record.
@@ -236,9 +255,9 @@ void IssueService::fixScaled(const std::string& recId, float amount, Done onDone
                 if (ok) {
                     // The render is now the current version (and the A/B's B
                     // side): a kept fix. The check (FEAT-1) says whether it
-                    // worked.
-                    s->addFixRender(pathOrError, FixRender{recId, true, amount});
-                    s->record(recId, true, /*learn*/ true, "Fixed via the issue queue (rendered)");
+                    // worked, and reopens the issue if it did not.
+                    s->addFixRender(pathOrError, FixRender{recId, true, amount, what});
+                    s->record(recId, true, /*learn*/ false, "Fixed via the issue queue (rendered)");
                 }
             }
             if (onDone) onDone(ok, pathOrError);
@@ -264,13 +283,13 @@ void IssueService::fixInRegion(const std::string& recId, double startSec, double
         return;
     }
     IRenders::ChainRender render;
-    render.chain = buildRecommendationChain(*rec);
+    render.chain = buildRecommendationChain(*rec, renders_.fixTarget());
     if (const auto dyn = maskingDynamicEq(*rec)) render.keyStem = juce::String(dyn->keyStem);
     if (render.chain.empty()) {
         if (onDone) onDone(false, TRANS("This finding has no one-click fix to render."));
         return;
     }
-    const juce::String shortId = juce::String(rec->id).substring(0, 8);
+    const juce::String shortId = render_naming::idToken(juce::String(rec->id));
     render.description = TRANS("Fix") + " " + shortId + " (" + label + ")";
     render.sourceRecommendationId = juce::String(rec->id);
     render.region = std::make_pair(startSec, endSec);
@@ -280,8 +299,8 @@ void IssueService::fixInRegion(const std::string& recId, double startSec, double
     const auto suffix = "_fix_" + shortId + "_" + label.removeCharacters(" ").toLowerCase().substring(0, 16);
     const auto out = renders_.renderVersion(
         render, suffix,
-        [self, recId, onDone, generation = generation_](IRenders::RenderOutcome outcome, const juce::String& pathOrError,
-                                                         const juce::var&) {
+        [self, recId, what = describeChain(render.chain) + " (" + label + ")", onDone,
+         generation = generation_](IRenders::RenderOutcome outcome, const juce::String& pathOrError, const juce::var&) {
             auto* s = self.get();
             const bool ok = outcome == IRenders::RenderOutcome::Rendered;
             if (s != nullptr && s->generation_ != generation) {
@@ -291,8 +310,8 @@ void IssueService::fixInRegion(const std::string& recId, double startSec, double
             if (s != nullptr) {
                 s->fixInFlight_ = false;
                 if (ok) {
-                    s->addFixRender(pathOrError, FixRender{recId, true, 1.0f});
-                    s->record(recId, true, /*learn*/ true, "Fixed in one section via the issue queue (rendered)");
+                    s->addFixRender(pathOrError, FixRender{recId, true, 1.0f, what});
+                    s->record(recId, true, /*learn*/ false, "Fixed in one section via the issue queue (rendered)");
                 }
             }
             if (onDone) onDone(ok, ok ? pathOrError : pathOrError.isNotEmpty() ? pathOrError : TRANS("The fix did not render."));
@@ -316,12 +335,45 @@ bool IssueService::fixTopIssue(Done onDone)
 
 void IssueService::addFixRender(const juce::String& path, FixRender fixRender)
 {
+    fixRender.order = ++fixOrder_;
+    stillRaised_.erase(fixRender.recId); // a new attempt: the next check judges it afresh
     for (auto [it, end] = fixRenders_.equal_range(path); it != end; ++it)
         if (it->second.recId == fixRender.recId) {
             it->second = fixRender;
             return;
         }
     fixRenders_.emplace(path, std::move(fixRender));
+}
+
+void IssueService::applyCheckToFixes()
+{
+    const auto* check = analysis_.currentVerification();
+    // Only the check of the version the fixes are in: while a newer one is
+    // being checked there is none.
+    if (check == nullptr || !analysis_.hasAnalysis() || juce::String(check->renderPath) != renders_.currentRenderPath())
+        return;
+    std::set<std::string> fixedIds;
+    for (const auto& [path, fixRender] : fixRenders_)
+        if (fixRender.kept) fixedIds.insert(fixRender.recId);
+    // Decide first, record after: record() notifies, and a listener may start
+    // a fix, which adds to fixRenders_.
+    const auto& result = analysis_.currentAnalysis();
+    std::vector<std::pair<std::string, bool>> changed;
+    for (const auto& rec : result.recommendations) {
+        if (fixedIds.count(rec.id) == 0) continue;
+        const auto* c = check->find(issueCodeOf(rec, result.file_id));
+        if (c == nullptr || c->outcome == fix_verification::Outcome::NotChecked) continue; // no verdict either way
+        const bool raised = c->outcome != fix_verification::Outcome::Resolved;
+        const auto last = stillRaised_.find(rec.id);
+        if (last != stillRaised_.end() && last->second == raised) continue;
+        stillRaised_[rec.id] = raised;
+        const auto row = rows_.find(rec.id);
+        const auto state = row != rows_.end() ? stateOf(row->second) : State::Open;
+        if (state == (raised ? State::Done : State::Open)) changed.emplace_back(rec.id, !raised);
+    }
+    for (const auto& [recId, done] : changed)
+        record(recId, done, /*learn*/ false,
+               done ? "The check of the fixed version no longer raises it" : "The check still raises it after the fix");
 }
 
 const std::map<juce::String, finding_evidence::Entry>& IssueService::evidence() const
@@ -332,7 +384,7 @@ const std::map<juce::String, finding_evidence::Entry>& IssueService::evidence() 
 IIssues::SafeFixPlan IssueService::safeFixes() const
 {
     SafeFixPlan out;
-    const auto p = fix_all_safe::plan(list(), evidence());
+    const auto p = fix_all_safe::plan(list(), evidence(), renders_.fixTarget());
     if (p.chain.empty()) {
         for (const auto& [code, why] : p.skipped) out.skipped.emplace_back(code, why);
         return out;
@@ -348,7 +400,7 @@ bool IssueService::fixAllSafe(Done onDone)
         if (onDone) onDone(false, TRANS("Another fix is still rendering. Try again when it finishes."));
         return true;
     }
-    const auto p = fix_all_safe::plan(list(), evidence());
+    const auto p = fix_all_safe::plan(list(), evidence(), renders_.fixTarget()); // as safeFixes(): a master keeps its EQ limits
     if (p.empty()) return false;
 
     IRenders::ChainRender render;
@@ -360,7 +412,7 @@ bool IssueService::fixAllSafe(Done onDone)
     const auto recIds = p.recIds;
     const auto out = renders_.renderVersion(
         render, "_fix_all_safe",
-        [self, recIds, onDone, generation = generation_](IRenders::RenderOutcome outcome,
+        [self, recIds, what = describeChain(p.chain), onDone, generation = generation_](IRenders::RenderOutcome outcome,
                                                           const juce::String& pathOrError, const juce::var&) {
             auto* s = self.get();
             const bool ok = outcome == IRenders::RenderOutcome::Rendered;
@@ -374,8 +426,8 @@ bool IssueService::fixAllSafe(Done onDone)
                     for (const auto& recId : recIds) {
                         // One render, every finding it fixes: each is kept or
                         // undone with it (FIX-3) and checked on its own (FEAT-1).
-                        s->addFixRender(pathOrError, FixRender{recId, true, 1.0f});
-                        s->record(recId, true, /*learn*/ true, "Fixed via Fix all safe (rendered)");
+                        s->addFixRender(pathOrError, FixRender{recId, true, 1.0f, what});
+                        s->record(recId, true, /*learn*/ false, "Fixed via Fix all safe (rendered)");
                     }
             }
             if (onDone) {
@@ -449,6 +501,8 @@ void IssueService::record(const std::string& recId, bool actedOn, bool learn, co
     }
 
     juce::WeakReference<IssueService> self(this);
+    // A run that is not the user's (the screenshot harness) teaches nothing.
+    learn = learn && tasteLearningEnabled_;
     writer_.addJob([self, fm = analysis_.getFeedbackManager(), recId, actedOn, note, learn, changed, sessionMgr,
                     feedbackJson, eventJson, key] {
         // The store reports a failed write as a Result, not an exception:
@@ -508,9 +562,14 @@ void IssueService::onRenderHistoryChanged()
         }
         ++it;
     }
-    for (const auto& [recId, kept] : changed)
+    for (const auto& [recId, kept] : changed) {
+        // Back in the version, but its check said the finding still stands:
+        // the issue stays open (AUD-UX-002).
+        if (const auto last = stillRaised_.find(recId); kept && last != stillRaised_.end() && last->second) continue;
         record(recId, kept, /*learn*/ true,
                kept ? "Fix render is in the current version again" : "Fix render is not in the current version");
+    }
+    applyCheckToFixes(); // undo / redo to a version already checked
 }
 
 void IssueService::notify()

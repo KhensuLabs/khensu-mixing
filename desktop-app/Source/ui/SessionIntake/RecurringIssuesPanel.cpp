@@ -269,7 +269,7 @@ void RecurringIssuesPanel::showResults(std::vector<ri::Recurring> rows, int scan
     }
     if (scanned == 0)
         status_ = failed > 0 ? TRANS("Your recent tracks could not be measured - is the engine running?")
-                             : TRANS("No tracks to compare yet. Analyse a few and the findings that recur show here.");
+                             : TRANS("No tracks to compare yet. Analyze a few and the findings that recur show here.");
     else if (rows_.empty())
         status_ = TRANS("Nothing comes back across your last") + " " + juce::String(scanned) + " " + TRANS("tracks.");
     else

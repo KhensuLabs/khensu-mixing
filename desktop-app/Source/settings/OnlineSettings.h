@@ -16,14 +16,21 @@ struct OnlineSettings {
     // Release check (GET /updates/check), at launch and on demand. Gated by
     // `enabled` like every online feature.
     bool updateCheck = true;
-    // v1.0.0: download a newer release's installer in the background and
-    // install it when Khensu restarts (updates.auto_download).
+    // Legacy (updates.auto_download): kept so an older settings.json round-trips.
+    // Nothing reads it - an update is downloaded only when the user chooses
+    // "Install now" in the update notice (AUD-SEC-001).
     bool autoDownloadUpdates = true;
     // CE-COL-3: LAN listening room - the one opt-IN toggle (it opens a port
     // to the local network), so it defaults OFF. Also needs `enabled`.
     bool lanListening = false;
+    // DAW Phase 2: optional Gemini second listener (opt-in, uploads <=30 s clip
+    // for advisory listening notes only). Defaults OFF; also needs `enabled`.
+    bool audioSecondListener = false;
     // CE-COL-4: browsing a shared reference-profile index URL (opt-out).
     bool referenceIndex = true;
+    // DAW Phase 4: Autopilot level (1=Suggest, 2=Auto-render, 3=Write to DAW,
+    // 4=Full DAW clean-up). Local preference persisted as daw.autopilot_level.
+    int autopilotLevel = 1;
     juce::String releasesUrl;             ///< updates.releases_url override (https only; empty = default)
     juce::String dismissedUpdateVersion;  ///< the release whose notice the user dismissed
     juce::String acoustidApiKey;
@@ -70,11 +77,20 @@ struct OnlineSettings {
     // Persisted as provenance.cert_path / key_path / tsa_url and read by the
     // service's analysis/c2pa_credentials.py. Paths only - never the key.
     juce::String provenanceCertPath, provenanceKeyPath, provenanceTsaUrl;
-    // Automatic daily database backup (audit DATA-02). Opt-in - backups
-    // consume disk. When enabled, AppController backs khensu.db up into
+    // Automatic daily database backup (audit DATA-02). On for a new install
+    // (AUD-DB-002); a saved choice is kept. AppController backs khensu.db up into
     // <configDir>/backups/ at most once per day (checked at launch and
     // hourly), keeping the newest 7. Local-only; never online-gated.
-    bool scheduledBackup = false;
+    bool scheduledBackup = true;
+    // AUD-UI-001: where generated audio (stems, fix renders, previews) goes.
+    // files.generated_dir ("" = Documents/Khensu Mixing), files.beside_source
+    // (the older layout: next to each song) and files.auto_separate_stems:
+    // "ask" (default) | "always" | "never" - whether opening a song starts a
+    // stem separation. Local; the engine reads generated_dir to allow writes
+    // there (common/output_paths.py).
+    juce::String generatedFilesDir;
+    bool generatedFilesBesideSource = false;
+    juce::String autoSeparateStems{"ask"};
     // CE-ENG-4: opt-in Chrome-trace performance spans in the analysis service
     // (diagnostics.perf_traces; written locally to <local app data>/traces).
     bool perfTraces = false;

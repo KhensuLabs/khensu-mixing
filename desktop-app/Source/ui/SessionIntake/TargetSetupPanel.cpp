@@ -141,6 +141,17 @@ TargetSetupPanel::TargetSetupPanel(const GenreDatabase& genres)
     intentCombo.setSelectedId(1, juce::dontSendNotification);
     addAndMakeVisible(intentCombo);
 
+    configureRowLabel(materialLabel, "This audio is");
+    materialCombo.addItem(TRANS("Decided from the files"), 1);
+    materialCombo.addItem(TRANS("A mix in progress"), 2);
+    materialCombo.addItem(TRANS("A finished master"), 3);
+    materialCombo.setSelectedId(1, juce::dontSendNotification);
+    materialCombo.setTitle(TRANS("This audio is"));
+    materialCombo.setTooltip(TRANS("A finished master gets gentle fixes: no EQ move over 4 dB. A mix in progress "
+                                   "allows larger moves. Decided from the files: one stereo file is a master, a "
+                                   "folder of stems is a mix."));
+    addAndMakeVisible(materialCombo);
+
     configureRowLabel(hookLabel, "Hook emphasis");
     configurePct(hookSlider, 50.0);
     configureRowLabel(payoffLabel, "Chorus payoff");
@@ -202,6 +213,7 @@ CreativeTarget TargetSetupPanel::buildTarget() const
     t.energy = (float)energySlider.getValue();
     t.bpm = (float)bpmSlider.getValue();
     t.playback_intent = playbackIntentIdForComboId(intentCombo.getSelectedId());
+    t.material = materialCombo.getSelectedId() == 2 ? "mix" : (materialCombo.getSelectedId() == 3 ? "master" : "");
     t.hook_emphasis = (float)hookSlider.getValue();
     t.chorus_payoff = (float)payoffSlider.getValue();
     t.heaviness_target = (float)heavySlider.getValue();
@@ -216,6 +228,17 @@ std::string TargetSetupPanel::playbackIntentIdForComboId(int comboId)
     // Same order as the combo items in the constructor.
     static const char* const kIds[] = {"streaming", "club", "broadcast", "headphone", "reference"};
     return comboId >= 1 && comboId <= (int)std::size(kIds) ? std::string(kIds[comboId - 1]) : std::string{};
+}
+
+bool TargetSetupPanel::selectPlaybackIntent(const std::string& intentId)
+{
+    if (intentId.empty()) return false;
+    for (int id = 1; id <= intentCombo.getNumItems(); ++id)
+        if (playbackIntentIdForComboId(id) == intentId) {
+            intentCombo.setSelectedId(id, juce::dontSendNotification);
+            return true;
+        }
+    return false;
 }
 
 void TargetSetupPanel::autoSelectGenre(const juce::String& genre, const juce::String& subgenre)
@@ -312,10 +335,10 @@ void TargetSetupPanel::resized()
     headerLabel.setBounds(b.removeFromTop(24));
     b.removeFromTop(8);
 
-    // Responsive fill: the 12 label+field rows share the height left after the
+    // Responsive fill: the 13 label+field rows share the height left after the
     // toggle + vision block, so the whole form fits its bounds statically - no
     // scrolling, no clipping - and grows to fill a tall column.
-    constexpr int kRows = 12, kGap = 6;
+    constexpr int kRows = 13, kGap = 6;
     constexpr int kToggleH = 24, kVisionLabelH = 20, kVisionMinH = 44;
     const int reserved = kToggleH + kGap + kVisionLabelH + kVisionMinH;
     const int rowsArea = b.getHeight() - reserved;
@@ -336,6 +359,7 @@ void TargetSetupPanel::resized()
     row(energyLabel, energySlider, rowH);
     row(bpmLabel, bpmSlider, rowH);
     row(intentLabel, intentCombo, rowH);
+    row(materialLabel, materialCombo, rowH);
     row(hookLabel, hookSlider, rowH);
     row(payoffLabel, payoffSlider, rowH);
     row(heavyLabel, heavySlider, rowH);

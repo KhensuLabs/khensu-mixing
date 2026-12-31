@@ -113,11 +113,14 @@ def test_analyze_emotional_arc_mood_tags_use_the_trained_model(mono_tone_1k_long
     monkeypatch.setattr(mood_energy, "_load_mood_tagger_model", lambda: fake_model)
 
     y, sr = mono_tone_1k_long
-    result = mood_energy.analyze_emotional_arc(y, sr, bpm=120.0, key="C major")
+    result = mood_energy.analyze_emotional_arc(y, sr, bpm=120.0, key="C major", window_tags=True)
 
     assert len(result["points"]) == 8
     for p in result["points"]:
         assert p["mood_tags"] == ["calm"]
+    # No screen shows them, so the deep pass does not pay for them.
+    result = mood_energy.analyze_emotional_arc(y, sr, bpm=120.0, key="C major")
+    assert all("mood_tags" not in p for p in result["points"])
 
 
 def test_analyze_emotional_arc_omits_mood_tags_when_model_unavailable(mono_tone_1k_long, monkeypatch):
@@ -126,7 +129,7 @@ def test_analyze_emotional_arc_omits_mood_tags_when_model_unavailable(mono_tone_
     monkeypatch.setattr(mood_energy, "_load_mood_tagger_model", lambda: None)
 
     y, sr = mono_tone_1k_long
-    result = mood_energy.analyze_emotional_arc(y, sr, bpm=120.0, key="C major")
+    result = mood_energy.analyze_emotional_arc(y, sr, bpm=120.0, key="C major", window_tags=True)
 
     for p in result["points"]:
         assert "mood_tags" not in p

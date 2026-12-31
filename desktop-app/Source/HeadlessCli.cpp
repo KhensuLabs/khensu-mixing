@@ -1,4 +1,5 @@
 #include "HeadlessCli.h"
+#include "JsonSchemaKeys.h"
 #include "BundledResources.h"
 #include "HeadlessCliProcess.h"
 #include "PythonServiceManager.h"
@@ -108,6 +109,19 @@ Mode modeOf(const juce::StringArray& appArgs)
 bool isHeadlessRequest(const juce::StringArray& appArgs)
 {
     return modeOf(appArgs) != Mode::None;
+}
+
+bool isIndependentInstanceRequest(const juce::StringArray& appArgs)
+{
+    if (isHeadlessRequest(appArgs)) return true;
+
+    static constexpr const char* diagnosticOptions[] = {
+        "--a11y-audit=", "--ui-bench=", "--screenshot=", "--soak-audio=", "--write-demo-song=", "--data-dir="
+    };
+    for (const auto& arg : appArgs)
+        for (const auto* option : diagnosticOptions)
+            if (arg.startsWith(option)) return true;
+    return false;
 }
 
 juce::StringArray toCliArguments(const juce::StringArray& appArgs)
@@ -344,6 +358,19 @@ std::optional<AnalysisResult> nativePass(const juce::File& file, const Loaded& g
 
 /// Same bar as fix_all_safe::whyNotSafe's evidence checks, for the denoise
 /// path (which whyNotSafe always refuses: it needs listening).
+/// AUD-FEAT-004: a surround file is measured but never rendered (the render
+/// chain is stereo). Empty for mono and stereo. It used to fail later as
+/// "the chain needs the analysis engine: " with nothing after the colon.
+juce::String surroundRefusal(const AnalysisResult& analysis)
+{
+    const int channels = analysis.channel_layout.channel_count;
+    if (channels <= 2) return {};
+    const juce::String layout(analysis.channel_layout.layout_name);
+    return "surround files are analysed but not rendered: this file has " + juce::String(channels) + " channels" +
+           (layout.isNotEmpty() ? " (" + layout + ")" : juce::String()) +
+           ". Fix a stereo version of it instead.";
+}
+
 juce::String evidenceWhyNot(const std::string& code, const fix_all_safe::Evidence& evidence)
 {
     const auto it = evidence.find(juce::String(code));
@@ -384,7 +411,9 @@ Selection selectFixes(const AnalysisResult& r, const fix_all_safe::Evidence& evi
     std::vector<fix_all_safe::Chain> chains;
     for (const auto* rec : openFindings(r)) {
         const std::string code = issueCodeOf(*rec, r.file_id);
-        auto chain = buildRecommendationChain(*rec);
+        // AUD-WIRE-001: a file given on the command line is finished stereo
+        // audio, so its fixes keep the master guard rails.
+        auto chain = buildRecommendationChain(*rec, mixerchain::FixTarget::Master);
         if (chain.empty()) {
             sel.skipped.emplace_back(rec, "advice only - no one-click fix");
             continue;
@@ -399,7 +428,7 @@ Selection selectFixes(const AnalysisResult& r, const fix_all_safe::Evidence& evi
             issue.code = code;
             issue.rec = *rec;
             issue.renderable = true;
-            why = fix_all_safe::whyNotSafe(issue, evidence);
+            why = fix_all_safe::whyNotSafe(issue, evidence, mixerchain::FixTarget::Master);
         }
         if (why.isEmpty() && top && !sel.fixed.empty()) why = "--top: only the most severe fix";
         if (why.isNotEmpty()) {
@@ -536,6 +565,8 @@ int runNativeFix(const NativeRequest& req, juce::String& json, const NativeData&
     writeErr("analysing " + in.getFullPathName());
     const auto before = nativePass(in, genre, why);
     if (!before) return report.fail(kExitFailed, why);
+    if (const auto refusal = surroundRefusal(*before); refusal.isNotEmpty())
+        return report.fail(kExitFailed, refusal);
 
     const auto sel = selectFixes(*before, evidence, req.top, req.includeDenoise);
     juce::Array<juce::var> fixed, skipped, beforeFindings;
@@ -618,6 +649,8 @@ int runNativeMaster(const NativeRequest& req, juce::String& json, const NativeDa
     writeErr("analysing " + in.getFullPathName());
     const auto before = nativePass(in, genre, why);
     if (!before) return report.fail(kExitFailed, why);
+    if (const auto refusal = surroundRefusal(*before); refusal.isNotEmpty())
+        return report.fail(kExitFailed, refusal);
     const double lufsBefore = before->loudness.lufs_integrated;
     if (!std::isfinite(lufsBefore) || lufsBefore <= -70.0)
         return report.fail(kExitFailed, "the input is silent or too quiet to measure");
@@ -625,9 +658,9 @@ int runNativeMaster(const NativeRequest& req, juce::String& json, const NativeDa
     const auto chainFor = [](double gainDb) {
         std::vector<dsp::ChainStageSpec> chain(2);
         chain[0].effect = "Gain";
-        chain[0].parameters["gain_db"] = static_cast<float>(gainDb);
+        chain[0].parameters[khensu::json_keys::params::gain_db] = static_cast<float>(gainDb);
         chain[1].effect = "Limiter";
-        chain[1].parameters["threshold_db"] = static_cast<float>(kMasterCeilingDbtp);
+        chain[1].parameters[khensu::json_keys::params::threshold_db] = static_cast<float>(kMasterCeilingDbtp);
         return chain;
     };
     double gain = std::clamp(target - lufsBefore, -24.0, kMaxMasterGainDb);

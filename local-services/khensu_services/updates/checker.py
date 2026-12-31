@@ -1,14 +1,18 @@
 """The "is a newer release out?" check - at launch and on demand.
 
-Reads one release manifest (JSON in the shape of GitHub's ``releases/latest``)
-and compares its tag with the version the desktop reports. It never downloads,
-installs or runs anything: the desktop just shows "Version X is available"
-with a link to the release page and, when the release carries one, a direct
-link to its Windows installer.
+Reads the public repository's releases (GitHub's ``releases`` list, or one
+release in the shape of ``releases/latest``) and compares the newest tag with
+the version the desktop reports. It never downloads, installs or runs
+anything. The answer carries what the update notice shows: the release's
+name and version, what changed in every release newer than the running one
+(``release_notes.summarise``), and the installer for this OS with its
+published SHA-256. Downloading is a separate step the user starts
+(``downloader.start`` through ``POST /updates/download``).
 
 The feed (SHIP-4) is the public repository KhensuLabs/khensu-mixing, whose
 GitHub releases carry the installers. settings.json ``updates.releases_url``
-overrides it.
+may name another feed on ``api.github.com`` only (AUD-SEC-001): the answer
+decides which installer the user is offered.
 
 Gating: ``online_allowed("update_check")``, which also obeys the master
 online switch absolutely. With either off, no socket is opened.
@@ -27,13 +31,19 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from khensu_services.common.config import config_dir
 from khensu_services.common.online import load_settings, online_allowed
+from khensu_services.updates.release_notes import summarise
 
 # The public release feed (SHIP-4). None would mean no feed: nothing is asked.
+# The list (not ``releases/latest``) so the notice can say what changed in
+# every release the user is behind by, not only in the newest.
 RELEASES_REPO = "KhensuLabs/khensu-mixing"
-DEFAULT_RELEASES_URL: str | None = f"https://api.github.com/repos/{RELEASES_REPO}/releases/latest"
+FEED_HOST = "api.github.com"
+MAX_RELEASES = 10
+DEFAULT_RELEASES_URL: str | None = f"https://{FEED_HOST}/repos/{RELEASES_REPO}/releases?per_page=20"
 CHECK_INTERVAL_S = 60 * 60
 FETCH_TIMEOUT_S = 6.0
 
@@ -47,13 +57,16 @@ def state_path() -> Path:  # indirection so tests can monkeypatch
 
 def releases_url() -> str | None:
     """The manifest URL: settings.json ``updates.releases_url`` if it is an
-    https URL, else the default (the project's public repository). Plain http
-    is refused - the answer decides which link the user is shown."""
+    https URL on GitHub's API host, else the default (the project's public
+    repository). Plain http and any other host are refused - the answer
+    decides which installer the user is offered (AUD-SEC-001)."""
     updates = load_settings().get("updates")
     if isinstance(updates, dict):
         url = updates.get("releases_url")
-        if isinstance(url, str) and url.strip().lower().startswith("https://"):
-            return url.strip()
+        if isinstance(url, str):
+            parsed = urlparse(url.strip())
+            if parsed.scheme == "https" and (parsed.hostname or "").lower() == FEED_HOST:
+                return url.strip()
     return DEFAULT_RELEASES_URL
 
 
@@ -139,9 +152,35 @@ def _installer_asset(body: dict[str, Any], platform: str | None = None) -> dict[
     return {"url": link, "sha256": sha, "size": size}
 
 
+def _release(body: Any) -> dict[str, Any] | None:
+    """One published release as the check keeps it, or None (a draft, a
+    pre-release, no semver tag)."""
+    if not isinstance(body, dict) or body.get("draft") or body.get("prerelease"):
+        return None
+    tag = body.get("tag_name") or body.get("version")
+    if not isinstance(tag, str) or parse_semver(tag) is None:
+        return None
+    link = body.get("html_url") or body.get("url") or ""
+    if not isinstance(link, str) or not link.lower().startswith("https://"):
+        link = ""
+    version = tag.lstrip("vV")
+    name = body.get("name")
+    name = " ".join(name.split())[:120] if isinstance(name, str) and name.strip() else ""
+    published = body.get("published_at")
+    notes = summarise(body.get("body"))
+    asset = _installer_asset(body)
+    return {"version": version, "name": name,
+            "published_at": published[:10] if isinstance(published, str) else "",
+            "url": link, "summary": notes["summary"], "sections": notes["sections"], "more": notes["more"],
+            "download_url": asset["url"], "download_sha256": asset["sha256"], "download_size": asset["size"]}
+
+
 def fetch_latest(url: str) -> dict[str, Any] | None:
-    """GET the manifest; ``{"version", "url", "download_url"}`` or None on any
-    failure."""
+    """GET the manifest. The newest release as ``{"version", "name",
+    "published_at", "url", "download_url", "download_sha256",
+    "download_size"}`` plus ``"releases"``: the newest ``MAX_RELEASES``
+    published releases, newest first, each with its summarised notes. None on
+    any failure."""
     try:
         from khensu_services.common.http_safety import safe_httpx_client
 
@@ -152,19 +191,36 @@ def fetch_latest(url: str) -> dict[str, Any] | None:
         body = resp.json()
     except Exception:  # network, TLS, JSON, missing httpx - all mean "unknown"
         return None
-    if not isinstance(body, dict):
+    found = [r for r in (_release(b) for b in (body if isinstance(body, list) else [body])) if r]
+    if not found:
         return None
-    if body.get("draft") or body.get("prerelease"):
-        return None
-    tag = body.get("tag_name") or body.get("version")
-    if not isinstance(tag, str) or parse_semver(tag) is None:
-        return None
-    link = body.get("html_url") or body.get("url") or ""
-    if not isinstance(link, str) or not link.lower().startswith("https://"):
-        link = ""
-    asset = _installer_asset(body)
-    return {"version": tag.lstrip("vV"), "url": link, "download_url": asset["url"],
-            "download_sha256": asset["sha256"], "download_size": asset["size"]}
+    found.sort(key=lambda r: parse_semver(r["version"]), reverse=True)
+    newest = found[0]
+    notes = [{k: r[k] for k in ("version", "name", "published_at", "url", "summary", "sections", "more")}
+             for r in found[:MAX_RELEASES]]
+    return {"version": newest["version"], "name": newest["name"], "published_at": newest["published_at"],
+            "url": newest["url"], "download_url": newest["download_url"],
+            "download_sha256": newest["download_sha256"], "download_size": newest["download_size"],
+            "releases": notes}
+
+
+def _changes_since(releases: Any, current_version: str) -> list[dict[str, Any]]:
+    """The kept releases that are newer than ``current_version``, newest first."""
+    out = []
+    for r in releases if isinstance(releases, list) else []:
+        if isinstance(r, dict) and isinstance(r.get("version"), str) and is_newer(r["version"], current_version):
+            out.append(r)
+    return out
+
+
+def last_known_installer() -> dict[str, Any]:
+    """What the last check found for the newest release: ``{"version", "url",
+    "sha256", "size"}`` (values may be None). The download route starts from
+    this record, never from values a client sends."""
+    with _lock:
+        state = _load_state()
+    return {"version": state.get("latest_version"), "url": state.get("download_url"),
+            "sha256": state.get("download_sha256"), "size": state.get("download_size")}
 
 
 def check_for_update(
@@ -173,21 +229,25 @@ def check_for_update(
     force: bool = False,
     now: Callable[[], float] = time.time,
     fetch: Callable[[str], dict[str, Any] | None] | None = None,
-    start_download: bool = True,
 ) -> dict[str, Any]:
     """The result the ``/updates/check`` route returns.
 
     ``status`` is one of: ``disabled`` (toggle or master off - no network),
     ``update_available``, ``up_to_date``, ``unavailable`` (the manifest
     could not be read). ``from_cache`` is true when the answer comes from the
-    last check inside the throttle window. A newer release's installer for
-    this OS is downloaded in the background (``downloader``): ``download_state``
-    is none / downloading / ready / failed and ``installer_path`` the verified
-    file once ready.
+    last check inside the throttle window. ``changes`` lists every release
+    newer than ``current_version`` with its summarised notes. Nothing is
+    downloaded here: ``download_state`` (none / downloading / ready / failed),
+    the byte counts and ``installer_path`` report a download the user started.
+    ``download_verifiable`` is false when the release publishes no SHA-256
+    for its installer; such an installer is never downloaded by the app.
     """
     base: dict[str, Any] = {"current_version": current_version, "latest_version": None,
-                            "url": None, "download_url": None, "download_state": "none", "installer_path": None,
-                            "checked_at": None, "from_cache": False}
+                            "release_name": None, "published_at": None, "changes": [],
+                            "url": None, "download_url": None, "download_size": None,
+                            "download_verifiable": False, "download_state": "none",
+                            "downloaded_bytes": 0, "download_total": None, "download_reason": None,
+                            "installer_path": None, "checked_at": None, "from_cache": False}
     if not online_allowed("update_check"):
         return {**base, "status": "disabled"}
 
@@ -208,6 +268,9 @@ def check_for_update(
             download = state.get("download_url")
             sha = state.get("download_sha256")
             size = state.get("download_size")
+            name = state.get("release_name")
+            published = state.get("published_at")
+            releases = state.get("releases")
             from_cache = True
             checked_at = float(last)
         else:
@@ -217,10 +280,14 @@ def check_for_update(
             download = info.get("download_url") if info else None
             sha = info.get("download_sha256") if info else None
             size = info.get("download_size") if info else None
+            name = info.get("name") if info else None
+            published = info.get("published_at") if info else None
+            releases = info.get("releases") if info else None
             from_cache = False
             checked_at = t
             _save_state({"checked_at": t, "latest_version": latest, "url": link, "download_url": download,
-                         "download_sha256": sha, "download_size": size})
+                         "download_sha256": sha, "download_size": size, "release_name": name,
+                         "published_at": published, "releases": releases})
 
     if not isinstance(latest, str) or parse_semver(latest) is None:
         status = "unavailable"
@@ -231,16 +298,24 @@ def check_for_update(
         status = "up_to_date"
     download_ok = isinstance(download, str) and download.lower().startswith("https://")
     dl: dict[str, Any] = {"state": "none", "installer_path": None}
-    if status == "update_available" and download_ok and isinstance(latest, str):
+    changes: list[dict[str, Any]] = []
+    if status == "update_available" and isinstance(latest, str):
         from khensu_services.updates import downloader
 
-        sha_arg = sha if isinstance(sha, str) else None
-        size_arg = size if isinstance(size, int) else None
-        dl = (downloader.ensure_downloaded(latest, download, sha_arg, size_arg)
-              if start_download else downloader.status(latest))
+        changes = _changes_since(releases, current_version)
+        if download_ok:
+            dl = downloader.status(latest)     # reports; only POST /updates/download starts one
     return {**base, "status": status, "latest_version": latest,
+            "release_name": name if isinstance(name, str) and name and status == "update_available" else None,
+            "published_at": (published if isinstance(published, str) and published
+                             and status == "update_available" else None),
+            "changes": changes,
             "download_state": dl["state"], "installer_path": dl.get("installer_path"),
+            "downloaded_bytes": int(dl.get("downloaded_bytes") or 0),
+            "download_total": dl.get("total_bytes") or (size if isinstance(size, int) else None),
+            "download_reason": dl.get("reason"),
+            "download_size": size if isinstance(size, int) and download_ok else None,
+            "download_verifiable": bool(download_ok and isinstance(sha, str) and sha),
             "url": link if isinstance(link, str) and link else None,
-            "download_url": (download if isinstance(download, str) and download.lower().startswith("https://")
-                             else None),
+            "download_url": download if download_ok else None,
             "checked_at": checked_at, "from_cache": from_cache}

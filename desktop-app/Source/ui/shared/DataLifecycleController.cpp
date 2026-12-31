@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/shared/DataLifecycleController.cpp
 #include "DataLifecycleController.h"
+#include <khensu/session/DatabaseRestore.h>
 #include <khensu/session/SessionManager.h>
 #include <khensu/feedback/FeedbackManager.h>
 #include <khensu/common/AppPaths.h>
@@ -88,6 +89,58 @@ void DataLifecycleController::backupDatabaseToFile(juce::Component* parent,
         });
 }
 
+void DataLifecycleController::restoreDatabaseFromFile(juce::Component* parent,
+                                                      std::function<void(bool ok, juce::String message)> onDone)
+{
+    juce::ignoreUnused(parent);
+    const auto backups = configDir_.getChildFile("backups");
+    chooser_ = std::make_unique<juce::FileChooser>(
+        TRANS("Restore Khensu database"),
+        backups.isDirectory() ? backups : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.db");
+    chooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this, onDone](const juce::FileChooser& fc) {
+            const auto chosen = fc.getResult();
+            if (chosen == juce::File{}) return; // cancelled
+            runInBackground_([this, alive = std::weak_ptr<int>(lifetime_), chosen, onDone] {
+                const auto info = database_restore::inspect(chosen);
+                juce::MessageManager::callAsync([this, alive, chosen, info, onDone] {
+                    if (alive.expired()) return;
+                    if (info.is_ok())
+                        confirmRestore(chosen, info.value().sessions, onDone);
+                    else
+                        onDone(false, TRANS("Nothing was changed.") + " " + juce::String(info.error()));
+                });
+            });
+        });
+}
+
+void DataLifecycleController::confirmRestore(const juce::File& backup, int sessions,
+                                             std::function<void(bool ok, juce::String message)> onDone)
+{
+    juce::AlertWindow::showOkCancelBox(
+        juce::MessageBoxIconType::QuestionIcon, TRANS("Restore this backup?"),
+        backup.getFileName() + "\n" + backup.getLastModificationTime().toString(true, true, false) + " - " +
+            juce::String(sessions) + " " + TRANS("session(s)") + "\n\n" +
+            TRANS("It replaces every session, setting and fix record Khensu has now, the next time Khensu opens. "
+                  "The database you have now is kept in the backups folder."),
+        TRANS("Restore"), TRANS("Cancel"), nullptr,
+        juce::ModalCallbackFunction::create([this, alive = std::weak_ptr<int>(lifetime_), backup, onDone](int result) {
+            if (result != 1 || alive.expired()) return;
+            const juce::File database = configDir_.getChildFile("khensu.db");
+            runInBackground_([backup, database, onDone] {
+                const auto staged = database_restore::stage(backup, database);
+                juce::MessageManager::callAsync([staged, onDone] {
+                    if (staged.is_ok())
+                        onDone(true, TRANS("Ready. Close Khensu and any DAW with the Khensu plug-in, then open Khensu "
+                                           "again to finish the restore."));
+                    else
+                        onDone(false, TRANS("Nothing was changed.") + " " + juce::String(staged.error()));
+                });
+            });
+        }));
+}
+
 void DataLifecycleController::runScheduledBackupIfDue()
 {
     if (storageDegraded_) return; // AUDIT-013: never back up the in-memory fallback
@@ -146,6 +199,8 @@ void DataLifecycleController::deleteSessionAndDerivedData(const juce::String& se
 
 void DataLifecycleController::deleteAllKhensuData(std::function<void(bool ok, juce::String error)> onDone)
 {
+    // A restore waiting for the next launch would bring the data back.
+    database_restore::pendingFile(configDir_.getChildFile("khensu.db")).deleteFile();
     // Feedback first: its rows share khensu.db, so the compaction below
     // (after the sessions delete) purges both.
     if (feedbackMgr_) {

@@ -224,6 +224,13 @@ void SidebarComponent::setPythonStatus(PythonStatus s, int restartAttempt)
     repaint();
 }
 
+void SidebarComponent::setEngineBusy(bool busy)
+{
+    if (engineBusy_ == busy) return;
+    engineBusy_ = busy;
+    repaint();
+}
+
 juce::Rectangle<int> SidebarComponent::sessionBlockBounds() const
 {
     return getLocalBounds()
@@ -268,7 +275,7 @@ void SidebarComponent::paint(juce::Graphics& g)
 
             // Curved specular rim on the active capsule.
             juce::ColourGradient pillRim(
-                juce::Colours::white.interpolatedWith(KhensuTheme::accentTeal, 0.35f).withAlpha(0.32f), // theme-exempt(specular glint is white light in every theme)
+                KhensuTheme::specularWhite().interpolatedWith(KhensuTheme::accentTeal, 0.35f).withAlpha(0.32f),
                 pill.getTopLeft(), KhensuTheme::borderSubtle, pill.getBottomRight(), false);
             g.setGradientFill(pillRim);
             g.drawRoundedRectangle(pill.reduced(0.5f), pillR, 1.0f);
@@ -282,9 +289,14 @@ void SidebarComponent::paint(juce::Graphics& g)
         }
     }
 
-    // Brand: the wordmark, left-aligned with the rows below it.
+    // Brand: geometric prism emblem + wordmark, left-aligned with the rows below it.
     {
-        auto brand = getLocalBounds().removeFromTop(kBrandH).withTrimmedLeft(KhensuTheme::sp4 + 2);
+        auto brand = getLocalBounds().removeFromTop(kBrandH).withTrimmedLeft(KhensuTheme::sp3 + 2);
+        const auto emblemBox = brand.removeFromLeft(22).toFloat().withSizeKeepingCentre(18.0f, 18.0f);
+        nav_icons::draw(g, nav_icons::Icon::BrandMark, emblemBox.expanded(1.0f), KhensuTheme::accentTeal.withAlpha(0.28f),
+                        3.0f);
+        nav_icons::draw(g, nav_icons::Icon::BrandMark, emblemBox, KhensuTheme::accentTeal, 1.5f);
+        brand.removeFromLeft(KhensuTheme::sp2);
         const auto mark = KhensuTheme::uiFont(type::subtitle, juce::Font::bold).withExtraKerningFactor(0.16f);
         const juce::String word = "KHENSU"; // i18n-exempt(brand name)
         const int wordW = juce::GlyphArrangement::getStringWidthInt(mark, word) + 6;
@@ -322,17 +334,32 @@ void SidebarComponent::paint(juce::Graphics& g)
             g.setColour(KhensuTheme::textTertiary);
             g.drawText(TRANS("Open a file on Intake"), inner, juce::Justification::centredLeft, true);
         } else {
-            // Right: the readiness number, the largest figure in the sidebar.
+            // Right: miniature luminous readiness ring + score.
             if (readinessKnown_) {
-                auto scoreCol = inner.removeFromRight(46);
-                g.setFont(KhensuTheme::numericFont(KhensuTheme::kFontMetric - 4.0f, juce::Font::bold));
+                auto scoreCol = inner.removeFromRight(48);
+                const float ringD = juce::jmin(36.0f, static_cast<float>(scoreCol.getHeight()));
+                const auto ringRect = scoreCol.toFloat().withSizeKeepingCentre(ringD, ringD);
+                const float r = ringD * 0.5f - 2.5f;
+                const float frac = juce::jlimit(0.0f, 1.0f, readiness_ / 100.0f);
+                const juce::Colour ringCol = readiness_ >= 80.0f ? KhensuTheme::accentTeal
+                                           : readiness_ >= 55.0f ? KhensuTheme::accentAmber
+                                                                 : KhensuTheme::accentRed;
+                juce::Path track, arc;
+                constexpr float startAng = -juce::MathConstants<float>::halfPi;
+                track.addCentredArc(ringRect.getCentreX(), ringRect.getCentreY(), r, r, 0.0f, startAng,
+                                    startAng + juce::MathConstants<float>::twoPi, true);
+                arc.addCentredArc(ringRect.getCentreX(), ringRect.getCentreY(), r, r, 0.0f, startAng,
+                                  startAng + juce::MathConstants<float>::twoPi * frac, true);
+                g.setColour(KhensuTheme::bgRaised.withAlpha(0.85f));
+                g.strokePath(track, juce::PathStrokeType(2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour(ringCol.withAlpha(0.28f));
+                g.strokePath(arc, juce::PathStrokeType(5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour(ringCol);
+                g.strokePath(arc, juce::PathStrokeType(2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setFont(KhensuTheme::numericFont(type::secondary, juce::Font::bold));
                 g.setColour(KhensuTheme::textPrimary);
-                g.drawText(juce::String(juce::roundToInt(readiness_)), scoreCol.removeFromTop(scoreCol.getHeight() / 2 + 6),
-                           juce::Justification::bottomRight, false);
-                g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontLabel));
-                g.setColour(KhensuTheme::textTertiary);
-                g.drawText(TRANS("Readiness"), scoreCol.withTrimmedLeft(-20), juce::Justification::centredRight,
-                           false);
+                g.drawText(juce::String(juce::roundToInt(readiness_)), ringRect.toNearestInt(),
+                           juce::Justification::centred, false);
                 inner.removeFromRight(KhensuTheme::sp2);
             }
             // Left: status dot + name, then the genre.
@@ -404,7 +431,7 @@ void SidebarComponent::paint(juce::Graphics& g)
                                                                              : KhensuTheme::textTertiary;
     drawDot(pRow, dotColour, pythonStatus_ == PythonStatus::Starting || pythonStatus_ == PythonStatus::Stopped);
     g.setColour(KhensuTheme::textTertiary);
-    g.drawText(service_status::stateLine(pythonStatus_, pythonRestartAttempt_), pRow.withLeft(pRow.getX() + 14),
+    g.drawText(service_status::stateLine(pythonStatus_, pythonRestartAttempt_, engineBusy_), pRow.withLeft(pRow.getX() + 14),
                juce::Justification::centredLeft, true);
 }
 

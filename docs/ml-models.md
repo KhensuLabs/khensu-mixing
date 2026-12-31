@@ -12,7 +12,7 @@ models sit beside.
 Khensu draws a hard line between three tiers, and the UI is always honest
 about which one produced a given number:
 
-1. **Rule-based DSP (the default — the large majority of the 76 analyzer
+1. **Rule-based DSP (the default — the large majority of the ~82 analyzer
    modules)** — real
    measurements with a documented formula, no training data involved.
    Loudness, dynamics, spectral balance, stereo field, masking, translation
@@ -62,6 +62,7 @@ it. What's required:
 | `clap_ai_probe.json` (`local-services/resources/models/`) | AI-generation likelihood: one logistic head on the same embedding. Reported beside the AI Detection verdict, never in it (`/analyze/artifacts_scan` `clap_probe`, learned scans only) | 1,600 SONICS songs (800 Suno, 800 Udio) vs 1,600 MTG-Jamendo tracks, both cut to the same 40 s and round-tripped through 128 kb/s MP3 | 5-fold AUC 1.00; trained without one generator, AUC on it 1.00 (Suno) and 0.99 (Udio); on 297 human-made archive.org tracks (a source it never saw) 7.1% scored as AI, and it scored none of 3 Suno songs found there as AI. Untested on AI music from other datasets: a near-perfect AUC on two sources is a warning, not a result |
 | AudioSeal / WavMark | Generative-audio watermark presence detection | Third-party (Meta / open-source), pre-trained | Verified 0/300 false positives at the production 0.5 threshold on real music |
 | Demucs (`htdemucs`) | 4-stem source separation | Third-party (Meta), pre-trained | Available once the reviewed `stems` profile is installed (`packaging/install-optional-stack.ps1 -Stack stems`; not a pyproject extra) |
+| RoFormer (`mel_roformer`, `bs_roformer_4stem`, `bs_roformer_dereverb`) | Vocal separation, 4-stem separation, reverb removal | Third-party, pre-trained (`analysis/roformer.py` pins each file; the network is `roformer_net.py`) | Runs on the same PyTorch as Demucs; each model is downloaded on first use when model downloads are on. No separate package |
 | basic-pitch | Polyphonic pitch transcription | Third-party (Spotify), pre-trained; its bundled **ONNX** model, no TensorFlow (PKG-1) | Available once the pitch profile is installed in the separate `local-services/.venv311` (Python 3.11) with `--no-deps --require-hashes -r requirements-pitch-hashed.txt`; otherwise `librosa.pyin` (monophonic) |
 
 Model cards (`resources/models/<name>.card.md` + `.card.json`) and the
@@ -213,7 +214,7 @@ mechanically-defined phenomenon) is not.
 | `faster-whisper` | Lyric transcription (CTranslate2, no separate torch stack) | `.[asr]` |
 | `audioseal`, `wavmark` | Third-party generative-audio watermark detectors | `.[ai_detect]` |
 | `encodec` | Real RVQ neural codec for `artifact_model`'s training corpus | `.[ai_detect]` |
-| `laion-clap`, `pyacoustid` | Audio embeddings for sound classification; Chromaprint fingerprinting — listed but not yet wired into any shipped feature | `.[ai_detect]` |
+| `laion-clap`, `pyacoustid` | Audio embeddings (`analysis/embeddings.py`, `learned/clap_probes.py`, similar-reference search) and optional Chromaprint/AcoustID fingerprinting (`analysis/fingerprint.py`) | `.[ai_detect]` |
 
 ## LLM providers (fully optional)
 

@@ -10,6 +10,10 @@ output's integrated loudness, true peak and octave-band levels, measured with
 the service's meters. The C++ parity test (tests/shared-core/
 test_offline_chain_renderer.cpp) rebuilds the signals from the recipes,
 renders the same chains natively and compares (0.05 LU, 0.1 dB per band).
+Those three describe the whole file and the mono sum, so each case also has
+``envelope_db``: the level of every channel in 100 ms frames. Without it a
+render with left and right swapped, 20 ms late or with its gain wobbling
+matched the fixture.
 
 FN2-2a added the four processors that used to need the engine
 (SpectralDenoise, TransientShaper, TapeSaturation, StereoWidener), a hissy
@@ -41,8 +45,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "local-services"))
 
-from khensu_services.analysis import loudness  # noqa: E402
-from khensu_services.copilot import dsp  # noqa: E402
+from khensu_services.analysis import loudness
+from khensu_services.copilot import dsp
 
 OUT = ROOT / "tests" / "shared-core" / "fixtures" / "render_parity.json"
 
@@ -224,6 +228,20 @@ def render(x: np.ndarray, sr: int, chain: list[dict], key: np.ndarray | None = N
     return np.atleast_2d(processed)
 
 
+ENVELOPE_S = 0.1
+ENVELOPE_FLOOR_DB = -100.0
+
+
+def envelope(y: np.ndarray, sr: int) -> list[str]:
+    """Each channel's RMS level (dB, floored) in whole ``ENVELOPE_S`` frames;
+    one space-separated string per channel keeps the JSON readable."""
+    frame = round(ENVELOPE_S * sr)
+    n = y.shape[1] // frame
+    power = (np.asarray(y, dtype=np.float64)[:, :n * frame].reshape(y.shape[0], n, frame) ** 2).mean(axis=2)
+    db = 10.0 * np.log10(np.maximum(power, 10.0 ** (ENVELOPE_FLOOR_DB / 10.0)))
+    return [" ".join(f"{v:.3f}" for v in channel) for channel in db]
+
+
 def measure(y: np.ndarray, sr: int) -> dict:
     centers, levels = _meters.octave_levels(y.mean(axis=0), sr)
     return {
@@ -231,6 +249,7 @@ def measure(y: np.ndarray, sr: int) -> dict:
         "true_peak_dbtp": float(loudness.true_peak_dbtp(y, sr)),
         "octave_centers_hz": centers,
         "octave_levels_db": levels,
+        "envelope_db": envelope(y, sr),
     }
 
 
@@ -268,6 +287,8 @@ def build() -> dict:
         "band_tolerance_db": 0.1,
         "true_peak_tolerance_db": 0.1,
         "noise_floor_tolerance_db": 0.1,
+        "envelope_s": ENVELOPE_S,
+        "envelope_tolerance_db": 0.1,
         "signals": SIGNALS,
         "key_signals": KEY_SIGNALS,
         "cases": cases,

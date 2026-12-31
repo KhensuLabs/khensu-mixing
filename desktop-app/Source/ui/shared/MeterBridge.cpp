@@ -165,7 +165,16 @@ void MeterBridge::showAnalysedWhileIdle()
     loudness_.setValues(LiveLoudness::kSilence, haveLufs ? stMax : LiveLoudness::kSilence,
                         haveLufs ? lufs : LiveLoudness::kSilence);
     if (r.loudness.lra_measured) loudness_.setLoudnessRange(r.loudness.lra);
-    if (r.loudness.true_peak_dbtp > -98.0f) truePeak_.setPeaks(r.loudness.true_peak_dbtp, r.loudness.true_peak_dbtp);
+    if (r.loudness.true_peak_dbtp > -98.0f) {
+        // The meter holds its highest reading. After a fix that lowered the
+        // peak it went on showing the original's (-0.6 dBTP under a version
+        // measured at -1.1): another analysed value starts a new hold.
+        if (std::abs(r.loudness.true_peak_dbtp - shownAnalysedPeak_) > 0.005f) {
+            shownAnalysedPeak_ = r.loudness.true_peak_dbtp;
+            truePeak_.resetHold();
+        }
+        truePeak_.setPeaks(r.loudness.true_peak_dbtp, r.loudness.true_peak_dbtp);
+    }
     correlation_.setCorrelation(r.stereo.correlation);
     if (layout_ == Layout::Compact) {
         Readout next = readout_;
@@ -275,7 +284,7 @@ void MeterBridge::paintCompact(juce::Graphics& g)
         const int intW = juce::GlyphArrangement::getStringWidthInt(KhensuTheme::labelFont(KhensuTheme::kFontLabel), intStr) + 6;
         label(hdr.removeFromRight(juce::jmin(intW, hdr.getWidth() / 2)), intStr, juce::Justification::centredRight);
         // Stopped, the readout is the analysed file's, and says so.
-        label(hdr, stopped ? TRANS("Analysed LUFS") : TRANS("Short-term LUFS"));
+        label(hdr, stopped ? TRANS("Analyzed LUFS") : TRANS("Short-term LUFS"));
         auto row = r;
         value(row.removeFromLeft(46), lufsText(readout_.shortTerm), KhensuTheme::textPrimary);
         auto bar = row.reduced(0, 8).toFloat();

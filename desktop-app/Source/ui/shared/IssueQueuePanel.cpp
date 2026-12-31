@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/shared/IssueQueuePanel.cpp
 #include "IssueQueuePanel.h"
+#include "../../session/RenderNaming.h"
 #include "BandSoloChain.h"
 #include "../Dashboard/FindingCardMap.h"
 #include "PanelRunState.h"
@@ -22,6 +23,7 @@
 #include "RenderPaths.h"
 #include "UndoToast.h"
 #include "../../settings/OnlineSettings.h"
+#include <algorithm>
 #include <khensu/common/AppPaths.h>
 #include <khensu/session/Session.h>
 #include <khensu/targets/GenreDatabase.h>
@@ -64,7 +66,9 @@ std::string keyOf(const IIssues::Issue& issue) { return issue.recId.empty() ? is
 
 bool canFix(const IIssues::Issue& issue)
 {
-    return issue.state == IIssues::State::Open && !issue.recId.empty() && issue.renderable;
+    // Not while its fix is in the current version: the card there offers
+    // Stronger, Gentler and Undo; the same move on top of itself is neither.
+    return issue.state == IIssues::State::Open && !issue.recId.empty() && issue.renderable && !issue.fix;
 }
 
 /// Previews live in the temp folder (an allowed output root), never beside
@@ -120,12 +124,29 @@ class IssueQueuePanel::Row final : public juce::Component {
         addChildComponent(previewButton_);
 
         prediction_ = finding_evidence::predictFix(juce::String(issue_.code));
+        if (issue_.fix) {
+            result_ = fix_card::build(issue_, owner_.controller_.analysis().currentVerification());
+            setDescription(fix_card::headline(result_));
+            card_ = std::make_unique<FixResultCard>();
+            card_->onHearAb = [this] { owner_.toggleAb(); };
+            card_->onHearChange = [this] { owner_.hearWhatChanged(); };
+            card_->onToggleDifference = [this] { owner_.toggleDifference(); };
+            card_->onShowFile = [path = issue_.fix->path] { juce::File(path).revealToUser(); };
+            // The queue rebuilds on the next turn, so this row outlives its click.
+            card_->onUndo = [this] { owner_.undoFix(); };
+            card_->onStronger = [this] { owner_.runRefine(issue_.recId, true); };
+            card_->onGentler = [this] { owner_.runRefine(issue_.recId, false); };
+            card_->onCheckAgain = [this] { owner_.controller_.issues().verify(); };
+            addChildComponent(*card_);
+        }
         updateLabels();
     }
 
     const IIssues::Issue& issue() const noexcept { return issue_; }
     std::string key() const { return keyOf(issue_); }
     const juce::String& reachNote() const noexcept { return reachNote_; }
+    /// The fix's result card; null while no fix of it is in the version.
+    FixResultCard* card() const noexcept { return card_.get(); }
 
     void setExpanded(bool expanded)
     {
@@ -151,6 +172,18 @@ class IssueQueuePanel::Row final : public juce::Component {
                                     : TRANS("Render the fix from the current version and check whether it worked"));
         button_role::markPrimary(primary_, expanded_ && label.isNotEmpty());
 
+        if (card_ != nullptr) {
+            const auto& playback = owner_.controller_.playback();
+            FixResultCard::Actions a;
+            a.ab = playback.hasAbComparison();
+            a.abLabel = abLabelFor(playback);
+            a.canUndo = owner_.controller_.renders().canUndoRender();
+            a.busy = owner_.controller_.issues().fixInProgress();
+            a.differenceShown = expanded_ && owner_.showDifference_;
+            card_->setModel(result_, a);
+            card_->hostDifference(a.differenceShown ? &owner_.difference_ : nullptr);
+            card_->setVisible(expanded_);
+        }
         const bool controls = expanded_ && canFix(issue_);
         amount_.setVisible(controls);
         previewButton_.setVisible(controls);
@@ -159,10 +192,11 @@ class IssueQueuePanel::Row final : public juce::Component {
         resized();
     }
 
-    int preferredHeight() const
+    int preferredHeight(int width) const
     {
         int h = kCollapsedH + (reachNote_.isEmpty() ? 0 : 18);
         if (!expanded_) return h;
+        if (card_ != nullptr) return h + card_->preferredHeight(width - kCardInset - 12) + 10;
         h += 6 + howLines() * 18;
         if (prediction_.isNotEmpty() && canFix(issue_)) h += 20;
         if (!issue_.rec.trade_off.empty()) h += 18;
@@ -209,13 +243,14 @@ class IssueQueuePanel::Row final : public juce::Component {
             g.drawText(word, meta.removeFromLeft(w), juce::Justification::centredLeft, false);
         }
         g.setColour(KhensuTheme::textTertiary);
-        g.drawText(IssueQueuePanel::stateLabel(issue_), meta, juce::Justification::centredLeft, true);
+        g.drawText(card_ != nullptr ? fix_card::headline(result_) : IssueQueuePanel::stateLabel(issue_), meta,
+                   juce::Justification::centredLeft, true);
         if (reachNote_.isNotEmpty()) { // NEW-10: informational, not a severity colour
             g.setColour(KhensuTheme::textSecondary);
             g.setFont(KhensuTheme::labelFont(type::caption).italicised());
             g.drawFittedText(reachNote_, text.removeFromTop(18), juce::Justification::centredLeft, 1);
         }
-        if (!expanded_) return;
+        if (!expanded_ || card_ != nullptr) return; // the card says the rest
 
         text.removeFromTop(6);
         g.setColour(KhensuTheme::textSecondary);
@@ -265,6 +300,14 @@ class IssueQueuePanel::Row final : public juce::Component {
         if (primary_.isVisible())
             primary_.setBounds(right.removeFromRight(primaryWidth()).withSizeKeepingCentre(primaryWidth(),
                                                                                            KhensuTheme::buttonHSmall));
+        if (card_ != nullptr) {
+            card_->setBounds(getLocalBounds()
+                                 .withTrimmedLeft(kCardInset)
+                                 .withTrimmedRight(12)
+                                 .withTrimmedTop(kCollapsedH + (reachNote_.isEmpty() ? 0 : 18))
+                                 .withTrimmedBottom(10));
+            return;
+        }
         if (!expanded_ || !canFix(issue_)) return;
         auto body = getLocalBounds().withTrimmedLeft(20).withTrimmedRight(12);
         body.removeFromTop(kCollapsedH + (reachNote_.isEmpty() ? 0 : 18) + 6 + howLines() * 18);
@@ -306,7 +349,15 @@ class IssueQueuePanel::Row final : public juce::Component {
     }
     void focusLost(FocusChangeType) override { repaint(); }
 
+    static juce::String abLabelFor(const IPlayback& playback)
+    {
+        return !playback.isPlaying()            ? TRANS("Hear A/B")
+               : playback.isPlayingProcessed() ? TRANS("Playing B - switch to A")
+                                               : TRANS("Playing A - switch to B");
+    }
+
   private:
+    static constexpr int kCardInset = 20;
     int primaryWidth() const { return primary_.getButtonText() == TRANS("Reopen") ? 84 : 92; }
     int rightControlsWidth() const { return KhensuTheme::buttonHSmall + 4 + 6 + (primary_.isVisible() ? primaryWidth() : 0); }
 
@@ -319,11 +370,11 @@ class IssueQueuePanel::Row final : public juce::Component {
 
     void showMenu(juce::Component* target)
     {
-        enum { kWhy = 1, kPlay, kDone, kStronger, kGentler, kReopen, kFix, kCard, kDismissBase = 100, kSectionBase = 200 };
+        enum { kWhy = 1, kPlay, kDone, kStronger, kGentler, kReopen, kCheck, kCard, kDismissBase = 100, kSectionBase = 200 };
         auto& issues = owner_.controller_.issues();
         const bool open = issue_.state == IIssues::State::Open;
         const bool hasRec = !issue_.recId.empty();
-        const bool improved = canFix(issue_) && issue_.check == IIssues::Check::Improved;
+        const bool improved = card_ != nullptr && result_.verdict == fix_card::Verdict::Improved && result_.isCurrent;
         juce::PopupMenu m;
         m.addItem(kWhy, TRANS("Why? - what was measured and how to fix it"),
                   hasRec || !issue_.rec.suggested_action.empty());
@@ -341,6 +392,7 @@ class IssueQueuePanel::Row final : public juce::Component {
             m.addItem(kStronger, TRANS("Stronger - render half the fix again"));
             m.addItem(kGentler, TRANS("Gentler - step back and render half of it"));
         }
+        if (card_ != nullptr) m.addItem(kCheck, TRANS("Check again"), !issue_.fix->checking);
         // VIZ-N3: the fix in one section only ("fix the chorus only").
         std::vector<SectionData> sections;
         if (owner_.controller_.hasAnalysis() && owner_.controller_.currentAnalysis().section_analysis)
@@ -409,6 +461,9 @@ class IssueQueuePanel::Row final : public juce::Component {
             case kReopen:
                 issues.reopen(id);
                 return;
+            case kCheck:
+                issues.verify();
+                return;
             default:
                 break;
             }
@@ -432,6 +487,8 @@ class IssueQueuePanel::Row final : public juce::Component {
     IIssues::Issue issue_;
     juce::String reachNote_;
     juce::String prediction_;
+    fix_card::Model result_; ///< AUD-UX-002, with card_
+    std::unique_ptr<FixResultCard> card_;
     bool expanded_ = false;
     juce::TextButton primary_;
     juce::TextButton more_{"..."}; // i18n-exempt(an ellipsis glyph, not prose)
@@ -456,8 +513,9 @@ IssueQueuePanel::IssueQueuePanel(IAppController& controller) : PanelCard(control
     setExplainer(TRANS("Issue queue"),
                  TRANS("Every finding of this session in one list, most severe first, and drawn on the spectrum "
                        "above where it lives. Fix renders a correction from the current version at the chosen "
-                       "amount - fixes stack - and Khensu then re-analyses that version to say whether each "
-                       "finding was resolved, improved, unchanged or got worse. Preview renders the fix as an "
+                       "amount - fixes stack - and Khensu then re-analyzes that version: the fixed issue opens with "
+                       "the number before and after, the target, what else moved and the file. A fix that did not "
+                       "clear its finding says so and the issue stays open. Preview renders the fix as an "
                        "audition in the A/B first; Keep makes it a version. Mark done (in ...) when you handled "
                        "it yourself; Dismiss when it is not a problem for this mix (Khensu learns from it)."));
 
@@ -467,7 +525,7 @@ IssueQueuePanel::IssueQueuePanel(IAppController& controller) : PanelCard(control
     addAndMakeVisible(milestoneLabel_);
     checkLabel_.setFont(KhensuTheme::labelFont(type::caption));
     addAndMakeVisible(checkLabel_);
-    checkAgainButton_.setTooltip(TRANS("Re-analyse the current version and compare it with the original"));
+    checkAgainButton_.setTooltip(TRANS("Re-analyze the current version and compare it with the original"));
     checkAgainButton_.onClick = [this] { controller_.issues().verify(); };
     addChildComponent(checkAgainButton_);
     hearButton_.setTooltip(TRANS("Loop the parts of the track the last version changed, loudness-matched (B switches A/B)"));
@@ -475,17 +533,7 @@ IssueQueuePanel::IssueQueuePanel(IAppController& controller) : PanelCard(control
     addChildComponent(hearButton_);
     abButton_.setTooltip(TRANS("Play the current version (B) against the original (A), loudness-matched; "
                                "each click flips sides at the same position (B)"));
-    abButton_.onClick = [this] {
-        auto& playback = controller_.playback();
-        if (!playback.hasAbComparison()) return;
-        if (playback.isPlaying())
-            playback.setAbSide(!playback.isPlayingProcessed());
-        else {
-            playback.setAbSide(true);
-            playback.playAudio();
-        }
-        updateAbButton();
-    };
+    abButton_.onClick = [this] { toggleAb(); };
     addChildComponent(abButton_);
     prevTimedButton_.setTooltip(TRANS("The previous finding in time: loop its moment"));
     prevTimedButton_.onClick = [this] { stepPlaylist(false); };
@@ -577,6 +625,7 @@ juce::String IssueQueuePanel::primaryLabel(const IIssues::Issue& issue, float am
         const int pct = juce::roundToInt(amount * 100.0f);
         return pct >= 100 ? TRANS("Fix") : TRANS("Fix") + " " + juce::String(pct) + "%";
     }
+    if (issue.fix) return {}; // its result card carries the actions (one primary per card)
     if (issue.state != IIssues::State::Open && !issue.recId.empty()) return TRANS("Reopen");
     return {};
 }
@@ -636,13 +685,17 @@ void IssueQueuePanel::refresh()
     else if (current.isEmpty())
         check = TRANS("The original is current. Fix an issue and Khensu checks whether it worked.");
     checkLabel_.setText(check, juce::dontSendNotification);
-    checkAgainButton_.setVisible(current.isNotEmpty() && !controller_.analysis().verificationRunning());
-    hearButton_.setVisible(current.isNotEmpty() && controller_.analysis().currentVerification() != nullptr);
+    // A fix in the current version carries its own result and actions
+    // (AUD-UX-002); the header's are for a version made elsewhere.
+    hasFixCard_ = std::any_of(issues.begin(), issues.end(), [](const auto& i) { return i.fix.has_value(); });
+    checkAgainButton_.setVisible(!hasFixCard_ && current.isNotEmpty() && !controller_.analysis().verificationRunning());
+    hearButton_.setVisible(!hasFixCard_ && current.isNotEmpty() && controller_.analysis().currentVerification() != nullptr);
     if (changedFor_ != current) changedRegions_.clear();
     updateAbButton();
 
     for (auto& r : rows_)
         content_.removeChildComponent(r.get());
+    if (difference_.getParentComponent() != this) addChildComponent(difference_); // out of its card before that goes
     rows_.clear();
     // NEW-10: the user's monitoring, read here so a change in Settings shows
     // the next time the screen is opened.
@@ -650,6 +703,22 @@ void IssueQueuePanel::refresh()
         monitoringSource_ ? monitoringSource_()
                           : OnlineSettings::load(juce::File(juce::String(AppPaths::dataDirectory()))).monitoring
                                 .toStdString();
+    // A new version made by a fix, wherever Fix was pressed: its result is
+    // what the user is waiting for, so its row opens - and comes into view
+    // again when the check lands and moves it in the list.
+    const auto checkedNow = controller_.analysis().currentVerification() != nullptr ? current : juce::String();
+    bool reveal = checkedNow != checkedFor_ && checkedNow.isNotEmpty();
+    checkedFor_ = checkedNow;
+    if (current != resultFor_) {
+        resultFor_ = current;
+        showDifference_ = false;
+        for (const auto& issue : issues)
+            if (issue.fix && issue.fix->current) {
+                selectedKey_ = keyOf(issue);
+                reveal = true;
+                break;
+            }
+    }
     bool selectedFound = false;
     for (const auto& issue : issues)
         selectedFound = selectedFound || keyOf(issue) == selectedKey_;
@@ -675,7 +744,51 @@ void IssueQueuePanel::refresh()
     nextTimedButton_.setVisible(anyTimed);
     updateHero(animate);
     resized();
+    if (const auto* row = rowFor(selectedKey_); reveal && row != nullptr && row->card() != nullptr) scrollTo(*row);
     repaint();
+}
+
+void IssueQueuePanel::scrollTo(const juce::Component& row)
+{
+    const auto view = viewport_.getViewArea();
+    if (row.getY() < view.getY() || row.getBottom() > view.getBottom())
+        viewport_.setViewPosition(0, juce::jmax(0, row.getY() - 6));
+}
+
+void IssueQueuePanel::toggleAb()
+{
+    auto& playback = controller_.playback();
+    if (!playback.hasAbComparison()) return;
+    if (playback.isPlaying())
+        playback.setAbSide(!playback.isPlayingProcessed());
+    else {
+        playback.setAbSide(true);
+        playback.playAudio();
+    }
+    updateAbButton();
+}
+
+void IssueQueuePanel::undoFix()
+{
+    if (!controller_.renders().canUndoRender()) return;
+    controller_.renders().undoRender(); // the render tree's listeners reopen the issue and rebuild the list
+    setStatus(TRANS("Fix undone - the version before it is current again."));
+}
+
+void IssueQueuePanel::toggleDifference()
+{
+    showDifference_ = !showDifference_;
+    for (auto& r : rows_)
+        r->updateLabels();
+    updateDifference();
+    layoutRows();
+    if (const auto* row = rowFor(selectedKey_)) scrollTo(*row);
+}
+
+const fix_card::Model* IssueQueuePanel::resultForTesting(const std::string& key) const
+{
+    const auto* row = rowFor(key);
+    return row != nullptr && row->card() != nullptr ? &row->card()->model() : nullptr;
 }
 
 void IssueQueuePanel::updateHero(bool animate)
@@ -713,7 +826,7 @@ void IssueQueuePanel::updateHero(bool animate)
     for (const auto& issue : issues)
         if (issue.fixedAmount > 0.0f) {
             const auto response = hero_spectrum::fixResponse(issue.rec, issue.fixedAmount, model.spectrum,
-                                                             model.sampleRate);
+                                                             model.sampleRate, controller_.renders().fixTarget());
             for (size_t i = 0; i < after.size(); ++i)
                 after[i] += response[i];
         }
@@ -731,7 +844,10 @@ void IssueQueuePanel::updateDifference()
 {
     const auto original = controller_.activeSourcePath();
     const auto current = controller_.renders().currentRenderPath();
-    const bool show = controller_.hasActiveSession() && current.isNotEmpty() && current != original;
+    // In the fix's card when there is one, and only when asked for: for a
+    // limiter both curves are flat lines.
+    const bool show = controller_.hasActiveSession() && current.isNotEmpty() && current != original
+                      && (!hasFixCard_ || showDifference_);
     if (show != difference_.isVisible()) {
         difference_.setVisible(show);
         resized();
@@ -773,7 +889,8 @@ void IssueQueuePanel::updatePreviewCurve()
                                                   result.sample_rate > 0.0 ? result.sample_rate : 44100.0);
     if (points.size() < 4) points = hero_spectrum::bandPowerFromOctaves(result.spectral.rms_per_octave_db);
     auto response = hero_spectrum::fixResponse(row->issue().rec, amountFor(selectedKey_), points,
-                                               result.sample_rate > 0.0 ? result.sample_rate : 44100.0);
+                                               result.sample_rate > 0.0 ? result.sample_rate : 44100.0,
+                                               controller_.renders().fixTarget());
     bool any = false;
     for (const float v : response)
         any = any || std::abs(v) > 0.05f;
@@ -801,11 +918,7 @@ void IssueQueuePanel::select(const std::string& key, bool scrollToRow)
         updatePreviewCurve();
     }
     if (scrollToRow)
-        if (auto* row = rowFor(key)) {
-            const auto view = viewport_.getViewArea();
-            if (row->getY() < view.getY() || row->getBottom() > view.getBottom())
-                viewport_.setViewPosition(0, juce::jmax(0, row->getY() - 6));
-        }
+        if (auto* row = rowFor(key)) scrollTo(*row);
 }
 
 void IssueQueuePanel::moveSelection(int delta)
@@ -952,12 +1065,13 @@ void IssueQueuePanel::startPreview(const std::string& recId)
         return;
     }
     IRenders::ChainRender render;
-    render.chain = buildRecommendationChain(amount >= 1.0f ? issue->rec : scaledRecommendation(issue->rec, amount));
+    render.chain = buildRecommendationChain(amount >= 1.0f ? issue->rec : scaledRecommendation(issue->rec, amount),
+                                            controller_.renders().fixTarget());
     if (render.chain.empty()) return;
     const juce::String source = controller_.activeSourcePath();
     if (source.isEmpty()) return;
     const int token = ++preview_.token;
-    render.description = TRANS("Preview fix") + " " + juce::String(recId).substring(0, 8) + " #" + juce::String(token);
+    render.description = TRANS("Preview fix") + " " + render_naming::idToken(juce::String(recId)) + " #" + juce::String(token);
     render.sourceRecommendationId = juce::String(recId);
     preview_ = Preview{Preview::Stage::Rendering, recId, amount, previewFileFor(source).getFullPathName(),
                        render.description, controller_.sessionEpoch(), token};
@@ -1132,10 +1246,10 @@ void IssueQueuePanel::updateAbButton()
     const bool available = (controller_.renders().currentRenderPath().isNotEmpty() ||
                             preview_.stage == Preview::Stage::Ready) &&
                            playback.hasAbComparison();
-    abButton_.setVisible(available);
-    abButton_.setButtonText(!playback.isPlaying()             ? TRANS("Hear A/B")
-                            : playback.isPlayingProcessed() ? TRANS("Playing B - switch to A")
-                                                            : TRANS("Playing A - switch to B"));
+    abButton_.setVisible(available && (!hasFixCard_ || preview_.stage == Preview::Stage::Ready));
+    abButton_.setButtonText(Row::abLabelFor(playback));
+    for (auto& r : rows_)
+        if (r->card() != nullptr) r->updateLabels();
     resized();
 }
 
@@ -1173,7 +1287,7 @@ void IssueQueuePanel::resized()
     const int heroH = juce::jlimit(300, 440, juce::roundToInt(static_cast<float>(b.getHeight()) * 0.48f));
     hero_.setBounds(b.removeFromTop(heroH));
     b.removeFromTop(KhensuTheme::sp2);
-    if (difference_.isVisible()) {
+    if (difference_.isVisible() && difference_.getParentComponent() == this) {
         difference_.setBounds(b.removeFromTop(juce::jlimit(140, 190, b.getHeight() / 4)));
         b.removeFromTop(KhensuTheme::sp2);
     }
@@ -1189,7 +1303,7 @@ void IssueQueuePanel::layoutRows()
     const int w = juce::jmax(0, viewport_.getWidth() - viewport_.getScrollBarThickness() - 2);
     int y = 0;
     for (auto& r : rows_) {
-        const int h = r->preferredHeight();
+        const int h = r->preferredHeight(w);
         r->setBounds(0, y, w, h);
         y += h + 6;
     }

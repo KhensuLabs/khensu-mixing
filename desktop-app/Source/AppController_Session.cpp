@@ -251,12 +251,20 @@ void AppController::deleteActiveSessionAndDerivedData(std::function<void(bool ok
             renders.push_back(f);
     }
 
+    std::vector<juce::File> sources;
+    for (const auto& ref : sessions_.state().session->files) sources.emplace_back(juce::String(ref.path));
+
     jassert(dataLifecycleController_.has_value());
     dataLifecycleController_->deleteSessionAndDerivedData(
-        sessionId, stemsDir, [this, onDone, renders](bool ok, juce::String error) {
+        sessionId, stemsDir, [this, onDone, renders, sources, stemsDir](bool ok, juce::String error) {
             if (ok) {
                 for (const auto& f : renders)
                     if (f.existsAsFile()) f.deleteFile();
+                // AUD-UI-001: nothing of the session is left, so neither is
+                // its folder (an emptied stems folder used to stay behind).
+                if (stemsDir.isDirectory() && stemsDir.getNumberOfChildFiles(juce::File::findFilesAndDirectories) == 0)
+                    stemsDir.deleteFile();
+                for (const auto& source : sources) generated_files::removeFolderIfEmpty(source);
                 invalidateBackgroundReads();
                 resetSessionScopedState();
                 sessions_.state().session.reset();
@@ -297,6 +305,7 @@ void AppController::resetSessionScopedState()
     // autosave or export (AUDIT-002). Callbacks fire now with ok=false.
     renders_.resetForSession(); // + render history and the delta-solo source
     noticeBar_.withdraw("rerun-offer"); // AUTO-3: an offer for the session being left
+    noticeBar_.withdraw("offer-stems"); // AUD-UI-001: so is its stem-separation offer
     noticeBar_.withdraw(decision_notices::kMissingSessionFileId); // the left session's missing file
     // After the renders: a cancelled fix has reported by now. The issue
     // queue then forgets the session's states and fix renders (REF-2).
@@ -346,6 +355,13 @@ void AppController::runScheduledBackupIfDue()
 {
     jassert(dataLifecycleController_.has_value());
     dataLifecycleController_->runScheduledBackupIfDue();
+}
+
+
+void AppController::restoreDatabaseFromFile(std::function<void(bool ok, juce::String message)> onDone)
+{
+    jassert(dataLifecycleController_.has_value());
+    dataLifecycleController_->restoreDatabaseFromFile(this, std::move(onDone));
 }
 
 

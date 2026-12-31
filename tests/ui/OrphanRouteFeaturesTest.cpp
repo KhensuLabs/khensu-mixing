@@ -26,7 +26,7 @@ namespace ft = khensu::feature_text;
 
 TEST_CASE("getCodecPlatforms parses the live platform table", "[orphan-routes][codec]")
 {
-    FakeApplyChainServer server(19961);
+    FakeApplyChainServer server;
     server.setResponse("GET /analyze/codec/platforms",
                        {200, R"({"platforms":[{"id":"spotify","name":"Spotify AAC 256","codec":"aac",)"
                              R"("bitrate_k":256,"ext":".m4a"},{"id":"tidal","codec":"flac"},{"name":"no id"}]})"});
@@ -49,7 +49,7 @@ TEST_CASE("getCodecPlatforms fails cleanly offline", "[orphan-routes][codec]")
 
 TEST_CASE("Groove / harmony / reverb wrappers send file_path and parse", "[orphan-routes][performance]")
 {
-    FakeApplyChainServer server(19962);
+    FakeApplyChainServer server;
     server.setResponse("POST /analyze/groove_timing",
                        {200, R"({"bpm":96.0,"grid_offset_ms":14.5,"timing_std_ms":9.2,"ahead_fraction":0.1,)"
                              R"("behind_fraction":0.55,"swing_ratio":1.5,"pocket":"behind_grid",)"
@@ -92,7 +92,7 @@ TEST_CASE("Groove / harmony / reverb wrappers send file_path and parse", "[orpha
 TEST_CASE("Stem phase, vocal harmony and fingerprint compare send the generated keys",
           "[orphan-routes][performance]")
 {
-    FakeApplyChainServer server(19963);
+    FakeApplyChainServer server;
     server.setResponse("POST /analyze/stem_phase",
                        {200, R"({"pairs":[{"left":"bass","right":"drums","correlation":-0.8,"polarity":"inverted"}],)"
                              R"("stem_count":2})"});
@@ -146,7 +146,7 @@ TEST_CASE("Stem phase, vocal harmony and fingerprint compare send the generated 
 TEST_CASE("Chords svc parses the optional chord function; the panel prefers it (THY-05)",
           "[orphan-routes][chords]")
 {
-    FakeApplyChainServer server(19964);
+    FakeApplyChainServer server;
     server.setResponse("POST /analyze/chords",
                        {200, R"({"key":"C","mode":"major","key_confidence":0.9,"camelot":"8B","relative_key":"A minor",)"
                              R"("chords":[{"time_sec":0.0,"chord":"C","confidence":0.9,"roman":"I","diatonic":true,"function":"diatonic"},)"

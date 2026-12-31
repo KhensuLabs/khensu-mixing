@@ -83,7 +83,7 @@ TEST_CASE("the bearer token is never sent to the unauthenticated /health route",
     // Another test's AppController may have switched the process-wide gate
     // on; this case is about headers, not the gate.
     khensu::ipc::HttpServiceBridge::setServiceIdentityRequired(false);
-    khensu::test::FakeApplyChainServer server(19782);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("GET /health", {200, R"({"status":"ok"})"});
     server.setResponse("GET /analyze/metadata", {200, R"({"service_version":"x"})"});
 

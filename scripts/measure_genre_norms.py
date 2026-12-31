@@ -218,15 +218,37 @@ def _engine_codes() -> set[str]:
 
 def _fix_results() -> list[dict]:
     """Every fix-check result: the main run's, with a limited run's
-    (``fixcheck_extra.jsonl``) replacing it per track and defect."""
+    (``fixcheck_extra.jsonl``) replacing it per track and defect. Each result
+    carries its track as ``_key`` and its run as ``_run`` (fix / full)."""
     by: dict[tuple[str, str], dict] = {}
     for f in (FIX_RAW, FIX_RAW_EXTRA, FULLFIX_RAW):
         if f.exists():
             for line in f.read_text(encoding="utf-8").splitlines():
                 r = json.loads(line)
                 for d in r["defects"]:
-                    by[(r["key"], d["defect"])] = d
+                    by[(r["key"], d["defect"])] = {**d, "_key": r["key"],
+                                                   "_run": "full" if f == FULLFIX_RAW else "fix"}
     return list(by.values())
+
+
+def _clean_findings() -> dict[tuple[str, str], set[str]]:
+    """TD-14: the defect-free original's findings per (run, track), for
+    telling a side effect the fix introduced from one the defect only hid
+    (an injected wide sub lifts the whole-track width over the genre floor;
+    a track narrow before it reads as narrow again once the sub is mono).
+    ``full``: the clean deep pass of the same excerpt (full_raw*.jsonl).
+    ``fix``: the clean whole-track grading (dynamics, lossy corpus) - the
+    fix check grades a two-minute excerpt, so this one is approximate."""
+    out: dict[tuple[str, str], set[str]] = {}
+    known = {c for codes in FULL_DEFECTS.values() for c in codes}
+    for r in _full_rows():
+        out[("full", r["key"])] = {_base_code(c, known) for c in r["variants"]["clean"].get("findings", [])}
+    if DYN_RAW.parent.exists():
+        for r in _dyn_rows():
+            clean = r["variants"].get("clean", {})
+            if r["key"].startswith("lossy:") and not clean.get("error"):
+                out[("fix", r["key"][len("lossy:"):])] = set(clean.get("findings", []))
+    return out
 
 
 def report() -> dict:
@@ -318,8 +340,10 @@ def report() -> dict:
         tally: dict[str, dict[str, int]] = {}
         # OVH-6: per fixed finding, the findings its render introduced
         # (``new_findings``: in the regrade, not in the defective input) ->
-        # [renders, of which the input already peaked over the ceiling].
+        # [renders, of which the input already peaked over the ceiling,
+        #  of which the clean original already had the code (TD-14)].
         side: dict[str, dict[str, list[int]]] = {}
+        clean_codes = _clean_findings()
         for d in _fix_results():
             if not d.get("fired"):
                 continue
@@ -328,7 +352,7 @@ def report() -> dict:
             fired = [c for c in named[d["defect"]] if c in d.get("before", [])]
             credited = [d["chain_from"]] if d.get("chain_from") else fired[:1]
             for c in credited:
-                t = tally.setdefault(c, {"tried": 0, "cleared": 0, "advice_only": 0, "via": set()})
+                t = tally.setdefault(c, {"tried": 0, "cleared": 0, "cleared_own": 0, "advice_only": 0, "via": set()})
                 if d.get("via"):
                     t["via"].add(d["via"])
                 if d.get("outcome") == "advice_only":
@@ -336,16 +360,29 @@ def report() -> dict:
                 elif d.get("outcome") in ("cleared", "not_cleared"):
                     t["tried"] += 1
                     t["cleared"] += d["outcome"] == "cleared"
+                    # TD-13: the finding the render was made for no longer
+                    # fires. ``cleared`` asks that every finding naming the
+                    # defect be gone: limit_+8 names over_compressed,
+                    # lra_too_compressed (advice only - no render lifts the
+                    # section-to-section loudness range) and lufs_too_loud,
+                    # so an over_compressed fix that worked still counted as
+                    # not cleared on 16 of 74 tracks.
+                    t["cleared_own"] += c not in d.get("after", [])
                     peak_over = "true_peak_over" in d.get("before", [])
+                    on_clean = clean_codes.get((d.get("_run", "fix"), d.get("_key", "")))
                     for nc in d.get("new_findings", []):
                         for cc in credited:
-                            s_ = side.setdefault(cc, {}).setdefault(nc, [0, 0])
+                            s_ = side.setdefault(cc, {}).setdefault(nc, [0, 0, 0, 0])
                             s_[0] += 1
                             s_[1] += peak_over
+                            if on_clean is not None:
+                                s_[2] += 1
+                                s_[3] += nc in on_clean
         for c, t in tally.items():
             entry = out["findings"].setdefault(c, {"false_alarm_rate": 0.0, "fired_on": 0})
             entry["fix"] = {"tried": t["tried"], "advice_only": t["tried"] == 0 and t["advice_only"] > 0,
-                            **({"clears_rate": round(t["cleared"] / t["tried"], 4)} if t["tried"] else {})}
+                            **({"clears_rate": round(t["cleared"] / t["tried"], 4),
+                                "clears_own_rate": round(t["cleared_own"] / t["tried"], 4)} if t["tried"] else {})}
             if t["tried"]:
                 # rate: the share of tried fixes whose render introduced the
                 # code; peak_guard_share: of those, the share whose input
@@ -353,10 +390,15 @@ def report() -> dict:
                 # (copilot/dsp._apply_output_gain) turned the whole master
                 # down - the app's Fix renders the same way, so it is a real
                 # side effect, but the cause is the ceiling, not the fix.
+                # on_clean_share (TD-14): of the tracks with a clean
+                # original on record, the share whose original already had
+                # the code - the defect hid it, the fix did not cause it.
                 entry["fix"]["side_effects"] = [
                     {"code": nc, "rate": round(n_ / t["tried"], 4), "tracks": n_,
-                     "peak_guard_share": round(pk / n_, 4)}
-                    for nc, (n_, pk) in sorted(side.get(c, {}).items(), key=lambda kv: (-kv[1][0], kv[0]))]
+                     "peak_guard_share": round(pk / n_, 4),
+                     **({"on_clean_share": round(oc / known_, 4)} if known_ else {})}
+                    for nc, (n_, pk, known_, oc) in sorted(side.get(c, {}).items(),
+                                                          key=lambda kv: (-kv[1][0], kv[0]))]
             if "plugin" in t["via"]:
                 # STU-16: the desktop's Fix only advises on this finding
                 # (FindingEvidence.h / FixAllSafe read ``fix`` as the

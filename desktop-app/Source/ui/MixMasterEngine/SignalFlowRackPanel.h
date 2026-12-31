@@ -165,6 +165,7 @@ class SignalFlowRackPanel final : public PanelCard, private juce::Timer {
     Canvas canvas_;
     juce::Rectangle<float> unifiedEqBounds_;
     int eqH_ = 128; ///< the EQ canvas's height, set by layoutCanvas
+    bool compactRow0_ = false; ///< first row folded into its headers (layoutCanvas)
     int activeEqNode_ = -1;
     int hoveredEqNode_ = -1;
 

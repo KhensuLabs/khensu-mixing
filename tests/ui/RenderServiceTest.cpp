@@ -3,6 +3,8 @@
 // applied-render history (tree, undo/redo, describe), the AUDIT-002 session
 // check, the UIX-01 stems-directory refusal, derived-render parenting and the
 // session reset - without an AppController. Background work runs inline.
+#include "session/RecommendationChain.h"
+#include "ui/shared/RenderPaths.h"
 #include <catch2/catch_test_macros.hpp>
 #include "IBackgroundWork.h"
 #include "session/PlaybackService.h"
@@ -30,6 +32,9 @@ struct StemsInDir final : khensu::test::NullStems {
 };
 
 struct Fixture {
+    // These cases write the "rendered" audio beside the original themselves;
+    // the one-folder layout (AUD-UI-001) has its own cases in StemServiceTest.
+    khensu::generated_files::ScopedConfig beside{khensu::generated_files::Mode::BesideSource};
     khensu::test::ScopedTempDir tmp{"khensu-render-service-"}; // first: deleted after the services close khensu.db
     juce::File dir = tmp.file;
     InlineWork work;
@@ -540,4 +545,55 @@ TEST_CASE("RenderService renders a fix natively while the engine is down (OVH-9)
         f.renders->renderJobs().cancelAll();
     }
     juce::ignoreUnused(sessionId);
+}
+
+TEST_CASE("One-click fixes keep the master guard rails on a stereo-file session (AUD-WIRE-001)", "[split][renders][wire001]")
+{
+    Fixture f;
+    // No session: nothing to protect, the mix limits apply.
+    CHECK(f.renders->fixTarget() == khensu::mixerchain::FixTarget::Mix);
+
+    f.openSession(); // one stereo file
+    REQUIRE(f.sessions.state().session != nullptr);
+    CHECK(f.renders->fixTarget() == khensu::mixerchain::FixTarget::Master);
+
+    // The widest moves the headless runs produced: +12 dB high shelf, +15 dB low shelf.
+    khensu::Recommendation rec;
+    rec.id = "dull";
+    rec.suggested_parameters["eq_freq_hz"] = 150.0f;
+    rec.suggested_parameters["eq_gain_db"] = 15.0f;
+    rec.suggested_parameters["eq_q"] = 6.0f;
+    rec.suggested_parameters["eq_type"] = 2.0f; // low shelf
+
+    const auto isEq = [](const juce::String& effect) {
+        return effect.containsIgnoreCase("shelf") || effect.containsIgnoreCase("peak") || effect.containsIgnoreCase("eq");
+    };
+    const auto largestEqMove = [&](const std::vector<khensu::ipc::HttpServiceBridge::EffectSpec>& chain) {
+        float largest = 0.0f;
+        for (const auto& e : chain)
+            if (isEq(juce::String(e.effect)))
+                for (const auto& [name, value] : e.parameters)
+                    if (juce::String(name).containsIgnoreCase("gain")) largest = std::max(largest, std::abs(value));
+        return largest;
+    };
+
+    const auto asMaster = khensu::buildRecommendationChain(rec, f.renders->fixTarget());
+    REQUIRE_FALSE(asMaster.empty());
+    CHECK(largestEqMove(asMaster) > 0.0f);
+    CHECK(largestEqMove(asMaster) <= khensu::mixerchain::kMasterEqMaxGainDb + 1e-4f);
+    for (const auto& e : asMaster)
+        if (const auto q = e.parameters.find("q"); q != e.parameters.end() && isEq(juce::String(e.effect)))
+            CHECK(q->second <= khensu::mixerchain::kMasterEqMaxQ + 1e-4f);
+
+    // The user says it is still a mix: the wide moves are allowed again.
+    f.sessions.state().session->target.material = "mix";
+    CHECK(f.renders->fixTarget() == khensu::mixerchain::FixTarget::Mix);
+    CHECK(largestEqMove(khensu::buildRecommendationChain(rec, f.renders->fixTarget())) > khensu::mixerchain::kMasterEqMaxGainDb);
+
+    // A multitrack session is a mix unless the user says master.
+    f.sessions.state().session->target.material.clear();
+    f.sessions.state().session->files.front().track_role = "mix";
+    CHECK(f.renders->fixTarget() == khensu::mixerchain::FixTarget::Mix);
+    f.sessions.state().session->target.material = "master";
+    CHECK(f.renders->fixTarget() == khensu::mixerchain::FixTarget::Master);
 }

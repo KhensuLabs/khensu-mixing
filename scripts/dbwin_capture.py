@@ -6,7 +6,6 @@ debugger channel (OutputDebugString), not stdout, so a green Debug test run
 proves nothing unless that channel is read. This listens on the DBWIN
 protocol (the shared-memory buffer DebugView uses) and keeps only messages
 from the test process's own PID - other local programs also write to it.
-See docs/archive/2026-10-16-verification-sweep.md.
 
 Usage:
     python scripts/dbwin_capture.py <test.exe> [--report out.txt]

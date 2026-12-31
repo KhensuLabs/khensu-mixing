@@ -82,6 +82,36 @@ TEMPLATES: dict[str, dict[str, Callable[[dict], str | list[str]]]] = {
             "below 0.3 indicates phase risk."
         ),
     },
+    "channel_silent": {
+        "what": lambda f: "One channel of the stereo file is silent: all of the audio is in the other channel.",
+        "why_helps": lambda f: (
+            "On headphones and speakers the mix plays from one side only, and a mono fold-down loses 3 dB. "
+            "This is almost always an export or routing mistake, not a panning choice."
+        ),
+        "suggested_action": lambda f: (
+            "Check the export: the master and the bounce should be stereo, and no track or bus should be "
+            "hard-panned by accident. Export a mono source as a mono file or as two identical channels."
+        ),
+        "engineer_note": lambda f: (
+            "Usual causes are a mono source recorded onto one side of a stereo track, a hard-panned bus, "
+            "or one leg of a stereo cable or interface input missing."
+        ),
+        "severity_context": lambda f: f"Severity {f.get('severity', 0.0):.0f}/100.",
+        "confidence_reason": lambda f: (
+            "One channel's level is more than 60 dB under the other's over the whole file; a direct measurement."
+        ),
+        "most_likely_cause": lambda f: "A mono source on one side of a stereo export.",
+        "trade_off": lambda f: "None: a centred or two-channel export loses nothing.",
+        "bpm_mood_genre_relevance": lambda f: "A dead channel is an export fault in every genre.",
+        "comparison_to_similar_songs": lambda f: "Released masters carry signal in both channels.",
+        "alternative_strategies": lambda f: [
+            "Re-export in stereo after checking the master bus routing and pan.",
+            "Export the source as mono if it is a mono recording.",
+        ],
+        "how_to_verify": lambda f: (
+            "Re-export and load the file: both channels carry signal and the stereo width reads below 1.0."
+        ),
+    },
     "phase_issue": {
         "what": lambda f: (
             f"Stereo correlation is {f['measured_value']:.2f}, "

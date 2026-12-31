@@ -85,3 +85,31 @@ TEST_CASE("Mono ring writes keep the right channel live across a wrap", "[plugin
     for (int i = 0; i < 7; ++i) CHECK(rest.getSample(1, i) == Catch::Approx(rest.getSample(0, i)));
     for (int i = 0; i < 4; ++i) CHECK(first.getSample(1, i) == Catch::Approx(static_cast<float>(i + 1)));
 }
+
+TEST_CASE("Audit L-8: split-block peak accumulation preserves max across chunks and resets next block",
+          "[plugin][telemetry][audit]")
+{
+    CopilotRealtimeTelemetry telemetry;
+    telemetry.prepareToPlay(48000.0, 2);
+
+    juce::AudioBuffer<float> loud(2, 256);
+    loud.clear();
+    loud.setSample(0, 10, 0.5f);   // -6.02 dBFS
+    loud.setSample(1, 10, 0.25f);  // -12.04 dBFS
+
+    juce::AudioBuffer<float> quiet(2, 256);
+    quiet.clear();
+
+    // First chunk of a split host block (accumulatePeak = false), second chunk silent (accumulatePeak = true).
+    telemetry.process(loud, false);
+    telemetry.process(quiet, true);
+    const auto afterSplit = telemetry.snapshot();
+    CHECK(afterSplit.left_peak_db == Catch::Approx(-6.0206f).margin(0.02f));
+    CHECK(afterSplit.right_peak_db == Catch::Approx(-12.0412f).margin(0.02f));
+
+    // Next host block starts fresh (accumulatePeak = false): silence drops back to -96 dB.
+    telemetry.process(quiet, false);
+    const auto afterSilence = telemetry.snapshot();
+    CHECK(afterSilence.left_peak_db == Catch::Approx(-96.0f).margin(0.01f));
+    CHECK(afterSilence.right_peak_db == Catch::Approx(-96.0f).margin(0.01f));
+}

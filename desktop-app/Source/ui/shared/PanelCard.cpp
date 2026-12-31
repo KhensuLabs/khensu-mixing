@@ -4,6 +4,7 @@
 #include "KhensuLookAndFeel.h"
 #include "KhensuTheme.h"
 #include "KhensuEmptyState.h"
+#include "NavIcons.h"
 
 namespace khensu {
 
@@ -197,16 +198,15 @@ void PanelCard::setHeightResizeHandler(std::function<void(int)> handler)
 
 void PanelCard::PopOutButton::paintButton(juce::Graphics& g, bool over, bool down)
 {
-    auto r = getLocalBounds().toFloat().reduced(4.0f);
-    g.setColour((over || down ? KhensuTheme::accentTeal : KhensuTheme::textTertiary));
-    g.drawRoundedRectangle(r.withTrimmedRight(4.0f).withTrimmedTop(4.0f), 2.0f, 1.2f);
-    // Arrow from the box's centre toward its top-right corner (pop out), or
-    // the reverse (dock back).
-    const auto c = r.getCentre();
-    const auto corner = r.getTopRight();
-    const auto from = docked ? c : corner;
-    const auto to = docked ? corner : c;
-    g.drawArrow(juce::Line<float>(from, to), 1.4f, 5.0f, 5.0f);
+    auto r = getLocalBounds().toFloat().reduced(3.0f);
+    const auto col = (over || down ? KhensuTheme::accentTeal : KhensuTheme::textTertiary);
+    if (docked) {
+        nav_icons::draw(g, nav_icons::Icon::PopOut, r, col, 1.45f);
+    } else {
+        g.setColour(col);
+        g.drawRoundedRectangle(r.withTrimmedRight(3.0f).withTrimmedTop(3.0f), 2.0f, 1.2f);
+        g.drawArrow(juce::Line<float>(r.getTopRight(), r.getCentre()), 1.4f, 5.0f, 5.0f);
+    }
     if (hasKeyboardFocus(false)) {
         g.setColour(KhensuTheme::focusRing);
         g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 3.0f, 1.0f);
@@ -358,9 +358,13 @@ void PanelCard::paint(juce::Graphics& g)
         default:
             break;
         }
-        auto dotArea = chipArea.removeFromLeft(8).withSizeKeepingCentre(6, 6);
+        auto dotArea = chipArea.removeFromLeft(8).withSizeKeepingCentre(6, 6).toFloat();
+        if (analysisState_ != PanelAnalysisState::NotAnalyzed) {
+            g.setColour(dotColour.withAlpha(0.28f));
+            g.fillEllipse(dotArea.expanded(2.0f));
+        }
         g.setColour(dotColour);
-        g.fillEllipse(dotArea.toFloat());
+        g.fillEllipse(dotArea);
         chipArea.removeFromLeft(4);
         g.setFont(KhensuTheme::labelFont(type::caption));
         g.setColour(dotColour);
@@ -384,18 +388,11 @@ void PanelCard::paint(juce::Graphics& g)
     g.setColour(KhensuTheme::textSecondary);
     g.drawText(title_, headerBounds, juce::Justification::centredLeft, true);
 
-    // Collapse chevron (opt-in): points right when collapsed, down when open.
+    // Collapse chevron (opt-in): unified 24x24 vector icon family.
     if (collapsible_) {
-        auto cb = chevronBounds().toFloat();
-        const float cx = cb.getCentreX(), cy = cb.getCentreY();
-        juce::Path chevron;
-        if (collapsed_) {
-            chevron.addTriangle(cx - 3.0f, cy - 4.0f, cx - 3.0f, cy + 4.0f, cx + 3.0f, cy);
-        } else {
-            chevron.addTriangle(cx - 4.0f, cy - 3.0f, cx + 4.0f, cy - 3.0f, cx, cy + 3.0f);
-        }
-        g.setColour(KhensuTheme::textSecondary);
-        g.fillPath(chevron);
+        auto cb = chevronBounds().toFloat().withSizeKeepingCentre(14.0f, 14.0f);
+        nav_icons::draw(g, collapsed_ ? nav_icons::Icon::ChevronRight : nav_icons::Icon::ChevronDown, cb,
+                        KhensuTheme::textSecondary, 1.6f);
     }
 
     // Header rule

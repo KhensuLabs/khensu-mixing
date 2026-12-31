@@ -113,7 +113,7 @@ void MixMapCanvas::fetch()
         body->setProperty("drums_path", d);
         body->setProperty("bass_path", b);
         body->setProperty("other_path", o);
-        auto energy = bridge.postAnalyzeJson("/analyze/stem_energy_timeline", juce::var(body));
+        auto energy = bridge.postAnalyzeJson(khensu::api::routes::post_analyze_stem_energy_timeline.path, juce::var(body));
         return std::make_pair(std::move(masking), std::move(energy));
     }, [](MixMapCanvas& self, auto&& fetched) {
         auto& [masking, energy] = fetched;

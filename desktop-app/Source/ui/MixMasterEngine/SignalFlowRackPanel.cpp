@@ -24,6 +24,9 @@ constexpr int kVizH = 54;
 /// leaves room for, between these; below the minimum the rack scrolls.
 constexpr int kUnifiedEqH = 128;
 constexpr int kUnifiedEqMinH = 72;
+/// A compact first row: its dials, this size, sit in each module's header
+/// (the EQ above edits the same frequency, gain and Q by its nodes).
+constexpr int kCompactDialH = 24;
 constexpr int kRowGap = 10;
 constexpr int kMinKnob = 50;
 constexpr int kMaxKnob = 72;
@@ -397,15 +400,49 @@ void SignalFlowRackPanel::layoutCanvas(int width)
     for (const auto& m : modules_)
         specs.push_back(m.spec);
     knobW_ = rack_layout::knobWidthFor(specs, width, kModulePad, kModuleGap, kKnobGap, kMinKnob, kMaxKnob);
-    const int row0H = kModuleHeaderH + knobHeightFor(knobW_) + kModulePad;
     const int row1H = kModuleHeaderH + kVizH + knobHeightFor(knobW_) + kModulePad;
-    const int contentW = juce::jmax(rack_layout::rowWidth(specs, 0, knobW_, kModulePad, kModuleGap, kKnobGap),
-                                    rack_layout::rowWidth(specs, 1, knobW_, kModulePad, kModuleGap, kKnobGap));
-    const int canvasW = juce::jmax(width, contentW);
     // The screen caps the rack's height (MixMasterScreen gives it at most
-    // 58 % of the column), so the EQ takes what the two module rows leave,
-    // and the rack scrolls up and down only when even the smallest EQ does
-    // not fit - the module rows are never clipped.
+    // 58 % of the column). When the full EQ and full first row do not both
+    // fit, the first row folds into its headers - its dials move into the
+    // header row, smaller (the knob shows its value in a popup there) - so
+    // the EQ keeps its full height.
+    const int fullRow0H = kModuleHeaderH + knobHeightFor(knobW_) + kModulePad;
+    const int compactRow0H = kModuleHeaderH + kModulePad / 2;
+    const int scrollBarGuess = viewport_.getScrollBarThickness();
+    const int room = viewport_.getHeight() - scrollBarGuess;
+    compactRow0_ = room > 0 && kUnifiedEqH + 2 * kRowGap + fullRow0H + row1H > room;
+    const int row0H = compactRow0_ ? compactRow0H : fullRow0H;
+    // A compact module is as wide as its header needs - the power switch,
+    // the title and its small dials - not as its full-size dials would be,
+    // so a one-dial module (HPF) does not put its dial over its own title.
+    const auto titleFont = KhensuTheme::bodyFont(KhensuTheme::kFontBody).boldened();
+    auto baseWidth = [&](size_t i) {
+        const auto& m = modules_[i];
+        if (m.spec.row == 0 && compactRow0_) {
+            int w = 2 * (kModulePad - 2) + 8 + m.spec.slots * (kCompactDialH + 4)
+                    + juce::roundToInt(std::ceil(juce::GlyphArrangement::getStringWidth(titleFont, m.title)));
+            for (const auto& s : switches_)
+                if (s.module == static_cast<int>(i)) w += s.power ? 26 : 82;
+            return w;
+        }
+        return m.spec.slots * knobW_ + (m.spec.slots - 1) * kKnobGap + 2 * kModulePad;
+    };
+    auto usedWidth = [&](int row) {
+        int used = 0, count = 0;
+        for (size_t i = 0; i < modules_.size(); ++i) {
+            if (modules_[i].spec.row != row) continue;
+            used += baseWidth(i) + (count > 0 ? kModuleGap : 0);
+            ++count;
+        }
+        return used;
+    };
+    // A compact first row never widens the rack: when its titles need more
+    // than the view it shares the width out in proportion (titles elide).
+    const int contentW = juce::jmax(compactRow0_ ? juce::jmin(usedWidth(0), width) : usedWidth(0), usedWidth(1));
+    const int canvasW = juce::jmax(width, contentW);
+    // The EQ takes what the two module rows leave, and the rack scrolls up
+    // and down only when even the smallest EQ does not fit - the module rows
+    // are never clipped.
     const int modulesH = kRowGap + row0H + kRowGap + row1H;
     const int scrollBarH = canvasW > width ? viewport_.getScrollBarThickness() : 0;
     const int available = viewport_.getHeight() - scrollBarH;
@@ -419,18 +456,21 @@ void SignalFlowRackPanel::layoutCanvas(int width)
     // Each row is spread to the full width: spare room goes to the modules'
     // padding so the rows line up at both edges.
     for (int row = 0; row < 2; ++row) {
-        const int used = rack_layout::rowWidth(specs, row, knobW_, kModulePad, kModuleGap, kKnobGap);
+        const int used = usedWidth(row);
         int count = 0;
         for (const auto& m : modules_)
             if (m.spec.row == row) ++count;
-        const int spare = count > 0 ? (canvasWFinal - used) / count : 0;
+        const bool shrink = used > canvasWFinal; // only a compact first row
+        const int gaps = juce::jmax(0, count - 1) * kModuleGap;
+        const double scale = shrink && used > gaps ? static_cast<double>(canvasWFinal - gaps) / (used - gaps) : 1.0;
+        const int spare = count > 0 && !shrink ? (canvasWFinal - used) / count : 0;
         int x = 0;
         const int y = row == 0 ? (eqH_ + kRowGap) : (eqH_ + kRowGap + row0H + kRowGap);
         const int rowH = row == 0 ? row0H : row1H;
         for (size_t i = 0; i < modules_.size(); ++i) {
             auto& m = modules_[i];
             if (m.spec.row != row) continue;
-            const int w = m.spec.slots * knobW_ + (m.spec.slots - 1) * kKnobGap + 2 * kModulePad + spare;
+            const int w = shrink ? static_cast<int>(baseWidth(i) * scale) : baseWidth(i) + spare;
             m.bounds = {x, y, w, rowH};
             x += w + kModuleGap;
 
@@ -442,6 +482,18 @@ void SignalFlowRackPanel::layoutCanvas(int width)
                     s.button->setBounds(header.removeFromLeft(20));
                 else
                     s.button->setBounds(header.removeFromRight(juce::jmin(82, header.getWidth() / 2)));
+            }
+
+            if (row == 0 && compactRow0_) {
+                // Compact: the dials right-aligned in what the header left.
+                int kx = header.getRight();
+                for (auto it = knobs_.rbegin(); it != knobs_.rend(); ++it) {
+                    if (it->module != static_cast<int>(i)) continue;
+                    kx -= kCompactDialH;
+                    it->knob->setBounds(kx, header.getCentreY() - kCompactDialH / 2, kCompactDialH, kCompactDialH);
+                    kx -= 4;
+                }
+                continue;
             }
 
             // Knobs, centred in the module's body (Row 0 shares the unified EQ canvas above).
@@ -469,14 +521,27 @@ void SignalFlowRackPanel::paintCanvas(juce::Graphics& g)
         const auto& m = modules_[i];
         const bool on = moduleOn(static_cast<int>(i));
         auto r = m.bounds.toFloat().reduced(0.5f);
-        g.setColour(KhensuTheme::bgRaised.withAlpha(on ? 0.78f : 0.42f));
+        g.setColour(KhensuTheme::bgRaised.withAlpha(on ? 0.80f : 0.40f));
         g.fillRoundedRectangle(r, KhensuTheme::radiusInset);
-        g.setColour(on ? KhensuTheme::borderActive.withAlpha(0.65f) : KhensuTheme::borderSubtle);
+        if (on) {
+            // Luminous top-edge hardware LED strip + subtle surface sheen.
+            const auto led = juce::Rectangle<float>(r.getX() + 10.0f, r.getY() + 0.5f,
+                                                    juce::jmax(8.0f, r.getWidth() - 20.0f), 2.0f);
+            g.setColour(KhensuTheme::accentTeal.withAlpha(0.24f));
+            g.fillRoundedRectangle(led.expanded(2.0f, 1.5f), 2.0f);
+            g.setColour(KhensuTheme::accentTeal.withAlpha(0.85f));
+            g.fillRoundedRectangle(led, 1.0f);
+        }
+        g.setColour(on ? KhensuTheme::borderActive.withAlpha(0.68f) : KhensuTheme::borderSubtle);
         g.drawRoundedRectangle(r, KhensuTheme::radiusInset, 1.0f);
 
         // Title, right of the power switch.
         auto header = m.bounds.withHeight(kModuleHeaderH).reduced(kModulePad - 2, 5);
         if (m.onParam.isNotEmpty()) header.removeFromLeft(26);
+        if (compactRow0_ && m.spec.row == 0)
+            for (const auto& k : knobs_)
+                if (k.module == static_cast<int>(i))
+                    header.setRight(juce::jmin(header.getRight(), k.knob->getX() - 4));
         g.setColour(on ? KhensuTheme::textPrimary : KhensuTheme::textTertiary);
         g.setFont(KhensuTheme::bodyFont(KhensuTheme::kFontBody).boldened());
         g.drawText(m.title, header, juce::Justification::centredLeft, true);
@@ -485,9 +550,10 @@ void SignalFlowRackPanel::paintCanvas(juce::Graphics& g)
             paintModuleViz(g, static_cast<int>(i), m.bounds.withTrimmedTop(kModuleHeaderH).withHeight(kVizH)
                                                         .reduced(kModulePad - 2, 3).toFloat(), on);
 
-        // Each knob's value (largest, tabular) and name under its dial.
+        // Each knob's value (largest, tabular) and name under its dial
+        // (a compact first row has no room: its dials show a popup).
         for (const auto& k : knobs_) {
-            if (k.module != static_cast<int>(i)) continue;
+            if (k.module != static_cast<int>(i) || (compactRow0_ && m.spec.row == 0)) continue;
             const auto kb = k.knob->getBounds();
             const float alpha = k.knob->getAlpha();
             auto text = juce::Rectangle<int>(kb.getX() - 4, kb.getBottom() + 2, kb.getWidth() + 8, kValueRowH);
@@ -516,15 +582,21 @@ void SignalFlowRackPanel::paintCanvas(juce::Graphics& g)
                        juce::Justification::centredLeft, false);
         }
 
-        // Signal flow: a chevron into the next module of the same row.
+        // Signal flow: an illuminated chevron into the next module of the same row.
         if (i + 1 < modules_.size() && modules_[i + 1].spec.row == m.spec.row) {
             const float cx = static_cast<float>(m.bounds.getRight()) + kModuleGap * 0.5f;
             const float cy = static_cast<float>(m.bounds.getY() + kModuleHeaderH + (m.bounds.getHeight() - kModuleHeaderH) / 2);
+            const bool nextOn = moduleOn(static_cast<int>(i + 1));
+            const bool lit = on || nextOn;
             juce::Path chevron;
             chevron.startNewSubPath(cx - 3.0f, cy - 5.0f);
             chevron.lineTo(cx + 2.0f, cy);
             chevron.lineTo(cx - 3.0f, cy + 5.0f);
-            g.setColour(KhensuTheme::textTertiary);
+            if (lit) {
+                g.setColour(KhensuTheme::accentTeal.withAlpha(0.26f));
+                g.strokePath(chevron, juce::PathStrokeType(3.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+            g.setColour(lit ? KhensuTheme::accentTeal.withAlpha(0.82f) : KhensuTheme::textTertiary);
             g.strokePath(chevron, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
     }

@@ -34,6 +34,8 @@ class TuningReferencePanel final : public PanelCard, public juce::SettableToolti
     {
         autoScan_.reset();
         drifting_ = false;
+        stablePitch_ = true;
+        confidence_ = -1.0f;
         verdict_.clear();
         drift_.clear();
         run_.reset();
@@ -51,6 +53,8 @@ class TuningReferencePanel final : public PanelCard, public juce::SettableToolti
     juce::TextButton analyzeButton_{TRANS("Detect Tuning")};
     float refHz_ = 440.0f, cents_ = 0.0f, driftRange_ = 0.0f;
     bool drifting_ = false;
+    bool stablePitch_ = true;  // false: the service found no tuning to report (AUD-FALSE-004)
+    float confidence_ = -1.0f; // 0..1; < 0 when the service did not send one
     juce::String verdict_;
     std::vector<juce::Point<float>> drift_; // x = time_sec, y = cents
     /// Status line, error state, the run button's busy state (UX-8).

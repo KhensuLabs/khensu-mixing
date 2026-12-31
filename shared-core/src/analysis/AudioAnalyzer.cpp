@@ -15,8 +15,11 @@
 
 namespace khensu {
 
-Result<AnalysisResult> AudioAnalyzer::analyze(const AudioFileRef& fileRef, const std::string& sessionId)
+Result<AnalysisResult> AudioAnalyzer::analyze(const AudioFileRef& fileRef, const std::string& sessionId,
+                                             const std::function<bool()>& shouldCancel)
 {
+    const auto cancelled = [&shouldCancel] { return shouldCancel && shouldCancel(); };
+    if (cancelled()) return Result<AnalysisResult>::err("Analysis cancelled");
     // Open the audio file
     juce::AudioFormatManager formatManager;
     formatManager.registerBasicFormats(); // WAV, AIFF, OGG, FLAC
@@ -66,6 +69,7 @@ Result<AnalysisResult> AudioAnalyzer::analyze(const AudioFileRef& fileRef, const
     int64_t samplesRead = 0;
 
     while (samplesRead < total) {
+        if (cancelled()) return Result<AnalysisResult>::err("Analysis cancelled");
         const int toRead = static_cast<int>(std::min(static_cast<int64_t>(kReadBlockSize), total - samplesRead));
 
         // A truncated/corrupt file or a mid-read I/O failure must not
@@ -102,6 +106,8 @@ Result<AnalysisResult> AudioAnalyzer::analyze(const AudioFileRef& fileRef, const
         samplesRead += toRead;
     }
 
+    if (cancelled()) return Result<AnalysisResult>::err("Analysis cancelled");
+
     // Assemble result
     AnalysisResult result;
     result.id = juce::Uuid().toString().toStdString();
@@ -110,6 +116,7 @@ Result<AnalysisResult> AudioAnalyzer::analyze(const AudioFileRef& fileRef, const
     result.computed_at = juce::Time::getCurrentTime().toISO8601(true).toStdString();
     result.is_partial = false;
     result.sample_rate = sr;
+    result.duration_seconds = static_cast<double>(samplesRead) / sr;
     result.channel_layout.layout_name = layout.name;
     result.channel_layout.channel_count = layout.numChannels;
     result.channel_layout.lfe_excluded = layout.hasLFE();

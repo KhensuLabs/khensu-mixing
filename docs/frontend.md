@@ -29,7 +29,7 @@ desktop-app/Source/ui/
 ├── MixMasterEngine/     # Mix / Master: Loudness, EQ editor, Versions, Dynamics, Presets & tools, Live
 ├── VocalWorkspace/      # Vocal: stems, takes, vocal macros, pitch, de-essing, lyric intelligibility
 ├── ExportDelivery/      # Export: Finish (Master Assistant), Export, Delivery, Album
-├── Copilot/             # Copilot: chat, client feedback, taste, mastering link, auto-mix, chains, hosted plugins
+├── Copilot/             # Copilot: chat, client feedback, taste, mastering link, autopilot, auto-mix, chains, hosted plugins
 ├── ProvenanceSource/    # Provenance & Source: AI-generation evidence and source checks
 ├── ReferenceLibrary/    # References: library, folder scan, ranking, fit a chain
 ├── SystemBrain/         # Help: the feature encyclopedia (reads resources/system_brain/)
@@ -57,11 +57,15 @@ Analysis (`Dashboard/`), Mix / Master, Vocal, Export; **Tools** - Copilot,
 Provenance & Source (`ProvenanceSource/`), References; **System** - Help
 (`SystemBrain/`) and Settings, pinned to the bottom. A screen's title is its sidebar label (see "Screen header"
 below). Each row has a 1.5 px line icon drawn as a `juce::Path`
-(`ui/shared/NavIcons.h`, 24-unit grid, stroked in the row's colour); the active
-row has a teal edge bar and a teal icon. Above the rows, the session block shows
-the track, its genre, a status dot and the readiness number
-(`SidebarComponent::setReadiness`); the analysis and engine status sit in the
-footer (UX2-4).
+(`ui/shared/NavIcons.h`, 24-unit grid, stroked in the row's colour); the same
+vector icon family powers the sidebar brand emblem, `ScreenHeader` icon badges,
+`PlaybackTransportBar` (including the live 4-level volume icon), and `PanelCard`
+chrome. The active row has a teal edge bar and a teal icon. Above the rows, the
+session block shows the track, its genre, a status dot and a miniature circular
+readiness ring (`SidebarComponent::setReadiness`); the analysis and engine
+status sit in the footer (UX2-4). `KhensuLookAndFeel` provides Liquid Glass
+overrides across cards, rails, buttons, sliders, and stock JUCE widgets
+(`ComboBox`, `PopupMenu`, `ScrollBar`, `ToggleButton`, `TextEditor`).
 
 ## Screen header, buttons and empty states (UX-3/4/5, 2026-11-09)
 
@@ -88,6 +92,31 @@ footer (UX2-4).
   browser (`IShell::browseForAudioFile()`). Session-only chrome - the metric
   rollup, the transport's A/B strip, the Dashboard's tiles and snapshot
   controls, the optional session-health strip - is hidden without a session.
+- **First-run setup (`ui/shared/OnboardingWizard`).** Goal, what may leave this
+  computer, target, starting chain. The online step shows the settings in
+  `OnlineSettings` and saves them when the user goes on; on a first run the
+  update check waits until the dialog is answered. Toggle buttons with a radio
+  group are drawn as radio dots (`KhensuLookAndFeel::drawToggleButton`).
+- **Restoring a backup (`khensu/session/DatabaseRestore.h`).** The database is
+  open in the app, the engine and every plug-in, so a chosen backup is checked
+  and staged as `khensu.db.restore`; `AppController::openStores()` puts it in
+  place at the next launch, before anything opens the file, and keeps the
+  replaced database in `backups/`.
+- **Update notice (`ui/shared/UpdatePanel`).** A drop-down under the top bar,
+  owned by `AppController` (`AppController_Notices.cpp`). It shows the
+  application's name, the running version against the new one, and a
+  scrolling bulleted list, grouped by kind of work, of what is new since the
+  running version (`UpdateNotice.h::changeLines`), with *Skip this version*,
+  *Later* and *Install now*. The download starts only on that click; the
+  panel then shows a glass progress bar (`paintProgress`; polled every 400 ms,
+  still under Reduce motion) with the bytes, the speed over the last 3 s
+  (`TransferRate`), the time left and *Cancel*, and when the file is
+  verified, *Install and restart*. The installer runs only from that button,
+  after `update_installer::pluginHostsRunning()` (Windows Restart Manager,
+  `FilesInUse.cpp`) has checked that no DAW holds the plug-in; nothing is
+  installed on a normal close. A release without a published digest offers
+  the release page instead. The screenshot harness captures the three stages
+  (`update-notice`, `update-downloading`, `update-ready`).
 - **`ui/shared/ServiceStatusText.h`.** One wording for the engine's state, used
   by the sidebar, the Dashboard health widget, the app-wide notice
   (`AppNoticeBar`, posted and withdrawn by `AppController::updateServiceBanner`)
@@ -224,8 +253,8 @@ transport in place (WF-2).
   live here, and so do the taste learning (on a change of mind; from fix
   renders kept or undone) and the outbox mirror. The Issues screen
   (`ui/shared/IssueQueuePanel`, hosted by `Issues/IssuesScreen`)
-  shows it with the milestone headline (`MilestonePanel::evaluate/headline`),
-  the latest check and "Check again"; Mix Notes cards and Mix/Master's
+  shows it with the milestone headline (`MilestonePanel::evaluate/headline`)
+  and a line on the latest check; Mix Notes cards and Mix/Master's
   suggestion list read and act through it.
   Above the list sits the hero spectrum (UI-1, `ui/shared/HeroSpectrumView`
   over the pure `HeroSpectrumModel.h`): the track's band-power spectrum per
@@ -256,15 +285,41 @@ transport in place (WF-2).
   second `AnalysisController` inside `AnalysisService` (`verifyRender`) and
   compared with the original's analysis by `analysis/FixVerification.h`:
   resolved / improved / unchanged / worse / new per issue code (5-point
-  severity tolerance) plus metric deltas. Checks are kept per render path; a
+  severity tolerance) plus metric deltas. The check is judged against the
+  original's targets (`AnalysisController::setTargetBlend` with the
+  original's detected genre blend): with no genre stated, a check that had a
+  deep pass the original lacked, or the reverse, would use other targets and
+  could call an unmoved measurement resolved. Checks are kept per render path; a
   new analysis of the original clears them and the current version is
   checked again (`AppController`'s `onAcceptedRenderChanged` and
   `onFinalResult`).
+- **The fix's result card (AUD-UX-002).** An issue whose fix the current
+  version is built on carries `IIssues::Issue::fix` (the version, the
+  processing in words, the amount), and its row opens as a card
+  (`ui/shared/FixResultCard` over the pure `FixCardModel.h`): the number the
+  finding was raised on before and after (`FindingCheck::measured`, read again
+  from the render's analysis through `evidenceForCode`, so a resolved finding
+  has its After too), the target it was held to, what else moved, the
+  processing and the file. Its actions are Hear A/B (the one primary), Hear the
+  change, Show curves (`FixDifferenceView`, off until asked for), Show file,
+  Undo, and Stronger / Gentler when the fix helped without clearing the
+  finding. The header's own Hear / Check again buttons show only for a version
+  no fix made. The fix is recorded done when it renders;
+  `IssueService::applyCheckToFixes` reopens the issue when the check still
+  raises the finding (improved, unchanged or worse) and settles it when a later
+  version clears it, once per change of verdict. An issue with its fix in the
+  version is no Fix top issue or Fix all safe candidate. `--screenshot-audio`
+  measures the rendered file again and fails when the card's After differs, or
+  when an issue the check still raises is not open.
 - **Results gate (PERF-1).** `AnalysisService::ResultsGate` is Analyzing /
   Open / Cancelled / Failed: it opens on the final result of the main
   pipeline. The Dashboard's follow-up scans are counted
   (`startFollowUpScanBatch` / `addFollowUpScan` / `followUpScanFinished`) for
-  the sidebar's "Ready - more checks running", not waited for. The fast pass
+  the sidebar's "Ready - more checks running", not waited for. The five scans
+  a finding needs (sections, drums, chords, trust, reference) are sent beside
+  the deep job from its first finished stage, and stem separation starts only
+  when the gate is open and the last follow-up scan is in
+  (`AppController::startStemsOnceChecksAreDone`, AUD-PERF-001). The fast pass
   reaches the overlay as provisional numbers through `onProvisionalResult`.
   With the engine not running yet the gate opens on the complete native
   result, and the in-place re-run (`upgradeInFlight()`) replaces it without
@@ -399,13 +454,24 @@ transport in place (WF-2).
   and renders each pixel from it at the view's size, so zoom and resize stay
   smooth; all three spectrograms (detailed, timeline lane, Live) use
   `viz::spectrogram` (magma).
+- **Screenshot runs are isolated and checked**: `--data-dir=<folder>` (or
+  `KHENSU_DATA_DIR`) keeps a run out of the real profile, and
+  `--window-size=WIDTHxHEIGHT` sets the window (640x480 to 7680x4320). A flag
+  the run cannot honour, or two that conflict, ends it with a message instead
+  of being dropped. Dialogs, overlays and every tab of each card group are
+  captured too, and a capture covered by a dialog it did not open is listed
+  in `capture-problems.txt` and fails the run.
+- **Screenshots of a real song**: `--screenshot-audio=<wav>` names the session
+  after the file; `--screenshot-genre=<id>` (e.g. `dark-pop`) sets its genre.
 - **Diagnostics run every feature**: `--screenshot-audio=<wav> --exercise-all`
-  presses each analysis button on every screen, card tab, Mix / Master view
-  and Export step one at a time (each waits for the previous to finish), asks
-  the Copilot a question and plays the song before the full capture; the
-  gate log records each feature's duration.
+  presses each visible analysis button on every screen, card tab, Mix / Master
+  view and Export step one at a time (each waits for the previous to finish),
+  asks the Copilot a question and plays the song before the full capture; the
+  gate log records each feature's duration. The results capture waits for deep
+  scans to settle, and `verify_all`'s `app-loop` uses this mode by default on
+  its generated synthetic demo song.
 - **One job per place**: the top strip is session state (version, open
-  issues, the last fix check, target, analysis - `SessionStateStrip`), the
+  issues, target, analysis, files - `SessionStateStrip`), the
   transport's meters are live, the Analysis tiles are the analysed values, and
   findings have their own row.
 - The design screenshots come from the full-length demo song
@@ -680,6 +746,9 @@ goes through the shared helpers.
   service (transport sync, parameter polls, its own deep-analysis calls) but
   never owns the service's lifecycle — see `architecture.md`.
 - Builds as VST3, CLAP and an ARA2 VST3 (AU on macOS).
+- **ARA source cancellation.** Analysis reads host audio in blocks and checks
+  for cancellation between reads. Removing a source cancels its in-flight
+  analysis before the reader is retired.
 - Six sections in one segmented row (`ui/PluginSegmentedTabs`, the
   desktop's SegmentedControl look, `Ctrl+1`-`Ctrl+6`; VIS-9): Issues
   (suggestions, Apply top fix / Apply all safe fixes, Hooks / Brain), DSP
@@ -691,6 +760,9 @@ goes through the shared helpers.
   `findAllTypesForFile`) and lists each slot with bypass, wet mix and remove.
   Hosted instances are re-prepared on sample-rate/block-size changes, and the
   plugin reports lookahead + hosted latency.
+  Hosted state is read on the message thread only. It is read again once
+  edits pause and when a plugin's window closes, so a host that saves from
+  another thread gets the current settings.
 - **Bypass and A/B.** Host bypass is implemented (`getBypassParameter()` /
   `processBlockBypassed()`) with a latency-aligned dry path, so bypassing
   doesn't shift audio in time. In A/B, the Original side is loudness-matched
@@ -708,6 +780,8 @@ goes through the shared helpers.
   double-click or Enter for an inline value editor, Alt/Option-click default;
   a popup only when the knob is too small to draw its value) and `StudioStyle.h` (type scale 28/17/13/11, tabular
   figures via `numberFont()`).
+  Wheel input is coalesced for 250 ms after the last event, making one wheel
+  burst one host gesture and one undo step.
 - **Reference track and monitoring (ENH-10).** `reference/ReferenceTrack`
   decodes and resamples a reference on `PluginWorkerPool` (never the audio
   thread) and hands it over by an atomic pointer swap; it plays
@@ -728,7 +802,19 @@ goes through the shared helpers.
   reaper timer as a bell (1-4 dB by how close the two levels are, Q from the
   band, EQ band 6 down to 1 - saving and restoring the band's kind, channel
   mode and dynamic switch); its own undo removes it, **Remove cut**
-  restores the band, and it says so when no band is free. In-process only.
+  restores the band, and it says so when no band is free. VST3, CLAP and ARA2
+  instances in the same host process exchange bounded frames and messages via
+  the process-scoped store; host sandbox/bridge processes remain isolated.
+  The store's file (`mix-hub-<pid>.json`) is stamped with the process start
+  time, deleted when the store empties, and files left by host processes that
+  no longer exist are swept when a module first opens the store.
+- **Fix automation follows the host timeline.** The writer consumes host audio
+  block positions instead of a message-thread clock, so seeks and loop jumps
+  re-arm against the current timeline. Offline rendering is excluded. The
+  audio thread only writes a `GestureMailbox` (newest value and gesture state
+  per lane, no queue); a 60 Hz message-thread timer, running while a fix is
+  armed, makes the begin / set / end calls, because a VST3 host ignores
+  gestures from any other thread (AUD-PLUG-001).
 - **High contrast (VIS-9).** View > High contrast switches the editor to the
   KhensuTheme High-Contrast values (`khensuUiPalette`, per instance) and
   re-colours every open Copilot editor, and sets the shared `Palette` so the
@@ -882,9 +968,6 @@ visible test case still running after `KHENSU_TEST_CASE_TIMEOUT_S` (default
 Hidden measurement cases are not watched.
 
 ## Known gaps
-
-- Export still squeezes a few rows at a 900 px window (Delivery & QA's last
-  row, the Report card's Save as PDF); the Export layout is part of UX-1.
 
 - The waveform/spectrogram editor, keyboard-only operation, tooltip coverage,
   desktop plugin hosting and string externalization all shipped on

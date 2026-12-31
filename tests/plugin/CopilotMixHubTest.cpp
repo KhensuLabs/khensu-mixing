@@ -8,9 +8,11 @@
 #include "../../plugin-copilot/Source/PluginProcessor.h"
 #include "../../plugin-copilot/Source/mixhub/MixHub.h"
 #include "../../plugin-copilot/Source/mixhub/MixHubAnalysis.h"
+#include "../../plugin-copilot/Source/mixhub/CrossModuleMixHubStore.h"
 #include "../../plugin-copilot/Source/ui/MixHubPanel.h"
 #include "AllocationGuard.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <thread>
@@ -195,6 +197,97 @@ TEST_CASE("The hub expires frames that stopped updating", "[plugin][mixhub]")
     const auto snap = hub.snapshot(5000.0);
     REQUIRE(snap.size() == 2);
     CHECK(snap[0].trackName == "Kick 2");
+}
+
+TEST_CASE("Cross-module Mix Hub store exchanges frames and Unmask state", "[plugin][mixhub][cross-format]")
+{
+    const auto now = MixHub::nowMs();
+    const auto base = static_cast<juce::uint64>(now * 1000.0) + 0x4b480000ULL;
+    const auto source = base + 1;
+    const auto target = base + 2;
+    CrossModuleMixHubStore::removeInstance(source);
+    CrossModuleMixHubStore::removeInstance(target);
+
+    auto frame = frameWith(source, "Cross-format Kick", {{60.0f, -12.0f}}, -14.0f, now);
+    CrossModuleMixHubStore::publishFrames({frame}, now, MixHub::kDefaultExpiryMs);
+    const auto frames = CrossModuleMixHubStore::snapshot(now, MixHub::kDefaultExpiryMs);
+    const auto found = std::find_if(frames.begin(), frames.end(), [source](const TrackFrame& f) {
+        return f.instanceId == source;
+    });
+    REQUIRE(found != frames.end());
+    CHECK(found->trackName == "Cross-format Kick");
+
+    UnmaskRequest request;
+    request.source = source;
+    request.target = target;
+    request.cut = {60.0f, -3.0f, 1.2f};
+    request.sourceName = "Cross-format Kick";
+    CrossModuleMixHubStore::postUnmask(request);
+    CHECK(CrossModuleMixHubStore::hasPendingUnmask(source, target));
+    const auto requests = CrossModuleMixHubStore::takeUnmaskRequests(target);
+    REQUIRE(requests.size() == 1);
+    CHECK(requests.front().source == source);
+    CHECK(requests.front().cut.freqHz == Approx(60.0f));
+    CHECK_FALSE(CrossModuleMixHubStore::hasPendingUnmask(source, target));
+
+    UnmaskStatus status;
+    status.applied = true;
+    status.band = 2;
+    status.cut = request.cut;
+    status.note = "Applied in other format";
+    CrossModuleMixHubStore::setUnmaskStatus(source, target, status);
+    const auto savedStatus = CrossModuleMixHubStore::unmaskStatus(source, target);
+    REQUIRE(savedStatus.has_value());
+    CHECK(savedStatus->applied);
+    CHECK(savedStatus->band == 2);
+    CHECK(savedStatus->note == "Applied in other format");
+
+    CrossModuleMixHubStore::removeInstance(source);
+    CHECK_FALSE(CrossModuleMixHubStore::unmaskStatus(source, target).has_value());
+    CrossModuleMixHubStore::removeInstance(target);
+}
+
+TEST_CASE("The cross-module Mix Hub store leaves no file behind (AUD-PLUG-002)", "[plugin][mixhub][cross-format]")
+{
+    const auto file = CrossModuleMixHubStore::stateFile();
+    const auto now = MixHub::nowMs();
+    const auto id = static_cast<juce::uint64>(now * 1000.0) + 0x4b490000ULL;
+
+    SECTION("the file goes when the last instance leaves")
+    {
+        CrossModuleMixHubStore::publishFrames({frameWith(id, "Kick", {{60.0f, -12.0f}}, -14.0f, now)}, now,
+                                              MixHub::kDefaultExpiryMs);
+        REQUIRE(file.existsAsFile());
+        CrossModuleMixHubStore::removeInstance(id);
+        CHECK_FALSE(file.existsAsFile());
+    }
+
+    SECTION("a file from an earlier process with the same id is not adopted")
+    {
+        CrossModuleMixHubStore::publishFrames({frameWith(id, "Kick", {{60.0f, -12.0f}}, -14.0f, now)}, now,
+                                              MixHub::kDefaultExpiryMs);
+        auto state = juce::JSON::parse(file.loadFileAsString());
+        REQUIRE(state.getDynamicObject() != nullptr);
+        REQUIRE(state.getDynamicObject()->getProperty("process_start").toString().isNotEmpty());
+        state.getDynamicObject()->setProperty("process_start", "1");
+        REQUIRE(file.replaceWithText(juce::JSON::toString(state, true)));
+        CHECK(CrossModuleMixHubStore::snapshot(now, MixHub::kDefaultExpiryMs).empty());
+        CrossModuleMixHubStore::removeInstance(id);
+        CHECK_FALSE(file.existsAsFile());
+    }
+
+    SECTION("files of processes that are gone are swept, a live one is kept")
+    {
+        // No process has this id (Windows ids are multiples of four and far smaller).
+        const auto stale = file.getSiblingFile("mix-hub-999999996.json");
+        REQUIRE(stale.replaceWithText("{}"));
+        CrossModuleMixHubStore::publishFrames({frameWith(id, "Kick", {{60.0f, -12.0f}}, -14.0f, now)}, now,
+                                              MixHub::kDefaultExpiryMs);
+        CHECK(CrossModuleMixHubStore::sweepStaleFiles() >= 1);
+        CHECK_FALSE(stale.existsAsFile());
+        CHECK(file.existsAsFile());
+        CrossModuleMixHubStore::removeInstance(id);
+    }
 }
 
 TEST_CASE("Three live processors share one hub: names, masking and the Mix tab", "[plugin][mixhub][multi-instance]")

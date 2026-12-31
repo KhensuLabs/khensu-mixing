@@ -50,7 +50,7 @@ PlatformMastersPanel::PlatformMastersPanel(PanelCardController& c, const juce::S
                        "target (Spotify -14, Apple Music -16, club -9, YouTube -14); the platforms turn louder "
                        "masters down anyway. Every render runs through the post-render guardrail. Outputs land "
                        "in a platform_masters folder next to the source."));
-    matchLoudnessToggle_.setTooltip(TRANS("Also normalise each version to its platform's loudness target"));
+    matchLoudnessToggle_.setTooltip(TRANS("Also normalize each version to its platform's loudness target"));
     addAndMakeVisible(matchLoudnessToggle_);
 
     runButton_.onClick = [this] { run(); };

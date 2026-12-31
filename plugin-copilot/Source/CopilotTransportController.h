@@ -52,6 +52,7 @@ class SharedSeekPoll {
   private:
     std::mutex mutex_;
     bool haveResult_ = false;
+    bool inFlight_ = false;
     bool lastOk_ = false;
     ITransportBridge::SeekState last_;
     ipc::BridgeError lastError_{};
@@ -106,8 +107,30 @@ class CopilotTransportController final : public juce::Thread {
     void setInstanceId(const juce::String& instanceId);
     juce::String instanceId() const;
 
+    /// HIGH-03: asks the worker to stop and wakes its wait; never joins.
+    void requestStop()
+    {
+        signalThreadShouldExit();
+        notify();
+    }
+    /// HIGH-03: cuts the worker off from its owner's providers and sinks.
+    /// After this returns none of them runs again - it waits only for a call
+    /// already in flight, and every provider is non-blocking (a telemetry
+    /// snapshot, an atomic store plus callAsync). From then on the worker
+    /// touches only this object, so an owner that cannot wait for it to
+    /// finish an HTTP call may hand the controller off (UnloadReaper) instead
+    /// of joining it on the host's message thread.
+    void detachProviders();
+    bool providersDetached() const;
+
   private:
     void run() override;
+    void observeServiceEpoch(const juce::String& epoch);
+
+    /// Guards the four providers/sinks and providersDetached_: held while one
+    /// runs, so detachProviders() cannot return during a call into the owner.
+    mutable std::mutex providerMutex_;
+    bool providersDetached_ = false;
 
     PreparedProvider preparedProvider_;
     PlayheadProvider playheadProvider_;
@@ -125,6 +148,7 @@ class CopilotTransportController final : public juce::Thread {
     /// at 1, possibly equal to the stale generation) from a repeat.
     std::map<juce::String, float> lastSeenParams_;
     bool outageSinceParamPoll_ = false;
+    juce::String serviceEpoch_; ///< worker-only process epoch shared by seek and parameter routes
     /// MED-10, worker-only: the last posted playhead, for the idle backoff.
     bool lastTickActive_ = true;
     bool havePostedPlayhead_ = false;

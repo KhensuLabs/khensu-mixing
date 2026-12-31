@@ -31,7 +31,6 @@ def main() -> int:
     a = ap.parse_args()
 
     from fastapi.testclient import TestClient
-
     from khensu_services.auth import verify_token
     from khensu_services.server import app
 

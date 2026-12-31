@@ -2,6 +2,7 @@
 // Reorderable, cancellable multi-file intake queue (shipped).
 #pragma once
 #include <JuceHeader.h>
+#include "../shared/AudioArtworkLoader.h"
 #include <khensu/session/AudioFileRef.h>
 #include <functional>
 #include <memory>
@@ -16,7 +17,7 @@ class IntakeQueueList final : public juce::Component,
   public:
     enum class Status { Pending, Analyzing, Done, Failed, Cancelled };
 
-    IntakeQueueList();
+    explicit IntakeQueueList(IBackgroundWork& work);
     ~IntakeQueueList() override;
 
     void setFiles(const std::vector<AudioFileRef>& files);
@@ -31,6 +32,8 @@ class IntakeQueueList final : public juce::Component,
     /// Used when the user reorders rows so the background thread can read
     /// the new order via getFiles().
     std::vector<AudioFileRef> getFiles() const { return files_; }
+    /// The file's cover art once loaded; null while loading or without any.
+    juce::Image getThumbnail(int row) const { return thumbnails_.get(juce::String(files_[(size_t)row].path)); }
     void setFilesAndPreserveStatus(const std::vector<AudioFileRef>& files);
 
     std::function<void(int oldIndex, int newIndex)> onReorder;
@@ -59,6 +62,7 @@ class IntakeQueueList final : public juce::Component,
     juce::Viewport viewport_;
     juce::Component content_;
     std::vector<std::unique_ptr<Row>> rows_;
+    artwork::ThumbnailLoader thumbnails_;
 
     static constexpr int kRowH = 56;
 

@@ -1,5 +1,6 @@
 // desktop-app/Source/UpdateInstaller.cpp
 #include "UpdateInstaller.h"
+#include "FilesInUse.h"
 #include <mutex>
 
 namespace khensu::update_installer {
@@ -76,6 +77,50 @@ bool isInstalledCopy(const juce::File& exe)
     return exe.getSiblingFile("unins000.exe").existsAsFile();
 #endif
 }
+
+juce::Array<juce::File> installedPluginBinaries()
+{
+    juce::Array<juce::File> found;
+#if JUCE_WINDOWS
+    // packaging/khensu-installer.iss PluginRoot: Common Files for an elevated
+    // install, the per-user folders (VST3 3.7 / CLAP) otherwise.
+    juce::Array<juce::File> roots;
+    const auto common = juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory)
+                            .getChildFile("Common Files");
+    const auto user = juce::File(juce::SystemStats::getEnvironmentVariable("LOCALAPPDATA", {}))
+                          .getChildFile("Programs").getChildFile("Common");
+    for (const auto& base : {common, user}) {
+        if (base.getFullPathName().isEmpty()) continue;
+        roots.add(base.getChildFile("VST3"));
+        roots.add(base.getChildFile("CLAP"));
+    }
+    for (const auto& root : roots) {
+        if (!root.isDirectory()) continue;
+        for (const auto& entry : root.findChildFiles(juce::File::findFilesAndDirectories, false, "Khensu Copilot*")) {
+            if (entry.existsAsFile()) {
+                found.addIfNotAlreadyThere(entry); // the .clap
+            } else {
+                // A VST3 bundle: the binary sits in Contents/x86_64-win.
+                for (const auto& binary : entry.findChildFiles(juce::File::findFiles, true, "*.vst3"))
+                    found.addIfNotAlreadyThere(binary);
+            }
+        }
+    }
+#endif
+    return found;
+}
+
+juce::StringArray programsUsing(const juce::Array<juce::File>& files, bool includeThisProcess)
+{
+    std::vector<std::wstring> paths;
+    for (const auto& f : files) paths.emplace_back(f.getFullPathName().toWideCharPointer());
+    juce::StringArray names;
+    for (const auto& name : files_in_use::programsUsing(paths, includeThisProcess))
+        names.add(juce::String(name.c_str()));
+    return names;
+}
+
+juce::StringArray pluginHostsRunning() { return programsUsing(installedPluginBinaries()); }
 
 juce::StringArray windowsInstallerArgs(bool relaunch, bool allUsers, const juce::File& log)
 {

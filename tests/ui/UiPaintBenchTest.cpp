@@ -1,7 +1,7 @@
 // tests/ui/UiPaintBenchTest.cpp
 // Message-thread cost of the shared desktop widgets that KhensuTests links
 // (the full screens need a live AppController, so the whole-app pass is the
-// `--ui-bench=<file>` launch flag; see docs/archive/2026-10-17-performance-baseline.md).
+// `--ui-bench=<file>` launch flag).
 // Hidden tag: KhensuTests.exe "[.bench]". Paint is timed by rendering the
 // whole tree into a software image (the paint code's CPU cost), resized by
 // re-laying-out at alternating sizes. Budgets are ~3-4x the baseline.

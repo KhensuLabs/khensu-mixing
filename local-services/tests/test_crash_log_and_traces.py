@@ -19,6 +19,7 @@ def diag_dir(tmp_path, monkeypatch):
 
 def test_crashes_dir_is_machine_local(monkeypatch, tmp_path):
     monkeypatch.delenv("KHENSU_DIAGNOSTICS_DIR", raising=False)
+    monkeypatch.delenv("KHENSU_DATA_DIR", raising=False)  # the installed layout, not a redirected run
     if sys.platform == "win32":
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
         assert crash_log.crashes_dir() == tmp_path / "local" / "KhensuMixing" / "crashes"

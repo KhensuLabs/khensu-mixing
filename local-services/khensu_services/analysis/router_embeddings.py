@@ -139,11 +139,22 @@ class EmbeddingMatch(ResponseModel):
     similarity: float
 
 
+class ReferenceCloseness(ResponseModel):
+    """The mix against the (filtered) references as a set."""
+    references: int
+    #: How many of them are further from the rest than the mix is.
+    closer_than: int
+    mean_similarity: float
+    typical_similarity: float
+
+
 class EmbeddingSimilarResponse(ResponseModel):
     backend: EmbeddingBackendInfo
     query: EmbeddingQuery
     results: list[EmbeddingMatch]
     index_size: int
+    #: None with fewer than five references to compare with.
+    closeness: ReferenceCloseness | None = None
 
 
 class EmbeddingTextSearchRequest(RequestModel):

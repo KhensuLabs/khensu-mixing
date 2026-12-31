@@ -119,13 +119,21 @@ def _separate_reference(reference_path: str, progress_cb: Any = None) -> dict[st
             "separator": "demucs", "model": str(res.get("model") or "htdemucs")}
 
 
+def _separate_reference_in_worker(reference_path: str, progress_cb: Any = None) -> dict[str, Any]:
+    """In the separation worker process (common/worker_process). A
+    ``progress_cb`` that raises - the job was cancelled - ends that process."""
+    from khensu_services.common import worker_process
+    return worker_process.call("separation", _separate_reference, reference_path,
+                               events={"progress_cb": progress_cb}, audio_path=reference_path)
+
+
 def reference_balance(reference_path: str, progress_cb: Any = None) -> dict[str, Any]:
     """Blocking: the reference's stem balance (``{"shares": {stem: share},
     "separator", "model"}``), separated once and then read from the disk
     tier. Raises ``ReferenceSeparationUnavailable`` without Demucs."""
     from khensu_services.common import analysis_cache as _acache
     return _acache.persistent_call(reference_path, "reference_stem_balance", _REFERENCE_BALANCE_PARAMS,
-                                   _separate_reference, reference_path, progress_cb)
+                                   _separate_reference_in_worker, reference_path, progress_cb)
 
 
 def cached_reference_balance(reference_path: str) -> dict[str, Any] | None:

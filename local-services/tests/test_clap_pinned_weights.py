@@ -421,6 +421,9 @@ def test_an_unset_text_pin_fetches_nothing(tmp_path, monkeypatch, change):
     assert calls == []
 
 
+# Imports transformers: 99 s alone on a saturated disk, past the 300 s limit
+# in a full run (2026-12-18).
+@pytest.mark.timeout(900)
 def test_pinned_names_resolve_to_the_verified_folder(tmp_path, monkeypatch):
     """Inside the context the pinned names read the private folder (a model
     is built from its config, with no weights); other names pass through;

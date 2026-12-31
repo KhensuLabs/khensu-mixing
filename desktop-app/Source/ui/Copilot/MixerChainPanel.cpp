@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Copilot/MixerChainPanel.cpp
 #include <algorithm>
+#include "../../JsonSchemaKeys.h"
 #include "../shared/ServiceErrorHint.h"
 #include "MixerChainPanel.h"
 #include "../shared/JobPoller.h"
@@ -299,7 +300,7 @@ MixerChainPanel::MixerChainPanel(IAppController& c) : controller_(c)
     scanPluginsButton_.onClick = [this] { scanPlugins(); };
     addAndMakeVisible(scanPluginsButton_);
     retrySkippedButton_.setTooltip(TRANS("Probe the plugins a scan skipped (they crashed or stopped responding) "
-                                         "again, one at a time, with time to answer a licence or sign-in window."));
+                                         "again, one at a time, with time to answer a license or sign-in window."));
     retrySkippedButton_.onClick = [this] { retrySkippedPlugins(); };
     addChildComponent(retrySkippedButton_);
 
@@ -835,7 +836,7 @@ void MixerChainPanel::retrySkippedPlugins()
     scanPluginsButton_.setButtonText(TRANS("Cancel Scan"));
     retrySkippedButton_.setVisible(false);
     resized();
-    setStatus(TRANS("Retrying %n skipped plugins one at a time - answer any licence or sign-in window that "
+    setStatus(TRANS("Retrying %n skipped plugins one at a time - answer any license or sign-in window that "
                     "opens (up to 5 minutes each).")
                   .replace("%n", juce::String(held)));
 }
@@ -1093,10 +1094,10 @@ void MixerChainPanel::loadPreset(const juce::File& file)
     if (auto* pluginArr = obj->getProperty("plugins").getArray()) {
         for (const auto& pv : *pluginArr) {
             khensu::ipc::HttpServiceBridge::MixerChainPlugin p;
-            p.name = pv["name"].toString();
-            p.category = pv["category"].toString();
-            p.ecosystem = pv["ecosystem"].toString();
-            p.settings_description = pv["settings_description"].toString();
+            p.name = pv[khensu::json_keys::api_dyn::name].toString();
+            p.category = pv[khensu::json_keys::api_dyn::category].toString();
+            p.ecosystem = pv[khensu::json_keys::api_dyn::ecosystem].toString();
+            p.settings_description = pv[khensu::json_keys::api_dyn::settings_description].toString();
             if (p.name.isNotEmpty()) plugins.push_back(std::move(p));
         }
     }

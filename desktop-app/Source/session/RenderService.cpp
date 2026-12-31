@@ -1,6 +1,8 @@
 // desktop-app/Source/session/RenderService.cpp
 // Moved from AppController_Render.cpp (ENG-1 stage C2); behaviour unchanged.
 #include "RenderService.h"
+#include "RenderNaming.h"
+#include "../JsonSchemaKeys.h"
 #include "PlaybackService.h"
 #include "SessionService.h"
 #include "RecommendationChain.h"
@@ -43,7 +45,7 @@ RenderService::RenderService(IBackgroundWork& work, SessionService& sessions, Pl
         const juce::var matched = fullResult[apif::RenderJobResult::guardrail][apif::RenderGuardrail::matched_gain_db];
         if (matched.isVoid() || matched.isUndefined()) return;
         const float renderLufs =
-            analysis_.currentAnalysis().loudness.lufs_integrated - static_cast<float>((double)matched);
+            analysis_.sessionAnalysis().loudness.lufs_integrated - static_cast<float>((double)matched);
         if (std::isfinite(renderLufs)) playback_.rememberLufs(outputPath, renderLufs);
     };
     renderJobs_.setStemProvenanceProvider([this] {
@@ -215,6 +217,7 @@ void RenderService::registerAppliedRender(const juce::String& renderedPath)
     loadRenderAtCurrentIndex();
     acceptedRenderChanged();
     notify(renderTreeListeners_);
+    juce::Logger::writeToLog("Render: new version " + juce::File(renderedPath).getFileName()); // AUD-CODE-001
 }
 
 void RenderService::registerAppliedRender(const juce::String& renderedPath, const juce::String& expectedSessionId)
@@ -669,10 +672,16 @@ void RenderService::reportThroughDone(const Done& onDone, RenderOutcome outcome,
     }
 }
 
+mixerchain::FixTarget RenderService::fixTarget() const
+{
+    const auto& session = sessions_.state().session;
+    return session && session->is_master_material() ? mixerchain::FixTarget::Master : mixerchain::FixTarget::Mix;
+}
+
 void RenderService::applyRecommendationChain(const Recommendation& rec, Done onDone)
 {
     ChainRender render;
-    render.chain = buildRecommendationChain(rec);
+    render.chain = buildRecommendationChain(rec, fixTarget());
     if (const auto dyn = maskingDynamicEq(rec)) render.keyStem = juce::String(dyn->keyStem);
     if (sessions_.state().session && !sessions_.state().session->files.empty() && render.chain.empty()) {
         if (onDone)
@@ -680,7 +689,7 @@ void RenderService::applyRecommendationChain(const Recommendation& rec, Done onD
                    "This recommendation has no concrete parameters to render automatically - dial it in manually.");
         return;
     }
-    const juce::String shortId = juce::String(rec.id).substring(0, 8);
+    const juce::String shortId = render_naming::idToken(juce::String(rec.id));
     render.description = "Fix " + shortId;
     render.sourceRecommendationId = juce::String(rec.id);
     renderVersion(render, "_fix_" + shortId, [onDone](RenderOutcome outcome, const juce::String& pathOrError,
@@ -707,7 +716,7 @@ void RenderService::applyCleanupChain(const juce::String& effect, int presetIdx,
 {
     ipc::HttpServiceBridge::EffectSpec spec;
     spec.effect = effect;
-    spec.parameters["preset_idx"] = (float)presetIdx;
+    spec.parameters[khensu::json_keys::params::preset_idx] = (float)presetIdx;
     ChainRender render;
     render.description = effect + " cleanup";
     render.chain = {spec};

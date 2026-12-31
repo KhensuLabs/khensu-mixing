@@ -1,6 +1,6 @@
 // desktop-app/Source/ui/shared/OnboardingWizard.h
-// First-run onboarding wizard: three steps, goal -> target -> suggested
-// starting chain (see OnboardingPlan). Fully keyboard-operable: Tab moves
+// First-run onboarding wizard: four steps, goal -> what may leave this
+// computer -> target -> suggested starting chain (see OnboardingPlan). Fully keyboard-operable: Tab moves
 // between controls, arrow keys move within the goal choices, Return
 // advances, Escape skips.
 // THREAD_CONTEXT(UIThread)
@@ -9,18 +9,27 @@
 #include "ModalCardHost.h"
 #include "KhensuTheme.h" // ThemeListener
 #include "OnboardingPlan.h"
+#include "../../settings/OnlineSettings.h"
 #include <khensu/targets/GenreDatabase.h>
 
 namespace khensu {
 
 class OnboardingWizard final : public ModalCardHost {
   public:
-    explicit OnboardingWizard(const GenreDatabase& genres);
+    /// `online`: what the online step shows as chosen (the saved settings).
+    explicit OnboardingWizard(const GenreDatabase& genres, const OnlineSettings& online = {});
     ~OnboardingWizard() override;
 
     /// Finish: the chosen plan and whether to send its chain to the plugin.
     std::function<void(const OnboardingPlan&, bool pushToPlugin)> onFinish;
     std::function<void()> onSkip;
+
+    /// "What may leave this computer" (AUD-SEC-003).
+    struct OnlineChoices {
+        bool enabled = true, updateCheck = true, modelDownloads = true, songLookup = true, cloudChat = true;
+    };
+    /// The user went on from the online step with these choices.
+    std::function<void(const OnlineChoices&)> onOnlineChoices;
 
     void resized() override;
     int currentStep() const noexcept { return step_; }
@@ -32,6 +41,11 @@ class OnboardingWizard final : public ModalCardHost {
     void choosePlatform(OnboardingPlan::Platform p);
     void next();
     void back();
+    OnlineChoices onlineChoices() const;
+    void setOnlineEnabled(bool on) { onlineToggles_[0]->setToggleState(on, juce::sendNotificationSync); }
+    void setUpdateCheck(bool on) { onlineToggles_[1]->setToggleState(on, juce::sendNotificationSync); }
+    const juce::OwnedArray<juce::ToggleButton>& goalButtons() const noexcept { return goalButtons_; }
+    std::vector<const juce::TextButton*> footerButtons() const { return {&skipButton_, &backButton_, &nextButton_}; }
 
   protected:
     juce::Rectangle<int> cardBounds() const override { return card_.getBounds(); }
@@ -54,6 +68,9 @@ class OnboardingWizard final : public ModalCardHost {
 
     void showStep(int step);
     void refreshPlanText();
+    void syncOnlineToggles();
+
+    enum Step { kGoalStep, kOnlineStep, kTargetStep, kChainStep, kNumSteps };
 
     const GenreDatabase& genres_;
     int step_ = 0;
@@ -62,6 +79,8 @@ class OnboardingWizard final : public ModalCardHost {
     Card card_;
     juce::Label stepLabel_, headingLabel_, bodyLabel_;
     juce::OwnedArray<juce::ToggleButton> goalButtons_;
+    juce::OwnedArray<juce::ToggleButton> onlineToggles_; ///< the master switch, then one per feature
+    juce::Label onlineNote_;
     juce::Label genreLabel_{{}, TRANS("Genre")};
     juce::ComboBox genreBox_;
     juce::Label platformLabel_{{}, TRANS("Where will it be heard?")};

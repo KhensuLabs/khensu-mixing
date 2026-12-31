@@ -4,7 +4,7 @@ import logging
 import os
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from khensu_services.common.errors import internal_error, invalid_input, not_found
 
 from khensu_services.analysis.analyzer_responses import (
@@ -55,10 +55,10 @@ def _midi_output(output_path: str, source_path: str, suffix: str) -> str:
                                  allowed_exts=MIDI_EXTENSIONS)
 
 
-def _midi_write_error(exc: OSError) -> HTTPException:
+def _raise_midi_write_error(exc: OSError) -> None:
     """A MIDI save that failed on the caller's path (missing directory,
     permission, a directory at that name) is an input problem -> 422."""
-    return HTTPException(status_code=422, detail=f"Could not write MIDI file: {exc.strerror or exc}")
+    invalid_input(f"Could not write MIDI file: {exc.strerror or exc}", cause=exc)
 
 
 @router.post("/analyze/midi_variation", response_model=MidiVariationResponse, response_model_exclude_unset=True)
@@ -72,7 +72,7 @@ async def analyze_midi_variation_endpoint(req: MidiVariationRequest) -> dict[str
                                   req.timing_variance, req.velocity_variance,
                                   req.pitch_variation_prob, output, req.reference_hz)
     except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError) as exc:
-        raise _midi_write_error(exc) from exc
+        _raise_midi_write_error(exc)
     except Exception as exc:
         _log.exception("MIDI variation failed")
         internal_error(cause=exc)
@@ -102,7 +102,7 @@ async def analyze_vocal_harmony_endpoint(req: VocalHarmonyRequest) -> dict[str, 
     except ValueError as exc:
         invalid_input(str(exc), cause=exc)
     except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError) as exc:
-        raise _midi_write_error(exc) from exc
+        _raise_midi_write_error(exc)
     except Exception as exc:
         _log.exception("Vocal harmony generation failed")
         internal_error(cause=exc)

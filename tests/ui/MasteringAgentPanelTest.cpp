@@ -90,9 +90,7 @@ TEST_CASE("MasteringAgentPanel: run() abstains when genre-relative action isn't 
 TEST_CASE("MasteringAgentPanel: a completed+converged job with a passing guardrail loads an A/B candidate",
           "[masteringagentpanel]")
 {
-    // Port picked below Windows' ephemeral/excluded TCP range - see
-    // RenderJobManagerTest.cpp's identical note.
-    FakeApplyChainServer server(19716);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/mastering_agent/start", {200, R"({"job_id":"job-master"})"});
     server.setResponse("GET /copilot/mastering_agent/status/job-master",
                        {200, R"({"status":"completed","result":{
@@ -138,7 +136,7 @@ TEST_CASE("MasteringAgentPanel: a completed+converged job with a passing guardra
 TEST_CASE("MasteringAgentPanel: a 409 abstention from /start surfaces as an error status, not a crash",
           "[masteringagentpanel]")
 {
-    FakeApplyChainServer server(19717);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/mastering_agent/start", {409, R"({"detail":"abstained"})"});
 
     FakeAppController fake(server.baseUrl());

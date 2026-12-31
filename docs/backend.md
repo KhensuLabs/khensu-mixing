@@ -19,7 +19,7 @@ local-services/
     recommendations/  # Deterministic narrative: text_factory templates + myth_guardrail, combined in narrative.py
     report/           # Client/engineer report generation
     copilot/          # LLM agent: chat, mixer-chain generation, mastering agent, renders + guardrails
-    common/           # executors.py (thread pools), errors.py (status codes), jobs.py (job helpers),
+    common/           # executors.py (thread pools), worker_process.py (separation and renders), errors.py (status codes), jobs.py (job helpers),
                       #   output_paths.py (write roots), online.py (online toggles), audio_limits.py, ...
     events/           # Event/telemetry plumbing
     feedback/         # User feedback capture
@@ -59,7 +59,23 @@ accident of definition order):
 | `long_job_executor` | 2 | `start_job(..., long_job_executor)` / `run_long_blocking` | batch, section, mastering and platform renders, album master, multitrack, full intake - jobs can't fill the interactive DSP pool |
 | `io_executor` | 4 | `run_io_blocking` | header probes, MMC seek, update checks |
 
-`shutdown_executors()` stops every pool when Uvicorn exits. **Never** call
+**Worker processes (AUD-CONC-001).** `common/worker_process.py` runs the heavy
+half of a separation or a render outside the service:
+`worker_process.call(lane, fn, ...)` from a pool thread. Lanes are
+`separation` (1 worker, below-normal priority on Windows), `render` (2) and
+`render_long` (2). A worker is `python -m khensu_services.common.worker_process`,
+talks in pickles over its own stdin and stdout, forwards its log, is reused,
+closes after 5 idle minutes and ends with the service (end of its stdin). So
+`fn` must be a module-level function and its arguments picklable; progress
+events and cancel are passed as `events=` and `cancel=`. What cannot be pickled,
+or a worker that cannot start, runs in the calling thread as before; a worker
+that dies raises `WorkerProcessDied` and fails that one job. A render that goes
+through `render_through_pipeline` is passed as a `RenderCall(fn, source, ...)`.
+Each worker keeps its own numba cache, so its first job after an install also
+compiles (tens of seconds, once). `KHENSU_WORKER_PROCESS=0` turns the workers
+off; the test suite does that except in `test_worker_process`.
+
+`shutdown_executors()` stops every pool and worker when Uvicorn exits. **Never** call
 blocking DSP directly inside an `async def` endpoint — it stalls Uvicorn for
 every other request. (The audit found `/copilot/chat/stream` iterating a
 synchronous provider stream on the loop, and `/transport/seek` doing MIDI I/O
@@ -156,6 +172,14 @@ renders validate their filename `suffix` and every per-file output path
 - **One quick pass.** `router_audio.cached_analyze_quick` is shared by
   `/analyze`, `/analyze/sections`, full intake and the trust map
   (`measurement_quality`), so `analyze_quick` runs once per file.
+- **The deep job keeps reporting.** The app cancels a job that shows no new stage
+  for 120 s. `compute_extended_result` names a stage before each slow step after
+  the base pass (all at index 10 of 10), and `analyze_advanced` does the same for
+  its last four steps (symmetry, the genre rules, the learned genre model, mood:
+  index 9 of 9). A cold engine's first genre-model load used to run past the
+  limit with nothing reported; the wait for it (`genre_probe.Ahead.settle`)
+  reports every 30 s, for ten minutes at most. A new slow step needs its own
+  `report()`.
 - **Results on disk.** `common/analysis_cache.py` keys results by the file's
   content hash, the analyzer, its version, the parameters and
   `SERVICE_VERSION`. Besides the deep job, sections, drums and reference, the
@@ -467,6 +491,116 @@ after real LLM tokens. The LLM response cache (`llm_provider.py`) is
 lock-guarded, keeps each key once, and never stores malformed structured
 output.
 
+## DAW bridges, second listener, and autopilot
+
+`khensu_services/daw/` and `khensu_services/copilot/second_listener.py` expose
+optional DAW-control and advisory-listening routes under `/daw/*` (all mounted
+behind `_PROTECTED`, running blocking I/O on `io_executor` or `llm_executor`):
+
+- **FL Studio bridge (`/daw/fl/*`):** `fl_bridge.py` speaks SysEx v1
+  (`F0 7D 4B 01 <type> <seq:2> <part> <parts> <7-bit JSON> F7`, ≤ 256 payload
+  bytes per frame, ≤ 127 parts) over two loopMIDI ports (`Khensu to FL`,
+  `FL to Khensu`) to `packaging/fl/device_KhensuBridge.py` (v1.1.0; an older
+  installed script is refused with the reason).
+  - Every request carries the session id `sid`, and a reply counts only when it
+    echoes `sid`, `seq` and `cmd`, so a reply cached for an earlier service
+    process is never taken for this one.
+  - Reads retry up to 3×. A write is never sent twice: a lost reply is asked
+    for with `status(seq)`, and when FL has no record of it the call fails.
+  - A reply too long for one message is announced as `paged` and fetched with
+    `reply.page`, 6000 characters at a time (a VST's 4240 parameters arrive).
+  - Volume is in dB: the script steers the fader by FL's own dB reading and
+    falls back to `gain = (11^(1.25 n) - 1) / 10` (0.8 = 0 dB, 1.0 = +5.6 dB).
+    A parameter set by display text ("-12 dB") is searched the same way and
+    fails when the plugin gives no text.
+  - Every write has `dry_run`; `batch` runs many writes as one FL undo step.
+- **Reaper bridge (`/daw/reaper/*`):** `reaper_bridge.py` talks to Reaper's
+  loopback Web Interface (`is_loopback_http_url` enforced) with `dry_run` on
+  every write.
+- **Optional Gemini second listener (`/daw/second_listener/notes`):** extracts
+  at most 30 s of audio (band-limited to 22.05 kHz mono), discloses the exact clip window, and returns
+  advisory-only `listening_notes` (never converted into findings or fixes).
+  Gated by both the master online switch and opt-in
+  `online.audio_second_listener` (default `false`).
+- **Screen control (`/daw/screen_control/run`):** the last resort for a plugin
+  window without parameters, on Windows (`win32_screen.py`). A plan is clicks,
+  drags, keys (no Win or Alt) and screenshots inside one named window; a live
+  run needs `confirmed`, `dry_run=false` and a non-empty project backup. Before
+  each action the window must be open, unmoved, in front and uncovered at that
+  point, and the mouse where the last action left it; otherwise the run stops
+  and says why.
+  Only windows of a known DAW or its plugin bridge can be driven
+  (`_DAW_PROGRAMS`, by the owning program's file name). `confirmed` comes from
+  the caller, so it is not what allows a live run: the request's level has to
+  be within the Settings ceiling (below).
+- **Autopilot (`/daw/autopilot/{levels,default,run}`):**
+  `autopilot.py`. The level saved in Settings (`daw.autopilot_level`) is a
+  ceiling the service enforces: `/default` can choose a lower level until
+  that setting changes, never a higher one, and a run or a screen-control
+  plan above it answers 403 (`require_level`). A live write to the DAW
+  (`dry_run=false` on the `/daw/fl/*` and `/daw/reaper/*` write routes, a
+  `confirmed` autopilot run, a live screen-control plan) needs level 3 or 4
+  (`require_live_write`). The saved level is the user's permission: there is
+  no second approval in the app (decided 2026-12-18). The MCP write tools
+  default to `dry_run=True`. `/levels` reports `ceiling` and `ceiling_name`.
+  1. *Suggest* measures `file_path` and returns the steps `/agent/mix` would
+     take.
+  2. *Auto-render* starts the `/agent/mix` job and returns its `job_id`.
+  3. *Write to the DAW* applies validated `daw_writes`, or plans gain staging.
+  4. *Full DAW clean-up* adds names, colors and group buses.
+
+  Levels 3-4 return a plan and a `plan_id`; `confirmed` with that id applies
+  exactly that plan, once, within 15 minutes, and answers 409 when the mixer
+  changed since. `daw/cleanup.py` builds the plans: tracks are grouped by whole
+  words ("That Pad" is not a hat), and gain staging trims every track that
+  feeds the Master by one amount so it peaks at -6 dBFS, from the meters of a
+  project that is playing.
+
+Every route above is also a `khensu-mcp` tool (`khensu_services/mcp_server.py`).
+
+## Updates
+
+`updates/` (`checker.py`, `downloader.py`, `release_notes.py`, `router.py`).
+
+- **Feed.** The releases list of the public repository
+  (`api.github.com/repos/KhensuLabs/khensu-mixing/releases`); an override is
+  accepted only on that host. Nothing about the user, the machine or a
+  session is sent.
+- **`GET /updates/check`** never downloads. It answers with the newest
+  release's name, version, date, download size, whether the installer has a
+  published SHA-256 digest (`download_verifiable`), and `changes`: one entry
+  per release newer than the running version (at most 10), each a summary
+  and sections of short items made from the release notes by
+  `release_notes.summarise` (install instructions, checksums and SBOM lines
+  dropped; at most 40 items of 220 characters, ASCII only). Bullets under no
+  heading are filed by kind of work (`GROUPS`: New features, UX / UI, ML
+  models & analysis, Plug-in & DAW, ...). `scripts/generate_release_notes.py
+  <version>` writes a release's notes under the same headings from its
+  CHANGELOG section and the commits since the previous version; the public
+  repository is a snapshot and has no commit history to read.
+- **`POST /updates/download`** starts the download of the version the last
+  check reported (409 for any other), `GET /updates/download?version=`
+  reports `state`, `downloaded_bytes` and `download_total`, and
+  `POST /updates/download/cancel` stops it and removes the partial file. An
+  installer without a published digest is refused (`NO_DIGEST`); a finished
+  file is kept only when its SHA-256 matches.
+- Installing is the desktop app's job, and only on the user's "Install and
+  restart" ([frontend.md](frontend.md)).
+
+## Data folder
+
+Everything the service stores (`khensu.db`, `token.txt`, `settings.json`,
+caches, jobs) is under `config.data_dir()`: `%APPDATA%\KhensuMixing` on
+Windows, or the folder named by `KHENSU_DATA_DIR`. The desktop app honours
+the same variable (`AppPaths`), and passes its own value to the engine it
+starts. Tests, `scripts/verify_all.ps1 -DataDir/-FreshData`, the self-hosted
+job and the screenshot harness all set it, and `tests/conftest.py` refuses to
+run against the real profile.
+
+Generated audio (stems, fix renders) goes where Settings > Files says
+(`KHENSU_GENERATED_DIR` plus the `files.*` settings; `validate_output_dir`),
+by default a Khensu folder outside the song's own folder.
+
 ## Corpus data (training-only, not shipped)
 
 `corpus_data/` (git-ignored, see `corpus_data/README.md`) holds the raw audio
@@ -481,7 +615,7 @@ See `ml-models.md` for the full model list and how to reproduce each one.
 ## Testing
 
 How to run pytest, ruff and the golden-regression gate is in the README's
-"Test it" section. Backend-specific notes worth calling out here:
+"Verify changes" section. Backend-specific notes worth calling out here:
 auth is bypassed in tests via FastAPI `dependency_overrides`
 (`tests/conftest.py`) rather than any production-code environment check, and
 the `analysis/learned/` training scripts aren't exercised in CI since they

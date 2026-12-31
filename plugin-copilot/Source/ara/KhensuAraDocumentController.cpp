@@ -126,7 +126,7 @@ class KhensuAraDocumentController::AnalysisJob final : public juce::ThreadPoolJo
         ref.path = wavFile.getFullPathName().toStdString();
         ref.format = "wav";
         AudioAnalyzer analyzer;
-        auto analysed = analyzer.analyze(ref, {});
+        auto analysed = analyzer.analyze(ref, {}, cancelled);
         if (cancelled()) return finish({}, TRANS("Analysis cancelled"));
         bool serviceRan = false;
         if (analysed.is_ok()) {
@@ -141,8 +141,8 @@ class KhensuAraDocumentController::AnalysisJob final : public juce::ThreadPoolJo
             for (auto& i : whole) issues.push_back(std::move(i));
         }
 
-        juce::String status = serviceRan ? TRANS("Analysed (with the Khensu service)")
-                                         : TRANS("Analysed in the plug-in (Khensu service not reachable)");
+        juce::String status = serviceRan ? TRANS("Analyzed (with the Khensu service)")
+                                         : TRANS("Analyzed in the plug-in (Khensu service not reachable)");
         if (limit < total) status << " - " << TRANS("first 30 minutes only");
         return finish(std::move(issues), status, true);
     }
@@ -404,7 +404,7 @@ void KhensuAraDocumentController::scheduleAnalysis(juce::ARAAudioSource* source)
     auto& record = sources_[source];
     record.pending = true;
     record.analysed = false;
-    record.status = TRANS("Waiting to analyse");
+    record.status = TRANS("Waiting to analyze");
     if (!editing_) startPending();
     bump();
 }
@@ -421,7 +421,7 @@ void KhensuAraDocumentController::startPending()
         record.result = std::make_shared<SharedResult>();
         record.job = std::make_unique<AnalysisJob>(*record.reader, record.result,
                                                    nameOf(source->getName(), TRANS("Audio source")));
-        record.status = TRANS("Analysing...");
+        record.status = TRANS("Analyzing...");
         pool_->addJob(record.job.get(), false);
     }
 }
@@ -525,8 +525,8 @@ juce::String KhensuAraDocumentController::statusText()
             lastProblem = record.status;
     }
     if (sources_.empty()) return TRANS("ARA: no audio source shared by the host yet");
-    juce::String s = "ARA: " + juce::String(done) + " " + TRANS("analysed");
-    if (running > 0) s << ", " << running << " " << TRANS("analysing");
+    juce::String s = "ARA: " + juce::String(done) + " " + TRANS("analyzed");
+    if (running > 0) s << ", " << running << " " << TRANS("analyzing");
     if (waiting > 0) s << ", " << waiting << " " << TRANS("waiting");
     if (lastProblem.isNotEmpty()) s << " (" << lastProblem << ")";
     return s;

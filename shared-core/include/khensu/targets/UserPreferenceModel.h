@@ -63,10 +63,15 @@ class UserPreferenceModel {
         auto shift = [](float original, float offset, float lo, float hi) {
             return std::clamp(original + offset, std::min(lo, original), std::max(hi, original));
         };
+        // AUD-FALSE-001: a finding that quotes a shifted window says so, so
+        // the genre's own window travels with the entry.
+        genre.genre_lufs_range_min = genre.lufs_range_min;
+        genre.genre_lufs_range_max = genre.lufs_range_max;
         genre.lufs_target = shift(genre.lufs_target, lufs_offset, -24.0f, -6.0f);
         genre.lufs_range_min = shift(genre.lufs_range_min, lufs_offset, -24.0f, -8.0f);
         genre.lufs_range_max = shift(genre.lufs_range_max, lufs_offset, -20.0f, -4.0f);
         if (genre.lufs_range_min > genre.lufs_range_max) std::swap(genre.lufs_range_min, genre.lufs_range_max);
+        genre.learned_lufs_offset = lufs_offset;
 
         genre.lra_range_min = std::max(std::min(1.0f, genre.lra_range_min), genre.lra_range_min + lra_offset);
         genre.lra_range_max = std::max(std::min(2.0f, genre.lra_range_max), genre.lra_range_max + lra_offset);
@@ -79,7 +84,12 @@ class UserPreferenceModel {
         genre.low_end_weight = std::clamp(genre.low_end_weight + low_end_weight_offset, 0.0f, 1.0f);
     }
 
-    /// Update preference offsets by learning from user actions (accept/reject).
+    /// Update preference offsets from a TASTE signal: a finding the user
+    /// dismissed, or a fix they kept / took out after hearing it. Pressing
+    /// Fix is not one (AUD-FALSE-001): taking the app's advice says the
+    /// advice was taken, and counting it moved every loudness target 0.2 LU
+    /// louder per fix until the +4 LU limit. The loudness rule is symmetric:
+    /// a signal one way and the same signal the other way cancel.
     /// Returns true if preference values changed.
     bool learnFromAction(const std::string& recType, bool accepted) noexcept
     {
@@ -97,7 +107,7 @@ class UserPreferenceModel {
             if (!accepted)
                 lufs_offset += lr_lufs; // rejected warning, they want it louder
             else
-                lufs_offset = std::max(-3.0f, lufs_offset - lr_lufs * 0.2f);
+                lufs_offset -= lr_lufs; // kept the quieter version after hearing it
         } else if (recType.find("lufs_too_quiet") != std::string::npos) {
             if (accepted)
                 lufs_offset += lr_lufs; // accepted, want it louder

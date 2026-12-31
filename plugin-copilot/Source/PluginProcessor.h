@@ -127,16 +127,18 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// Jobs must bound every request by kShortJobTimeoutMs.
     void runShortInBackground(std::function<void()> job) { shortJobPool_->addJob(std::move(job)); }
     static constexpr int kShortJobTimeoutMs = 2500;
-    /// HIGH-03: one deadline shared by every wait in the destructor (both
-    /// pools, then the transport worker). A pool whose job ignores
-    /// shouldExit() past it is leaked with the module pinned, never killed.
-    static constexpr int kUnloadBudgetMs = 8000;
+    /// HIGH-03: the most the destructor ever waits on the host's message
+    /// thread, across ALL its waits (live analysis, both pools, the transport
+    /// worker, the analysis refresh). Every worker is signalled first and
+    /// waited for against this one deadline; whatever is still running then
+    /// is handed to the UnloadReaper (module pinned), never killed or joined.
+    static constexpr int kUnloadBudgetMs = 500;
     /// Tests: a shorter unload budget (<= 0 restores kUnloadBudgetMs).
     static void setUnloadBudgetMsForTesting(int ms) noexcept;
     void setAbMode(int mode) noexcept { abMode_.store(mode); }
     bool isServiceHealthy() const noexcept
     {
-        return transportController_.serviceHealthStatus() == ipc::ServiceHealthStatus::Connected;
+        return transportController_->serviceHealthStatus() == ipc::ServiceHealthStatus::Connected;
     }
     /// Richer status than isServiceHealthy() (audit ARCH-05): distinguishes
     /// "never seen the service" (the desktop app was never launched this
@@ -145,10 +147,10 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// never spawns/stops the service itself - it is a best-effort client of
     /// a desktop-owned service, and this only makes that existing dependency
     /// legible rather than changing its ownership.
-    ipc::ServiceHealthStatus serviceHealthStatus() const noexcept { return transportController_.serviceHealthStatus(); }
+    ipc::ServiceHealthStatus serviceHealthStatus() const noexcept { return transportController_->serviceHealthStatus(); }
     int serviceHealthConsecutiveFailures() const noexcept
     {
-        return transportController_.serviceHealthConsecutiveFailures();
+        return transportController_->serviceHealthConsecutiveFailures();
     }
 
     const juce::String getName() const override { return "Khensu Copilot"; }
@@ -397,6 +399,24 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// True from setStateInformation() until every saved hosted slot has
     /// been restored (or replaced by a placeholder).
     bool isHostedRestorePending() const;
+
+    /// MED-08: how a restore works. setStateInformation() only records the
+    /// saved slots and returns. On the next message-loop turn the chain is
+    /// replaced by one "Loading" placeholder per saved slot - same order,
+    /// controls and saved state; the audio thread passes a placeholder
+    /// through dry, and getStateInformation() saves it unchanged. Then each
+    /// later turn loads ONE slot (path policy, crash quarantine, module
+    /// lookup with the processor's one format manager, instantiation) and
+    /// swaps its placeholder in place, so the host's UI thread gets a turn
+    /// between modules. A newer setStateInformation() supersedes a restore
+    /// in progress (generation counter); destruction cancels it.
+    ///
+    /// Tests: replaces the module lookup and instantiation of a restored
+    /// slot that passed the path policy and the quarantine. Returns the
+    /// instance, or null with `error` set. Empty restores the real loader.
+    using HostedRestoreLoader = std::function<std::unique_ptr<juce::AudioPluginInstance>(
+        const HostedPluginChainManager::PersistedSlot& saved, juce::String& error)>;
+    static void setHostedRestoreLoaderForTesting(HostedRestoreLoader loader);
 
     // ---- CRIT-04: which restored hosted-plugin paths load by themselves ------
     /// A restored slot loads its plugin only when the path is a plain local
@@ -703,10 +723,10 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
 
     // ---- Timed findings, host seeking and fixes as automation (CE-DAW-1/3/4) ----
     /// Live findings of this instance (rolling analysis of its output).
-    timeline::IssueTimeline& getIssueTimeline() noexcept { return issueTimeline_; }
-    live::CopilotLiveAnalyzer& getLiveAnalyzer() noexcept { return liveAnalyzer_; }
-    void setLiveAnalysisEnabled(bool enabled) noexcept { liveAnalyzer_.setEnabled(enabled); }
-    bool isLiveAnalysisEnabled() const noexcept { return liveAnalyzer_.isEnabled(); }
+    timeline::IssueTimeline& getIssueTimeline() noexcept { return *issueTimeline_; }
+    live::CopilotLiveAnalyzer& getLiveAnalyzer() noexcept { return *liveAnalyzer_; }
+    void setLiveAnalysisEnabled(bool enabled) noexcept { liveAnalyzer_->setEnabled(enabled); }
+    bool isLiveAnalysisEnabled() const noexcept { return liveAnalyzer_->isEnabled(); }
 
     /// The ARA document this instance is bound to (KhensuCopilotARA in an ARA
     /// host), else nullptr. THREAD_CONTEXT(UIThread).
@@ -778,8 +798,9 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
 
     // ---- Built-in corrective DSP chain ----------------------------------------
     CopilotCorrectiveDsp correctiveDsp_;
-    double currentSampleRate_ = 44100.0;
-    int preparedChannels_ = 2;
+    // Audit L-9: atomic so processBlock and async callbacks never race with prepareToPlay.
+    std::atomic<double> currentSampleRate_{44100.0};
+    std::atomic<int> preparedChannels_{2};
 
     // ---- Post-chain output stage (lookahead limiter + A/B/Delta) --------------
     CopilotOutputStage outputStage_;
@@ -935,7 +956,7 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     std::atomic<bool> preparedOnce_{false}; // gates transport sync until real audio use
 
     // ---- Transport sync worker ------------------------------------------------
-    // Owned, joined thread (stopThread in the processor destructor). Replaces
+    // Owned thread (stopped in the processor destructor). Replaces
     // the previous Timer + detached juce::Thread::launch pattern, which had a
     // check-then-use race on `alive_` and could write freed processor memory.
     // One bridge instance for the thread's lifetime also means the auth token
@@ -944,7 +965,10 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     // The controller owns the thread, bridge, health state, and polling
     // cadence. These providers keep audio state in the processor without
     // exposing the processor as the worker's broad dependency.
-    CopilotTransportController transportController_{
+    // HIGH-03: held by pointer so an unload that cannot wait for an HTTP call
+    // in flight detaches the providers below and hands the worker to the
+    // UnloadReaper instead of joining it on the host's message thread.
+    std::unique_ptr<CopilotTransportController> transportController_ = std::make_unique<CopilotTransportController>(
         [this] { return preparedOnce_.load(std::memory_order_acquire); },
         [this] {
             const auto telemetry = realtimeTelemetry_.snapshot();
@@ -961,8 +985,8 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
         },
         // No seek sink: a plugin cannot move the host's playhead, and the
         // value it used to keep was never read (CLN-1).
-        {},
-        [this](const juce::String& paramId, float value) { setParamThreadSafe(paramId.toRawUTF8(), value); }};
+        CopilotTransportController::SeekSink{},
+        [this](const juce::String& paramId, float value) { setParamThreadSafe(paramId.toRawUTF8(), value); });
 
     std::atomic<int> abMode_{0};
     /// Hosted plugin editor windows by slot id (PLG-06). Message thread only.
@@ -978,13 +1002,14 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     /// Last flag passed to setNonRealtime (early-out; the VST3 wrapper calls it every block).
     std::atomic<bool> nonRealtimeFlag_{false};
     /// Prepared maximum block size; larger host blocks are split (AUDIT-027).
-    int preparedBlockSize_ = 0;
+    std::atomic<int> preparedBlockSize_{0};
     /// `hostBypassed`: the host's own bypass (processBlockBypassed), which
     /// must be transparent - no reference listening, no monitor solo
     /// (MED-15). The bypass PARAMETER alone (an A/B tool) keeps them.
     void processBlockInternal(juce::AudioBuffer<float>& buffer, bool globalBypass, bool hostBypassed = false);
     void processChunk(juce::AudioBuffer<float>& buffer, bool globalBypass,
-                      const CopilotRealtimeTelemetry::HostTransport& transport, bool hostBypassed);
+                      const CopilotRealtimeTelemetry::HostTransport& transport, bool hostBypassed,
+                      bool accumulatePeak = false);
     /// LOW-02: audio thread only - true while the corrective chain was
     /// skipped (settled bypass); it is reset once when it runs again.
     bool chainWasSkipped_ = false;
@@ -1003,17 +1028,50 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
                                          const juce::String& filePath, juce::PluginDescription& out);
 
     void updateLatency();
+    /// MED-08: one restore in progress (see setHostedRestoreLoaderForTesting).
+    /// Message thread only after creation.
+    struct HostedRestoreJob {
+        std::vector<PersistedHostedPluginSlot> slots;
+        /// The "Loading" placeholder standing in for slots[i]; filled when
+        /// the placeholders go in (the first turn).
+        std::vector<uint64_t> slotIds;
+        uint64_t generation = 0;
+    };
+    using HostedRestoreJobPtr = std::shared_ptr<HostedRestoreJob>;
     void restoreHostedChainAsync(std::vector<PersistedHostedPluginSlot> slots);
-    void restoreNextHostedSlotAsync(std::shared_ptr<const std::vector<PersistedHostedPluginSlot>> slots,
-                                    size_t index, uint64_t generation);
+    /// First turn: the chain becomes one Loading placeholder per saved slot.
+    void beginHostedRestore(const HostedRestoreJobPtr& job);
+    /// Posts slot `index` to its own message-loop turn.
+    void scheduleHostedRestoreStep(const HostedRestoreJobPtr& job, size_t index);
+    /// Restores slot `index` (or decides it stays a placeholder).
+    void restoreHostedSlotStep(const HostedRestoreJobPtr& job, size_t index);
+    /// Swaps the slot's placeholder for `instance` (or words it Missing),
+    /// then schedules the next slot.
+    void completeHostedRestoreSlot(const HostedRestoreJobPtr& job, size_t index,
+                                   std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error);
+    bool isCurrentHostedRestore(const HostedRestoreJob& job) const noexcept
+    {
+        return hostedRestoreGeneration_.load(std::memory_order_acquire) == job.generation;
+    }
     void finishHostedRestore(uint64_t generation);
+    /// MED-08: one format manager per processor for restores, made on the
+    /// message thread on first use (it was one per slot).
+    juce::AudioPluginFormatManager& restoreFormatManager();
 
     HostedPluginChainManager hostedPlugins_;
     std::atomic<uint64_t> hostedRestoreGeneration_{0};
-    /// The slots an in-flight restore is working from; saved verbatim by
-    /// getStateInformation() until the restore completes (audit M5).
+    /// Audit M-5: true between setStateInformation() and beginHostedRestore()
+    /// swapping out the old chain, so audio blocks arriving before the message
+    /// loop turns never run through the stale pre-restore hosted plugins.
+    std::atomic<bool> hostedRestoreSwapping_{false};
+    /// The slots an in-flight restore is working from, saved verbatim by
+    /// getStateInformation() until its placeholders are in the chain (audit
+    /// M5); from then on the chain itself (placeholders included) is saved.
     std::shared_ptr<const std::vector<PersistedHostedPluginSlot>> pendingHostedRestore_;
-    juce::CriticalSection pendingHostedRestoreLock_;
+    /// From setStateInformation() until the restore's last slot is done.
+    bool hostedRestoreActive_ = false;
+    juce::CriticalSection pendingHostedRestoreLock_; ///< guards the two above
+    std::unique_ptr<juce::AudioPluginFormatManager> restoreFormatManager_;
     /// CRIT-04: where a restored hosted slot may load from without asking.
     static juce::StringArray standardPluginRoots();
 
@@ -1025,23 +1083,36 @@ class KhensuCopilotProcessor final : public juce::AudioProcessor,
     void setCaptureStatus(const juce::String& status);
     CopilotAnalysisController analysisController_;
 
-    // CE-DAW-3: the timeline outlives the live worker that writes it.
-    timeline::IssueTimeline issueTimeline_;
-    live::CopilotLiveAnalyzer liveAnalyzer_{issueTimeline_};
+    // CE-DAW-3: the timeline outlives the live worker that writes it - also
+    // when an unload hands a still-running worker to the UnloadReaper
+    // (HIGH-03), which then shares the timeline until the worker is gone.
+    std::shared_ptr<timeline::IssueTimeline> issueTimeline_ = std::make_shared<timeline::IssueTimeline>();
+    std::unique_ptr<live::CopilotLiveAnalyzer> liveAnalyzer_ =
+        std::make_unique<live::CopilotLiveAnalyzer>(*issueTimeline_);
 
-    // CE-DAW-4: "Write fix as automation" - message-thread writer driven at
-    // 30 Hz by its own timer only while a curve is armed.
+    // CE-DAW-4: the message thread stages a curve; processChunk advances it at
+    // the host's audio-block timestamp. The audio thread only try-locks this
+    // short critical section, so UI arm/cancel can never stall the callback.
+    // The gestures reach the host from the message thread only (AUD-PLUG-001):
+    // processChunk writes gestureMailbox_, gestureTimer_ delivers it.
     struct GestureSink final : automation::IGestureSink {
         explicit GestureSink(KhensuCopilotProcessor& p) : owner(p) {}
+        /// Pre-resolves every lane's parameter pointer before arm().
+        void prepareForCurve(const automation::FixCurve& curve);
         bool beginGesture(const std::string& paramId) override;
         void setValue(const std::string& paramId, float plainValue) override;
         void endGesture(const std::string& paramId) override;
+        juce::RangedAudioParameter* findResolved(const std::string& paramId) const noexcept;
         KhensuCopilotProcessor& owner;
+        std::vector<std::pair<std::string, juce::RangedAudioParameter*>> resolved_;
     };
     GestureSink gestureSink_{*this};
+    automation::GestureMailbox gestureMailbox_;
+    void deliverGestures();
+    juce::TimedCallback gestureTimer_{[this] { deliverGestures(); }};
+    static constexpr int kGestureHz = 60; ///< only while a fix is armed or playing
     automation::FixAutomationWriter fixWriter_;
-    juce::TimedCallback fixAutomationTimer_{[this] { tickFixAutomation(); }};
-    void tickFixAutomation();
+    juce::CriticalSection fixWriterLock_;
     /// MED-01: polls asyncWorkPending_ at ~30 Hz on the message thread.
     juce::TimedCallback asyncPollTimer_{[this] { pollAsyncWork(); }};
     static constexpr int kAsyncPollHz = 30;

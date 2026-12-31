@@ -166,7 +166,7 @@ void RecreateSoundPanel::runMidiVariation()
         body->setProperty("pitch_variation_prob", pitchVarProb);
         body->setProperty("stem_type", "auto");
 
-        auto result = bridge.postAnalyzeJson("/analyze/midi_variation", juce::var(body.get()));
+        auto result = bridge.postAnalyzeJson(khensu::api::routes::post_analyze_midi_variation.path, juce::var(body.get()));
         postIfCurrent(self, work, [result](RecreateSoundPanel& panel) {
             if (result.is_err()) {
                 panel.run_.label().setText(TRANS("MIDI variation failed: ") + serviceErrorLine(result.error()),

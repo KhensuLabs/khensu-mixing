@@ -110,7 +110,7 @@ void CompingPanel::runAnalysis(bool render)
         body->setProperty(af::CompingRequest::render, render);
         if (outPath.isNotEmpty()) body->setProperty(af::CompingRequest::output_path, outPath); // fresh name per render (UIX-11)
         ipc::HttpServiceBridge bridge(ipc::HttpServiceBridge::kDefaultBaseUrl, 300000);
-        auto result = bridge.postAnalyzeJson("/analyze/comping", juce::var(body.get()));
+        auto result = bridge.postAnalyzeJson(khensu::api::routes::post_analyze_comping.path, juce::var(body.get()));
         postIfCurrent(self, work, [result, render](CompingPanel& panel) {
             if (result.is_err()) {
                 panel.statusLabel_.setText(TRANS("Failed: ") + serviceErrorLine(result.error()),

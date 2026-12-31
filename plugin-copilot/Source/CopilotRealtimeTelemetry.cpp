@@ -174,7 +174,7 @@ CopilotRealtimeTelemetry::HostTransport CopilotRealtimeTelemetry::captureHostTra
     return transport;
 }
 
-void CopilotRealtimeTelemetry::process(const juce::AudioBuffer<float>& buffer)
+void CopilotRealtimeTelemetry::process(const juce::AudioBuffer<float>& buffer, bool accumulatePeak)
 {
     const int nSamples = buffer.getNumSamples();
     const int nChannels = buffer.getNumChannels();
@@ -184,14 +184,20 @@ void CopilotRealtimeTelemetry::process(const juce::AudioBuffer<float>& buffer)
     auto toDb = [](float gain) noexcept -> float {
         return gain > 0.0f ? juce::Decibels::gainToDecibels(gain) : -96.0f;
     };
+    auto publishPeak = [accumulatePeak](std::atomic<float>& target, float db) noexcept {
+        if (accumulatePeak)
+            accumulateMax(target, db);
+        else
+            target.store(db, std::memory_order_relaxed);
+    };
 
-    if (nChannels >= 1) leftPeakDb_.store(toDb(buffer.getMagnitude(0, 0, nSamples)), std::memory_order_relaxed);
+    if (nChannels >= 1) publishPeak(leftPeakDb_, toDb(buffer.getMagnitude(0, 0, nSamples)));
     if (nChannels >= 2)
-        rightPeakDb_.store(toDb(buffer.getMagnitude(1, 0, nSamples)), std::memory_order_relaxed);
+        publishPeak(rightPeakDb_, toDb(buffer.getMagnitude(1, 0, nSamples)));
     else if (nChannels == 1)
         // Mono host: mirror the single channel so the desktop meters do not
         // show a frozen -96 right channel.
-        rightPeakDb_.store(toDb(buffer.getMagnitude(0, 0, nSamples)), std::memory_order_relaxed);
+        publishPeak(rightPeakDb_, toDb(buffer.getMagnitude(0, 0, nSamples)));
 
     // True peak per channel (mono mirrors channel 0), see the header.
     for (int c = 0; c < juce::jmin(2, juce::jmax(1, nChannels)); ++c) {

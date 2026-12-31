@@ -31,6 +31,9 @@ class SimilarReferencesPanel final : public juce::Component, private juce::ListB
     /// FEAT-5: list every reference in the library (GET /embeddings/index)
     /// and show which one the session uses. Called when the screen opens.
     void showLibrary();
+    /// Where the mix sits in the reference set, in words; empty when the
+    /// service had too few references to say (ReferenceCloseness).
+    static juce::String closenessText(const juce::var& closeness);
 
   private:
     struct Row {

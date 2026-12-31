@@ -987,4 +987,277 @@ void KhensuLookAndFeel::draw3DHeatBar(juce::Graphics& g, juce::Rectangle<float> 
     g.fillRect(frontBounds);
 }
 
+// ---------------------------------------------------------------------------
+// Liquid Glass chrome for stock JUCE widgets
+// ---------------------------------------------------------------------------
+
+void KhensuLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bool isButtonDown, int buttonX,
+                                     int buttonY, int buttonW, int buttonH, juce::ComboBox& box)
+{
+    const bool light = KhensuTheme::currentTheme() == KhensuTheme::Theme::Light;
+    const auto b = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height))
+                       .reduced(0.5f);
+    const float r = juce::jmin(8.0f, b.getHeight() * 0.38f);
+    const bool hovered = box.isMouseOver(true);
+    const bool focused = box.hasKeyboardFocus(true) || box.isPopupActive();
+
+    // Recessed frosted well.
+    juce::ColourGradient fill(KhensuTheme::bgSurface.brighter(hovered ? 0.06f : 0.02f).withAlpha(0.86f), b.getX(),
+                              b.getY(), KhensuTheme::bgVoid.withAlpha(0.82f), b.getX(), b.getBottom(), false);
+    g.setGradientFill(fill);
+    g.fillRoundedRectangle(b, r);
+
+    // Subtle top inner specular sheen.
+    const auto sheenCol = juce::Colours::white.withAlpha(light ? 0.45f : (hovered ? 0.11f : 0.06f)); // theme-exempt(specular glint is white light in every theme)
+    juce::ColourGradient sheen(sheenCol, b.getX(), b.getY(), sheenCol.withAlpha(0.0f), b.getX(),
+                               b.getY() + b.getHeight() * 0.48f, false);
+    g.setGradientFill(sheen);
+    g.fillRoundedRectangle(b.reduced(1.0f), juce::jmax(1.0f, r - 1.0f));
+
+    // Rim: teal focus/active glow or subtle Fresnel border.
+    if (focused || isButtonDown) {
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.22f));
+        g.drawRoundedRectangle(b, r, 2.2f);
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.82f));
+        g.drawRoundedRectangle(b, r, 1.1f);
+    } else {
+        juce::ColourGradient rim(
+            hovered ? KhensuTheme::accentTeal.withAlpha(0.45f)
+                    : juce::Colours::white.withAlpha(light ? 0.70f : 0.16f), // theme-exempt(specular glint is white light in every theme)
+            b.getTopLeft(), KhensuTheme::borderSubtle, b.getBottomRight(), false);
+        g.setGradientFill(rim);
+        g.drawRoundedRectangle(b, r, 1.0f);
+    }
+
+    // Crisp vector chevron on the right.
+    const auto arrowZone = juce::Rectangle<float>(static_cast<float>(buttonX), static_cast<float>(buttonY),
+                                                  static_cast<float>(buttonW), static_cast<float>(buttonH));
+    const float cx = arrowZone.getCentreX();
+    const float cy = arrowZone.getCentreY();
+    juce::Path chevron;
+    chevron.startNewSubPath(cx - 4.0f, cy - 1.8f);
+    chevron.lineTo(cx, cy + 2.4f);
+    chevron.lineTo(cx + 4.0f, cy - 1.8f);
+    const float alpha = box.isEnabled() ? (hovered || focused ? 0.95f : 0.70f) : 0.32f;
+    g.setColour((focused ? KhensuTheme::accentTeal : KhensuTheme::textSecondary).withAlpha(alpha));
+    g.strokePath(chevron, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+juce::Font KhensuLookAndFeel::getComboBoxFont(juce::ComboBox& /*box*/)
+{
+    return KhensuTheme::uiFont(type::secondary);
+}
+
+void KhensuLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, int height)
+{
+    const bool light = KhensuTheme::currentTheme() == KhensuTheme::Theme::Light;
+    const auto b = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height));
+    g.fillAll(KhensuTheme::bgVoid);
+    g.setColour(KhensuTheme::bgRaised.withAlpha(0.95f));
+    g.fillRect(b);
+
+    const auto& grain = LiquidSmokeBackdrop::microGrainTexture(light);
+    if (grain.isValid()) {
+        g.setFillType(juce::FillType(grain, juce::AffineTransform()));
+        g.fillRect(b);
+    }
+
+    const auto sheenTop = juce::Colours::white.withAlpha(light ? 0.35f : 0.06f); // theme-exempt(specular glint is white light in every theme)
+    juce::ColourGradient sheen(sheenTop, 0.0f, 0.0f, sheenTop.withAlpha(0.0f), 0.0f, juce::jmin(64.0f, b.getHeight()),
+                               false);
+    g.setGradientFill(sheen);
+    g.fillRect(b);
+
+    juce::ColourGradient rim(
+        juce::Colours::white.interpolatedWith(KhensuTheme::accentTeal, 0.25f).withAlpha(light ? 0.75f : 0.24f), // theme-exempt(specular glint is white light in every theme)
+        b.getTopLeft(), KhensuTheme::borderSubtle, b.getBottomRight(), false);
+    g.setGradientFill(rim);
+    g.drawRect(b.reduced(0.5f), 1.0f);
+}
+
+void KhensuLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator,
+                                          bool isActive, bool isHighlighted, bool isTicked, bool hasSubMenu,
+                                          const juce::String& text, const juce::String& shortcutKeyText,
+                                          const juce::Drawable* icon, const juce::Colour* textColourToUse)
+{
+    if (isSeparator) {
+        auto r = area.reduced(10, 0);
+        g.setColour(KhensuTheme::borderSubtle);
+        g.fillRect(r.getX(), r.getCentreY(), r.getWidth(), 1);
+        return;
+    }
+
+    auto r = area.reduced(4, 1);
+    if (isHighlighted && isActive) {
+        const auto pill = r.toFloat();
+        const float pillR = juce::jmin(6.0f, pill.getHeight() * 0.35f);
+        juce::ColourGradient hl(KhensuTheme::accentTeal.withAlpha(0.24f), pill.getX(), pill.getCentreY(),
+                                KhensuTheme::accentTeal.withAlpha(0.10f), pill.getRight(), pill.getCentreY(), false);
+        g.setGradientFill(hl);
+        g.fillRoundedRectangle(pill, pillR);
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.45f));
+        g.drawRoundedRectangle(pill.reduced(0.5f), pillR, 1.0f);
+    }
+
+    auto content = r.reduced(8, 0);
+    auto iconArea = content.removeFromLeft(18).toFloat();
+    if (icon != nullptr) {
+        icon->drawWithin(g, iconArea, juce::RectanglePlacement::centred | juce::RectanglePlacement::onlyReduceInSize,
+                         isActive ? 1.0f : 0.4f);
+    } else if (isTicked) {
+        const float cx = iconArea.getCentreX();
+        const float cy = iconArea.getCentreY();
+        juce::Path tick;
+        tick.startNewSubPath(cx - 4.0f, cy + 0.2f);
+        tick.lineTo(cx - 1.2f, cy + 3.2f);
+        tick.lineTo(cx + 4.5f, cy - 3.2f);
+        g.setColour(KhensuTheme::accentTeal);
+        g.strokePath(tick, juce::PathStrokeType(1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    if (hasSubMenu) {
+        auto arrowZone = content.removeFromRight(14).toFloat();
+        const float cx = arrowZone.getCentreX();
+        const float cy = arrowZone.getCentreY();
+        juce::Path arrow;
+        arrow.startNewSubPath(cx - 2.0f, cy - 3.5f);
+        arrow.lineTo(cx + 2.2f, cy);
+        arrow.lineTo(cx - 2.0f, cy + 3.5f);
+        g.setColour(isHighlighted ? KhensuTheme::accentTeal : KhensuTheme::textSecondary);
+        g.strokePath(arrow, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    if (shortcutKeyText.isNotEmpty()) {
+        const auto scFont = KhensuTheme::monoFont(type::caption);
+        const int scW = juce::GlyphArrangement::getStringWidthInt(scFont, shortcutKeyText) + 10;
+        g.setFont(scFont);
+        g.setColour(KhensuTheme::textTertiary);
+        g.drawText(shortcutKeyText, content.removeFromRight(scW), juce::Justification::centredRight, false);
+    }
+
+    const juce::Colour baseColour = textColourToUse != nullptr ? *textColourToUse : KhensuTheme::textPrimary;
+    g.setColour(isActive ? (isHighlighted ? KhensuTheme::textPrimary : baseColour) : KhensuTheme::textTertiary);
+    g.setFont(getPopupMenuFont());
+    g.drawFittedText(text, content, juce::Justification::centredLeft, 1);
+}
+
+juce::Font KhensuLookAndFeel::getPopupMenuFont()
+{
+    return KhensuTheme::uiFont(type::secondary);
+}
+
+void KhensuLookAndFeel::drawScrollbar(juce::Graphics& g, juce::ScrollBar& /*scrollbar*/, int x, int y, int width,
+                                      int height, bool isScrollbarVertical, int thumbStartPosition, int thumbSize,
+                                      bool isMouseOver, bool isMouseDown)
+{
+    if (thumbSize <= 0) return;
+    juce::Rectangle<float> thumb;
+    if (isScrollbarVertical) {
+        const float w = (isMouseOver || isMouseDown) ? 6.0f : 4.5f;
+        const float tx = static_cast<float>(x) + (static_cast<float>(width) - w) * 0.5f;
+        thumb = juce::Rectangle<float>(tx, static_cast<float>(thumbStartPosition) + 2.0f, w,
+                                       juce::jmax(16.0f, static_cast<float>(thumbSize) - 4.0f));
+    } else {
+        const float h = (isMouseOver || isMouseDown) ? 6.0f : 4.5f;
+        const float ty = static_cast<float>(y) + (static_cast<float>(height) - h) * 0.5f;
+        thumb = juce::Rectangle<float>(static_cast<float>(thumbStartPosition) + 2.0f, ty,
+                                       juce::jmax(16.0f, static_cast<float>(thumbSize) - 4.0f), h);
+    }
+    const float r = juce::jmin(thumb.getWidth(), thumb.getHeight()) * 0.5f;
+    const juce::Colour fill = isMouseDown ? KhensuTheme::accentTeal.withAlpha(0.75f)
+                            : isMouseOver ? KhensuTheme::accentTeal.withAlpha(0.48f)
+                                          : KhensuTheme::textTertiary.withAlpha(0.32f);
+    g.setColour(fill);
+    g.fillRoundedRectangle(thumb, r);
+}
+
+void KhensuLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& button,
+                                         bool shouldDrawButtonAsHighlighted, bool /*shouldDrawButtonAsDown*/)
+{
+    const bool on = button.getToggleState();
+    const bool enabled = button.isEnabled();
+    const float alpha = enabled ? 1.0f : 0.42f;
+    const auto bounds = button.getLocalBounds().toFloat();
+
+    // One of several: a radio dot, not a switch (AUD-UI-002).
+    if (button.getRadioGroupId() != 0) {
+        constexpr float d = 18.0f;
+        const auto ring = juce::Rectangle<float>(bounds.getX() + 2.0f, bounds.getCentreY() - d * 0.5f, d, d);
+        g.setColour(KhensuTheme::bgVoid.withAlpha(0.90f * alpha));
+        g.fillEllipse(ring);
+        g.setColour((on ? KhensuTheme::accentTeal
+                        : shouldDrawButtonAsHighlighted ? KhensuTheme::borderActive : KhensuTheme::textTertiary)
+                        .withAlpha(alpha));
+        g.drawEllipse(ring.reduced(0.75f), 1.5f);
+        if (on) g.fillEllipse(ring.reduced(5.0f));
+        g.setFont(KhensuTheme::uiFont(type::secondary));
+        g.setColour((on ? KhensuTheme::textPrimary : KhensuTheme::textSecondary).withAlpha(alpha));
+        g.drawFittedText(button.getButtonText(), bounds.withTrimmedLeft(d + 10.0f).toNearestInt(),
+                         juce::Justification::centredLeft, 2);
+        return;
+    }
+
+    // Hardware-inspired illuminated LED pill switch (32 x 18).
+    constexpr float trackW = 32.0f;
+    constexpr float trackH = 18.0f;
+    const auto track = juce::Rectangle<float>(bounds.getX() + 2.0f, bounds.getCentreY() - trackH * 0.5f, trackW, trackH);
+    const float trackR = trackH * 0.5f;
+
+    if (on) {
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.24f * alpha));
+        g.fillRoundedRectangle(track.expanded(1.5f), trackR + 1.5f);
+        juce::ColourGradient onFill(KhensuTheme::accentTeal.withAlpha(0.88f * alpha), track.getX(), track.getY(),
+                                    KhensuTheme::accentTeal.darker(0.22f).withAlpha(0.92f * alpha), track.getX(),
+                                    track.getBottom(), false);
+        g.setGradientFill(onFill);
+        g.fillRoundedRectangle(track, trackR);
+    } else {
+        g.setColour(KhensuTheme::bgVoid.withAlpha(0.90f * alpha));
+        g.fillRoundedRectangle(track, trackR);
+        g.setColour((shouldDrawButtonAsHighlighted ? KhensuTheme::borderActive : KhensuTheme::borderSubtle)
+                        .withAlpha(alpha));
+        g.drawRoundedRectangle(track.reduced(0.5f), trackR, 1.0f);
+    }
+
+    // Frosted circular thumb pill.
+    const float thumbD = trackH - 4.0f;
+    const float thumbX = on ? (track.getRight() - thumbD - 2.0f) : (track.getX() + 2.0f);
+    const auto thumb = juce::Rectangle<float>(thumbX, track.getY() + 2.0f, thumbD, thumbD);
+    g.setColour((on ? KhensuTheme::textPrimary : KhensuTheme::textSecondary).withAlpha(alpha));
+    g.fillEllipse(thumb);
+
+    // Label to the right of the switch.
+    auto textArea = bounds.withTrimmedLeft(trackW + 10.0f);
+    g.setFont(KhensuTheme::uiFont(type::secondary));
+    g.setColour((on ? KhensuTheme::textPrimary : KhensuTheme::textSecondary).withAlpha(alpha));
+    g.drawFittedText(button.getButtonText(), textArea.toNearestInt(), juce::Justification::centredLeft, 2);
+}
+
+void KhensuLookAndFeel::fillTextEditorBackground(juce::Graphics& g, int width, int height,
+                                                 juce::TextEditor& /*textEditor*/)
+{
+    const auto b = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height))
+                       .reduced(0.5f);
+    const float r = juce::jmin(8.0f, b.getHeight() * 0.30f);
+    g.setColour(KhensuTheme::bgVoid.withAlpha(0.86f));
+    g.fillRoundedRectangle(b, r);
+}
+
+void KhensuLookAndFeel::drawTextEditorOutline(juce::Graphics& g, int width, int height, juce::TextEditor& textEditor)
+{
+    if (!textEditor.isEnabled()) return;
+    const auto b = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height))
+                       .reduced(0.5f);
+    const float r = juce::jmin(8.0f, b.getHeight() * 0.30f);
+    if (textEditor.hasKeyboardFocus(true) && !textEditor.isReadOnly()) {
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.24f));
+        g.drawRoundedRectangle(b, r, 2.4f);
+        g.setColour(KhensuTheme::accentTeal.withAlpha(0.85f));
+        g.drawRoundedRectangle(b, r, 1.1f);
+    } else {
+        g.setColour(textEditor.isMouseOver(true) ? KhensuTheme::borderActive : KhensuTheme::borderSubtle);
+        g.drawRoundedRectangle(b, r, 1.0f);
+    }
+}
+
 } // namespace khensu

@@ -188,13 +188,18 @@ _PARAM_CLAMPS: dict[str, dict[str, tuple[float, float]]] = {
     # detector high-pass, auto_gain 1 = whole-signal power match.
     "UpwardExpander": {
         "threshold_db": (-60.0, 0.0),
-        "ratio": (1.0, 2.0),
+        # TD-13: up to 3 - the crest solve (crest_gain_db) reaches the gap on
+        # crushed masters only between 2 and 3 (scratch run on 16 corpus
+        # tracks pushed 8 dB into a limiter).
+        "ratio": (1.0, 3.0),
         "knee_db": (0.0, 24.0),
         "attack_ms": (0.1, 50.0),
         "release_ms": (10.0, 1000.0),
-        "max_gain_db": (0.0, 12.0),
+        "max_gain_db": (0.0, 24.0),  # TD-13: 12 capped the peaks before the gap on crushed masters
         "detector_highpass_frequency_hz": (0.0, 2000.0),
         "auto_gain": (0.0, 1.0),
+        # TD-13: > 0 solves the ratio (up to "ratio") for this crest gain.
+        "crest_gain_db": (0.0, 12.0),
     },
     # T3-B: constant phase rotation (dsp_spatial._apply_phase_rotation);
     # 0 Hz = the whole band.

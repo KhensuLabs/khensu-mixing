@@ -112,3 +112,94 @@ def test_switched_off():
     g.charge("a", 100 * MB)
     assert g.stats()["in_use_bytes"] == 0
     g.end_job()
+
+
+def test_a_stage_of_a_job_does_not_wait_for_audio_its_own_job_holds(monkeypatch):
+    """The intake job holds the mix's charge while it waits for its stages,
+    which read the same shared decode. On a small budget each stage used to
+    wait MAX_WAIT_S for a release only its own waiting parent could make."""
+    monkeypatch.setattr(mg, "gate", _gate(150))
+    monkeypatch.setattr(mg, "MAX_WAIT_S", 3.0)
+    jobs = mg.GatedThreadPoolExecutor(max_workers=1)
+    stages = mg.GatedThreadPoolExecutor(max_workers=4)
+    in_use: list[int] = []
+
+    def stage():
+        mg.gate.charge("mix", 10 * MB)
+        in_use.append(mg.gate.stats()["in_use_bytes"])
+
+    def job():
+        mg.gate.charge("mix", 10 * MB)
+        for f in [stages.submit(stage) for _ in range(5)]:
+            f.result()
+        return mg.gate.stats()["in_use_bytes"]
+
+    t0 = time.monotonic()
+    one_charge = int(10 * MB * mg.WEIGHT_PER_DECODED_BYTE)
+    assert jobs.submit(job).result() == one_charge        # the parent still holds its own
+    assert time.monotonic() - t0 < 1.0
+    assert in_use == [one_charge] * 5                     # the same audio is counted once
+    jobs.shutdown(wait=True)
+    stages.shutdown(wait=True)
+    assert mg.gate.stats()["in_use_bytes"] == 0 and mg.gate.stats()["waits"] == 0
+
+
+def test_a_stage_that_loads_other_audio_is_charged_for_it_without_waiting(monkeypatch):
+    """Holding through its parent counts as holding: no hold-and-wait."""
+    monkeypatch.setattr(mg, "gate", _gate(150))
+    monkeypatch.setattr(mg, "MAX_WAIT_S", 3.0)
+    jobs = mg.GatedThreadPoolExecutor(max_workers=1)
+    stages = mg.GatedThreadPoolExecutor(max_workers=1)
+
+    def job():
+        mg.gate.charge("mix", 10 * MB)
+        return stages.submit(lambda: (mg.gate.charge("reference", 10 * MB),
+                                      mg.gate.stats()["in_use_bytes"])[1]).result()
+
+    t0 = time.monotonic()
+    assert jobs.submit(job).result() == int(20 * MB * mg.WEIGHT_PER_DECODED_BYTE)
+    assert time.monotonic() - t0 < 1.0
+    jobs.shutdown(wait=True)
+    stages.shutdown(wait=True)
+    assert mg.gate.stats()["in_use_bytes"] == 0
+
+
+def test_a_job_submitted_by_a_finished_job_is_admitted_like_any_other(monkeypatch):
+    """Only a parent that still holds its charge lends it: work that outlives
+    the submitting job must be charged itself."""
+    monkeypatch.setattr(mg, "gate", _gate(10_000))
+    pool = mg.GatedThreadPoolExecutor(max_workers=1)
+    release = threading.Event()
+
+    def late():
+        release.wait(5)
+        mg.gate.charge("mix", 10 * MB)
+        return mg.gate.stats()["in_use_bytes"]
+
+    other = mg.GatedThreadPoolExecutor(max_workers=1)
+
+    def parent():
+        mg.gate.charge("mix", 10 * MB)
+        return other.submit(late)
+
+    child = pool.submit(parent).result()
+    pool.shutdown(wait=True)                              # the parent has released
+    release.set()
+    assert child.result() == int(10 * MB * mg.WEIGHT_PER_DECODED_BYTE)
+    other.shutdown(wait=True)
+    assert mg.gate.stats()["in_use_bytes"] == 0
+
+
+def test_a_task_label_unwraps_partials_only():
+    """Anything with a ``.func`` used to be followed: a MagicMock has one at
+    every level, so a mocked analyzer never ran."""
+    import functools
+    from unittest.mock import MagicMock
+
+    def scan():
+        return 7
+
+    assert mg._task_name(functools.partial(functools.partial(scan))).endswith("scan")
+    pool = mg.GatedThreadPoolExecutor(max_workers=1)
+    assert pool.submit(MagicMock(return_value=7)).result(timeout=10) == 7
+    pool.shutdown(wait=True)

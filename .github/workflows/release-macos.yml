@@ -33,6 +33,11 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check macOS wheel availability (arm64 + x86_64)
+        run: |
+          python scripts/check_platform_wheels.py --platform macos-arm64
+          python scripts/check_platform_wheels.py --platform macos-x86_64
+
       - name: Import signing certificates
         if: env.HAS_CERTS == 'true'
         env:
@@ -54,8 +59,14 @@ jobs:
           KHENSU_APPLE_ID: ${{ secrets.APPLE_ID }}
           KHENSU_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           KHENSU_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          KHENSU_REQUIRE_SIGNED: ${{ (github.ref_type == 'tag' && env.HAS_CERTS == 'true') && '1' || '0' }}
           KHENSU_PYTHON: python
         run: bash packaging/macos/build_and_package.sh
+
+      - name: Verify universal slices, signatures, auval, and smoke launch
+        env:
+          KHENSU_REQUIRE_SIGNED: ${{ (github.ref_type == 'tag' && env.HAS_CERTS == 'true') && '1' || '0' }}
+        run: bash packaging/macos/verify_macos_release.sh dist/macos
 
       - name: Attach to the public release
         env:
@@ -63,5 +74,5 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           [[ "$TAG" == v* ]] || TAG="v$(sed -n 's/^#define KHENSU_VERSION_STRING "\(.*\)"/\1/p' shared-core/include/khensu/common/Version.h)"
-          gh release upload "$TAG" dist/macos/*.pkg dist/macos/*.dmg dist/macos/*.zip \
+          gh release upload "$TAG" dist/macos/*.pkg dist/macos/*.dmg dist/macos/*.zip dist/macos/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --clobber

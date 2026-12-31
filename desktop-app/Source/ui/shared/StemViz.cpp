@@ -93,7 +93,7 @@ StemStreamGraph::StemStreamGraph()
     setMargins(8, 8, 8, 20);
     setZoomable(true);
     setTitle(TRANS("Stem energy over time"));
-    setTooltip(TRANS("Each stem's energy over time, stacked around the centre line: the arrangement as shapes."));
+    setTooltip(TRANS("Each stem's energy over time, stacked around the center line: the arrangement as shapes."));
 }
 
 void StemStreamGraph::setStream(stem_viz::Stream s)

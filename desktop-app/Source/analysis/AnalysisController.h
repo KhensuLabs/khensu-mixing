@@ -38,16 +38,15 @@ struct AnalysisServiceCalls {
     std::function<Result<juce::var, Error>(const std::string& path)> trust;
     // `reference` and `chords` may be empty: the pipeline then skips them.
 
-    /// Send sections / drums / trust with the deep job instead of after it.
-    bool scansWithDeep = false;
+    // All but `deep` are sent once the deep job reports its first finished
+    // stage, and run beside it (AUD-PERF-001).
 
     /// The local Python service, through HttpServiceBridge.
     /// `engine`: the lifecycle's verdict (OVH-1); null = probe /health.
     static AnalysisServiceCalls localService(std::shared_ptr<const service_ready::EngineGate> engine = nullptr);
     /// The fix check (FEAT-1): only what a finding is built from. The deep
     /// job leaves out the extras no finding reads (AnalysisMode::FixCheck),
-    /// chords and the reference deltas are not asked for, and the other
-    /// scans run alongside the deep job (docs/2026-11-14-fix-check-cost.md).
+    /// and chords and the reference deltas are not asked for.
     static AnalysisServiceCalls fixCheck(std::shared_ptr<const service_ready::EngineGate> engine = nullptr);
 };
 
@@ -99,6 +98,14 @@ class AnalysisController {
     void setReferenceFilePath(const std::string& path) { referenceFilePath_ = path; }
     bool hasReferencePath() const noexcept { return !referenceFilePath_.empty(); }
     const std::string& referenceFilePath() const noexcept { return referenceFilePath_; }
+
+    /// Fix check: judge the next analyses against this detected blend (the
+    /// original's, possibly empty) instead of each result's own, so the
+    /// original and the checked version share one set of targets.
+    void setTargetBlend(std::optional<std::vector<AnalysisResult::GenreBlendEntry>> blend)
+    {
+        targetBlend_ = std::move(blend);
+    }
 
     bool hasResult() const noexcept { return hasResult_; }
     const AnalysisResult& currentResult() const noexcept { return current_; }
@@ -173,6 +180,7 @@ class AnalysisController {
     // Reopen cache: the last complete (deep) result, kept across clear().
     std::optional<AnalysisResult> reopenCache_;
     std::string referenceFilePath_;   // optional reference track for auto-comparison
+    std::optional<std::vector<AnalysisResult::GenreBlendEntry>> targetBlend_; // see setTargetBlend()
     juce::int64 cachedFileMtime_ = 0; // modification time of cached file (ms)
 
     // Per-file deep-response cache from Session Intake (see cacheDeepResponse)
@@ -184,6 +192,10 @@ class AnalysisController {
     /// Shared with each run's job, which may outlive a replacement.
     std::shared_ptr<const AnalysisServiceCalls> service_;
     std::shared_ptr<const StoredNativeLoader> storedNative_; ///< PERF-3, see setStoredNativeLoader
+    /// The scans sent beside a run's deep job. Shared with the run, which may
+    /// outlive this object; two runs' worth, so a run never queues behind the
+    /// unfinished scans of the one it replaced. Destroyed after pool_.
+    std::shared_ptr<juce::ThreadPool> scanPool_ = std::make_shared<juce::ThreadPool>(10);
     juce::ThreadPool pool_{1};
     /// Server-side cancel POSTs: separate from pool_ so a cancel isn't queued
     /// behind the very analysis it is cancelling; owned, not detached.

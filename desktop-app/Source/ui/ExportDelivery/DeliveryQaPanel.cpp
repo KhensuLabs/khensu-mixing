@@ -552,6 +552,7 @@ void DeliveryQaPanel::resized()
     auto b = bodyArea();
     const int gap = KhensuTheme::sp1 + 2;
     const int rowH = KhensuTheme::buttonHSmall;
+    const bool narrow = b.getWidth() < 560;
     auto buttons = [gap](juce::Rectangle<int> row, std::initializer_list<juce::Component*> items) {
         const int n = static_cast<int>(items.size());
         const int w = (row.getWidth() - (n - 1) * gap) / juce::jmax(1, n);
@@ -560,23 +561,41 @@ void DeliveryQaPanel::resized()
             row.removeFromLeft(gap);
         }
     };
-    // Check: the primary first, then the other checks.
+    // Check: the primary first, then the other checks. Wrap at narrow widths
+    // so buttons remain legible at a 900 px window.
     checkHeading_.setBounds(b.removeFromTop(18));
-    auto row = b.removeFromTop(KhensuTheme::buttonH);
-    complianceBtn_.setBounds(row.removeFromLeft(juce::jmin(190, row.getWidth() / 3)));
-    row.removeFromLeft(gap);
-    buttons(row.withSizeKeepingCentre(row.getWidth(), rowH), {&codecBtn_, &immersiveBtn_, &critiqueBtn_});
+    if (narrow) {
+        auto row1 = b.removeFromTop(KhensuTheme::buttonH);
+        complianceBtn_.setBounds(row1.removeFromLeft(juce::jmin(190, row1.getWidth() / 2)));
+        row1.removeFromLeft(gap);
+        codecBtn_.setBounds(row1.withSizeKeepingCentre(row1.getWidth(), rowH));
+        b.removeFromTop(gap);
+        buttons(b.removeFromTop(rowH), {&immersiveBtn_, &critiqueBtn_});
+    } else {
+        auto row = b.removeFromTop(KhensuTheme::buttonH);
+        complianceBtn_.setBounds(row.removeFromLeft(juce::jmin(190, row.getWidth() / 3)));
+        row.removeFromLeft(gap);
+        buttons(row.withSizeKeepingCentre(row.getWidth(), rowH), {&codecBtn_, &immersiveBtn_, &critiqueBtn_});
+    }
     b.removeFromTop(KhensuTheme::sp2);
     // Preview.
     previewHeading_.setBounds(b.removeFromTop(18));
-    buttons(b.removeFromTop(rowH), {&ditherBtn_, &crossfeedBtn_, &streamBtn_, &streamOptsBtn_, &codecPickBtn_});
+    if (narrow) {
+        buttons(b.removeFromTop(rowH), {&ditherBtn_, &crossfeedBtn_, &streamBtn_});
+        b.removeFromTop(gap);
+        buttons(b.removeFromTop(rowH), {&streamOptsBtn_, &codecPickBtn_});
+    } else {
+        buttons(b.removeFromTop(rowH), {&ditherBtn_, &crossfeedBtn_, &streamBtn_, &streamOptsBtn_, &codecPickBtn_});
+    }
     b.removeFromTop(KhensuTheme::sp2);
     // Fix.
     fixHeading_.setBounds(b.removeFromTop(18));
     buttons(b.removeFromTop(rowH), {&referenceBtn_, &fitChainBtn_, &fitGenreBtn_});
     b.removeFromTop(gap);
     auto amount = b.removeFromTop(rowH);
-    fitPreviewToggle_.setBounds(amount.removeFromRight(juce::jmin(120, amount.getWidth() / 4)));
+    const int toggleW = narrow ? juce::jmin(116, juce::jmax(96, amount.getWidth() / 3))
+                               : juce::jmin(120, juce::jmax(100, amount.getWidth() / 4));
+    fitPreviewToggle_.setBounds(amount.removeFromRight(toggleW));
     fitAmountLabel_.setBounds(amount.removeFromLeft(56));
     fitAmountSlider_.setBounds(amount);
     b.removeFromTop(KhensuTheme::sp1);

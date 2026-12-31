@@ -98,6 +98,43 @@ void SpectralAnalyzer::reset(double sampleRate, const ChannelLayout& layout)
     m_fftFrameCount = 0;
     m_centroidSum = 0.0;
     m_fftWorkBuf.fill(0.0f);
+
+    // Tilt-only transform for high sample rates: the smallest size whose
+    // bins are no wider than 12 Hz (8192 at 88.2/96 kHz, 16384 at 176.4/192).
+    int order = 12;
+    while (order < 16 && sampleRate / static_cast<double>(1 << order) > 12.0) ++order;
+    m_tiltFftSize = order > 12 ? (1 << order) : 0;
+    m_tiltFft.reset();
+    m_tiltWritePos = 0;
+    m_tiltFrameCount = 0;
+    if (m_tiltFftSize > 0) {
+        const auto size = static_cast<size_t>(m_tiltFftSize);
+        m_tiltFft = std::make_unique<juce::dsp::FFT>(order);
+        m_tiltWindow.resize(size);
+        for (size_t i = 0; i < size; ++i)
+            m_tiltWindow[i] = static_cast<float>(
+                0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(i) / static_cast<double>(size - 1))));
+        m_tiltBuf.assign(size, 0.0f);
+        m_tiltWork.assign(2 * size, 0.0f);
+        m_tiltMagSumSq.assign(size / 2, 0.0);
+    }
+}
+
+void SpectralAnalyzer::processTiltFrame()
+{
+    const auto size = static_cast<size_t>(m_tiltFftSize);
+    for (size_t i = 0; i < size; ++i) m_tiltWork[i] = m_tiltBuf[i] * m_tiltWindow[i];
+    std::fill(m_tiltWork.begin() + static_cast<std::ptrdiff_t>(size), m_tiltWork.end(), 0.0f);
+    m_tiltFft->performRealOnlyForwardTransform(m_tiltWork.data());
+    for (size_t k = 0; k < size / 2; ++k) {
+        const double re = static_cast<double>(m_tiltWork[2 * k]);
+        const double im = static_cast<double>(m_tiltWork[2 * k + 1]);
+        m_tiltMagSumSq[k] += re * re + im * im;
+    }
+    ++m_tiltFrameCount;
+    // 50 % overlap, as the main path.
+    std::copy(m_tiltBuf.begin() + static_cast<std::ptrdiff_t>(size / 2), m_tiltBuf.end(), m_tiltBuf.begin());
+    m_tiltWritePos = m_tiltFftSize / 2;
 }
 
 double SpectralAnalyzer::accumulateFrame(const float* frame, const float* window, float* work,
@@ -219,6 +256,11 @@ void SpectralAnalyzer::process(const float** channelData, int numChannels, int n
             std::copy(m_fftBuf.begin() + kHopSize, m_fftBuf.end(), m_fftBuf.begin());
             std::copy(m_fftBufSide.begin() + kHopSize, m_fftBufSide.end(), m_fftBufSide.begin());
             m_fftWritePos = kHopSize;
+        }
+
+        if (m_tiltFftSize > 0) {
+            m_tiltBuf[static_cast<size_t>(m_tiltWritePos)] = static_cast<float>(mono);
+            if (++m_tiltWritePos == m_tiltFftSize) processTiltFrame();
         }
     }
 }
@@ -381,7 +423,13 @@ AnalysisResult::SpectralData SpectralAnalyzer::getResult() const
     }
 
     // ---- Spectral tilt (octave-band power, the Python definition) ----
-    result.tilt_db_per_octave = octaveBandPowerTilt(midPerFrame.data(), kFftSize / 2, binHz, m_sampleRate);
+    // A high-rate file long enough for one long frame reads the tilt from the
+    // finer spectrum (AUD-DSP-001); a constant scale does not move a slope.
+    if (m_tiltFrameCount > 0)
+        result.tilt_db_per_octave = octaveBandPowerTilt(m_tiltMagSumSq.data(), m_tiltFftSize / 2,
+                                                        m_sampleRate / static_cast<double>(m_tiltFftSize), m_sampleRate);
+    else
+        result.tilt_db_per_octave = octaveBandPowerTilt(midPerFrame.data(), kFftSize / 2, binHz, m_sampleRate);
 
     return result;
 }

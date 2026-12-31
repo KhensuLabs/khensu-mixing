@@ -206,7 +206,7 @@ void ReferenceLibraryScreen::visibilityChanged()
 void ReferenceLibraryScreen::computeGenreRanking()
 {
     if (!controller_.hasAnalysis()) {
-        fitChart_.setEntries({}, TRANS("Load and analyse a track to see which genres it sits closest to."));
+        fitChart_.setEntries({}, TRANS("Load and analyze a track to see which genres it sits closest to."));
         return;
     }
 

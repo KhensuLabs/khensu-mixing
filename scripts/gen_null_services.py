@@ -9,6 +9,7 @@ reaches one must set up a real fake). Re-run after changing an interface:
     python scripts/gen_null_services.py
 """
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +55,10 @@ def default_return(ret: str) -> str:
 
 def methods(text: str):
     body = text[text.index('class '):]
-    for m in re.finditer(r'virtual\s+(?!~)(.+?)\s*=\s*0\s*;', body, re.S):
+    # A virtual with an inline default body is not pure: leave it to the
+    # interface. Unstripped, it ran into the next pure virtual's signature.
+    body = re.sub(r'virtual\s+[^;{}=]*?\([^;{}]*\)\s*(?:const\s*)?(?:noexcept\s*)?\{[^{}]*\}', '', body)
+    for m in re.finditer(r'virtual\s+(?!~)(.+?)\s*=\s*0\s*;', body, re.DOTALL):
         decl = ' '.join(m.group(1).split())
         sig = re.match(r'(.+?)\b(\w+)\s*\((.*)\)\s*((?:const\s*)?(?:noexcept\s*)?)$', decl)
         assert sig, decl
@@ -103,7 +107,14 @@ def main():
         out.append('};')
         out.append('')
     out.append('} // namespace khensu::test')
-    OUT.write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')
+    text = '\n'.join(out) + '\n'
+    if '--check' in sys.argv[1:]:
+        current = OUT.read_text(encoding='utf-8') if OUT.exists() else ''
+        if current.replace('\r\n', '\n') != text:
+            print(f'{OUT.relative_to(ROOT).as_posix()} is stale - run python scripts/gen_null_services.py')
+            sys.exit(1)
+        return
+    OUT.write_text(text, encoding='utf-8', newline='\n')
     print('wrote', OUT)
 
 

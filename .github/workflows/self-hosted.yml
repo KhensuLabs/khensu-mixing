@@ -12,7 +12,9 @@
 #     private repository, so no other repository can reach it.
 #
 # State that makes runs incremental lives outside the checkout, under
-# D:\khensu-ci (build tree, FetchContent cache, Python venv, logs), and the
+# D:\khensu-ci (build tree, FetchContent cache, Python venv, logs, and the
+# data folder the app, the service and the tests use instead of the owner's
+# profile - KHENSU_DATA_DIR), and the
 # builds take the same Global\KhensuBuildLock mutex as everything else on the
 # machine, so a CI build never collides with a local one.
 #
@@ -103,7 +105,10 @@ jobs:
           $logs = Join-Path $env:CI_ROOT "logs\${{ github.run_id }}"
           $common = @("-BuildDir", (Join-Path $env:CI_ROOT "build"),
                       "-DebugBuildDir", (Join-Path $env:CI_ROOT "build-debug"),
-                      "-Parallel", "2", "-LogDir", $logs)
+                      "-Parallel", "2", "-TimeoutScale", "2", "-LogDir", $logs,
+                      # AUD-DB-001: the runner is the owner's PC; its real
+                      # profile is never the test profile.
+                      "-DataDir", (Join-Path $env:CI_ROOT "data"))
           if ($full) {
             pwsh -NoProfile -File scripts/verify_all.ps1 @common -Skip installer-upgrade,asan
           } else {

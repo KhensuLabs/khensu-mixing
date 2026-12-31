@@ -1,5 +1,6 @@
 // desktop-app/Source/session/FixAllSafe.cpp
 #include "FixAllSafe.h"
+#include "../JsonSchemaKeys.h"
 #include <algorithm>
 #include <cmath>
 #include "RecommendationChain.h"
@@ -37,10 +38,11 @@ int stageRank(const juce::String& effect)
     return 5; // anything else: before the level stages
 }
 
-juce::String whyNotSafe(const IIssues::Issue& issue, const Evidence& evidence)
+juce::String whyNotSafe(const IIssues::Issue& issue, const Evidence& evidence, mixerchain::FixTarget target)
 {
     if (!issue.topFixCandidate()) {
         if (issue.settled()) return TRANS("already settled");
+        if (issue.fix) return TRANS("its fix is in this version already");
         if (issue.code == "noise_floor_high") return TRANS("a denoise needs listening - fix it on its own");
         return TRANS("advice only - no one-click fix");
     }
@@ -52,7 +54,7 @@ juce::String whyNotSafe(const IIssues::Issue& issue, const Evidence& evidence)
     if (e.fixClearsRate < kMinClearsRate)
         return TRANS("its fix cleared it on only %r% of tracks")
             .replace("%r", juce::String(juce::roundToInt(e.fixClearsRate * 100.0)));
-    const auto chain = buildRecommendationChain(issue.rec);
+    const auto chain = buildRecommendationChain(issue.rec, target);
     if (needsListening(chain)) return TRANS("a denoise needs listening - fix it on its own");
     // T3-A: the gated upward expander was never in the measured fix (the
     // evidence above is the compressor's) - never in a one-press batch.
@@ -76,9 +78,9 @@ Chain mergeChains(const std::vector<Chain>& chains)
             } else if (e.effect == "Gain") {
                 if (!haveGain) {
                     gain = e;
-                    gain.parameters["gain_db"] = 0.0f;
+                    gain.parameters[khensu::json_keys::params::gain_db] = 0.0f;
                 }
-                gain.parameters["gain_db"] += param(e, "gain_db", 0.0f);
+                gain.parameters[khensu::json_keys::params::gain_db] += param(e, "gain_db", 0.0f);
                 haveGain = true;
             } else if (e.effect == "Limiter") {
                 const float ceiling = param(e, "threshold_db", 0.0f);
@@ -98,17 +100,17 @@ Chain mergeChains(const std::vector<Chain>& chains)
     return stages;
 }
 
-Plan plan(const std::vector<IIssues::Issue>& issues, const Evidence& evidence)
+Plan plan(const std::vector<IIssues::Issue>& issues, const Evidence& evidence, mixerchain::FixTarget target)
 {
     Plan out;
     std::vector<Chain> chains;
     for (const auto& issue : issues) {
         if (issue.settled() || issue.recId.empty()) continue;
-        if (const auto why = whyNotSafe(issue, evidence); why.isNotEmpty()) {
+        if (const auto why = whyNotSafe(issue, evidence, target); why.isNotEmpty()) {
             out.skipped.emplace_back(issue.code, why);
             continue;
         }
-        auto chain = buildRecommendationChain(issue.rec);
+        auto chain = buildRecommendationChain(issue.rec, target);
         if (chain.empty()) {
             out.skipped.emplace_back(issue.code, TRANS("advice only - no one-click fix"));
             continue;

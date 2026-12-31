@@ -80,6 +80,7 @@ local-services/pytest_temp/
 local-services/tests/.tmp/
 local-services/.pytest_tmp/
 local-services/.pytest_tmp*/
+local-services/.pytest_tmp*.lock
 .pytest_tmp/
 
 # Local training reference material (large binaries, not source)
@@ -114,10 +115,14 @@ desktop.ini
 # anyone noticed. Prefer `git worktree remove` over deleting the folder, so the
 # branch and its commits survive.
 .claude/worktrees/
+# The maintainer's local Claude Code setup (deny rules, Stop hook, verify skill),
+# kept out for the same reason as CLAUDE.md below
+.claude/
 .superpowers/
 
 # Local binary material - never commit
 Model Weights/
+
 Ui Fixes/
 # Large evaluation-corpus audio/metadata 
 corpus_data/*

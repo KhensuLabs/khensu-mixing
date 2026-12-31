@@ -47,7 +47,7 @@ class ReferenceProfilesBar final : public juce::Component {
     IBackgroundWork& controller_;
     std::function<juce::String()> selectedGenre_;
     std::string baseUrl_;
-    juce::TextButton analyseButton_{TRANS("Analyse reference...")};
+    juce::TextButton analyseButton_{TRANS("Analyze reference...")};
     juce::TextButton exportButton_{TRANS("Export profiles...")};
     juce::TextButton importButton_{TRANS("Import profiles...")};
     juce::TextButton browseButton_{TRANS("Browse index...")};

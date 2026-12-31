@@ -84,6 +84,14 @@ if (-not (Test-Path (Join-Path $runnerDir ".runner"))) {
     if ($LASTEXITCODE -ne 0) { throw "runner configuration failed" }
 }
 
+# The listener kills a worker that has not taken its job within 30 s, and GitHub
+# then reports "lost communication" (2026-12-20 and -21, both with the PC short
+# of memory and disk). 300 s is the longest the runner accepts. It reads .env
+# at start.
+$envFile = Join-Path $runnerDir ".env"
+$envLines = @(if (Test-Path $envFile) { Get-Content $envFile | Where-Object { $_ -notmatch '^GITHUB_ACTIONS_RUNNER_CHANNEL_TIMEOUT=' } })
+Set-Content -Path $envFile -Value ($envLines + "GITHUB_ACTIONS_RUNNER_CHANNEL_TIMEOUT=300")
+
 # Start at logon (per user, no admin) and now, and re-check every 5 minutes:
 # the first CI run (2026-11-23) lost its runner mid-job - the listener was
 # shut down and nothing started it again. With MultipleInstances IgnoreNew

@@ -125,12 +125,12 @@ def _lookup_genre(genre_id: str) -> dict:
 def _render_step_fn(job_id: str):
     """render_step for the agent loop: the shared pipeline, cancellable."""
     from khensu_services.copilot.dsp import apply_pedalboard_chain
-    from khensu_services.copilot.router_render import render_through_pipeline
+    from khensu_services.copilot.router_render import RenderCall, render_through_pipeline
 
     def render_step(source: str, output: str, effects: list[dict]) -> dict:
         _result, guardrail, _validation = render_through_pipeline(
             source, output,
-            lambda quarantine: apply_pedalboard_chain(source, quarantine, effects, normalize=False),
+            RenderCall(apply_pedalboard_chain, source, effects, normalize=False),
             effects=effects, graph=None,
             should_cancel=lambda: job_cancel_requested(_smart_jobs, job_id))
         return guardrail

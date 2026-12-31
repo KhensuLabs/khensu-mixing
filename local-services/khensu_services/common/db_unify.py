@@ -1,5 +1,5 @@
 # local-services/khensu_services/common/db_unify.py
-"""DB-unification helpers (ARCH-03, plan docs/archive/2026-07-23-db-unification-plan.md).
+"""DB-unification helpers (ARCH-03).
 
 Phase 2 repoints the Python-owned stores (recommendation feedback, provenance
 events) onto the single khensu.db and does a one-time, backup-first, idempotent

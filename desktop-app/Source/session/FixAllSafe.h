@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 #include <khensu/ipc/HttpServiceBridge.h>
+#include <khensu/mixerchain/RecommendationDspMapper.h>
 #include "../services/IIssues.h"
 #include "../ui/shared/FindingEvidence.h"
 
@@ -29,7 +30,8 @@ using Evidence = std::map<juce::String, finding_evidence::Entry>;
 using Chain = std::vector<ipc::HttpServiceBridge::EffectSpec>;
 
 /// Why `issue` is not part of Fix all safe, or "" when it is.
-juce::String whyNotSafe(const IIssues::Issue& issue, const Evidence& evidence);
+juce::String whyNotSafe(const IIssues::Issue& issue, const Evidence& evidence,
+                        mixerchain::FixTarget target = mixerchain::FixTarget::Mix);
 
 struct Plan {
     std::vector<std::string> recIds; ///< the findings the chain fixes, most severe first
@@ -46,7 +48,9 @@ struct Plan {
 /// collapse - one high-pass at the highest cutoff, the gains summed into one
 /// stage, one limiter at the lowest ceiling - so two findings never stack the
 /// same gain change or limit twice.
-Plan plan(const std::vector<IIssues::Issue>& issues, const Evidence& evidence);
+/// `target`: IRenders::fixTarget() - a master keeps the EQ guard rails.
+Plan plan(const std::vector<IIssues::Issue>& issues, const Evidence& evidence,
+          mixerchain::FixTarget target = mixerchain::FixTarget::Mix);
 
 /// Merges per-finding chains into one (exposed for tests).
 Chain mergeChains(const std::vector<Chain>& chains);

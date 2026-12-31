@@ -153,7 +153,12 @@ def test_mcp_server_registers_every_tool_and_calls_through():
     assert {t.name for t in tools} == set(ms.TOOLS) == {
         "analyze", "list_sessions", "get_findings", "explain_moment", "fit_chain", "render_chain",
         "ab_compare", "agent_mix", "agent_status", "fix", "master", "platform_masters",
-        "delivery_package", "album_master", "separate_stems"}
+        "delivery_package", "album_master", "separate_stems",
+        "fl_status", "fl_mixer", "fl_set_track", "fl_route", "fl_plugin_params",
+        "fl_set_plugin_param", "fl_transport", "fl_undo", "fl_cleanup_plan",
+        "second_listener_notes", "autopilot_levels", "autopilot_set_default", "autopilot_run",
+        "reaper_status", "reaper_mixer", "reaper_set_track", "reaper_transport", "reaper_undo",
+        "daw_screen_control"}
     for t in tools:
         assert t.description
     result = asyncio.run(server.call_tool("list_sessions", {"limit": 3}))

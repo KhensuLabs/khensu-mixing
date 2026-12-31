@@ -139,7 +139,69 @@ def test_expander_gain_curve_is_continuous_through_the_knee() -> None:
 
 def test_expander_clamps() -> None:
     p = _clamped_params("UpwardExpander", {"ratio": 9.0, "max_gain_db": 40.0, "threshold_db": 5.0})
-    assert p == {"ratio": 2.0, "max_gain_db": 12.0, "threshold_db": 0.0}
+    assert p == {"ratio": 3.0, "max_gain_db": 24.0, "threshold_db": 0.0}
+    q = _clamped_params("UpwardExpander", {"crest_gain_db": 40.0})
+    assert q == {"crest_gain_db": 12.0}
+
+
+# TD-13: the over_compressed fix asks for a crest gain; the stage solves the ratio.
+SOLVE_PARAMS = {"threshold_db": -12.0, "ratio": 3.0, "knee_db": 0.0, "attack_ms": 1.0,
+                "release_ms": 10.0, "max_gain_db": 12.0, "auto_gain": 1.0}
+
+
+def test_expander_crest_solve_reaches_the_requested_gain_with_the_least_ratio() -> None:
+    from khensu_services.copilot.dsp_dynamics import CREST_SOLVE_RATIO_STEP
+    from khensu_services.copilot.dsp_dynamics import _crest_db as crest
+    x = limited_drums()
+    for want in (0.5, 1.5):
+        y = _render("UpwardExpander", {**SOLVE_PARAMS, "crest_gain_db": want}, x)
+        got = crest(y) - crest(x)
+        assert got >= want
+        # Level-matched, as without the solve.
+        assert abs(10.0 * np.log10(np.sum(y ** 2) / np.sum(x ** 2))) < 0.01
+        # The least ratio on the grid: one step less falls short.
+        for k in range(1, 41):
+            r = 1.0 + k * CREST_SOLVE_RATIO_STEP
+            z = _apply_upward_expander(x, SR, **{**SOLVE_PARAMS, "ratio": r})
+            if crest(z) - crest(x) >= want:
+                assert np.allclose(z, y, atol=1e-9)
+                break
+        else:
+            pytest.fail("no grid ratio reached the gain")
+
+
+def test_expander_crest_solve_takes_the_best_ratio_when_out_of_reach() -> None:
+    from khensu_services.copilot.dsp_dynamics import _crest_db as crest
+    x = limited_drums()
+    y = _apply_upward_expander(x, SR, **{**SOLVE_PARAMS, "crest_gain_db": 12.0})
+    full = _apply_upward_expander(x, SR, **{**SOLVE_PARAMS, "ratio": 3.0})
+    # Short of 12 dB, but at least what the largest ratio gives (the scan
+    # keeps the best, which the max_gain cap can put below the top ratio).
+    assert crest(x) < crest(y) < crest(x) + 12.0
+    assert crest(y) >= crest(full) - 1e-9
+
+
+# The solve on limited_drums() for a 1.5 dB crest gain (it picks 1.4:1);
+# tests/shared-core/test_restoration_stages.cpp pins the same numbers.
+SOLVE_PROBES = {
+    "samples": [-0.656980137200244, -0.35196941502891027, -0.29747485096196197, -0.11966137517559111,
+                -0.3458994871590792, -0.004755729728259308, -0.029126590679417245, -0.004638051502466359],
+    "energy": [11499.312910660257, 11455.22355477482],
+}
+
+
+def test_expander_crest_solve_matches_the_pinned_native_parity_probes() -> None:
+    y = _render("UpwardExpander", {**SOLVE_PARAMS, "crest_gain_db": 1.5}, limited_drums())
+    got = _probe(y)
+    assert got["samples"] == pytest.approx(SOLVE_PROBES["samples"], abs=1e-9)
+    assert got["energy"] == pytest.approx(SOLVE_PROBES["energy"], rel=1e-9)
+
+
+def test_expander_crest_solve_off_is_the_plain_stage() -> None:
+    x = limited_drums(0.5)
+    a = _apply_upward_expander(x, SR, **{**EXPANDER_PARAMS})
+    b = _apply_upward_expander(x, SR, **{**EXPANDER_PARAMS, "crest_gain_db": 0.0})
+    assert np.array_equal(a, b)
 
 
 def test_expander_matches_the_pinned_native_parity_probes() -> None:

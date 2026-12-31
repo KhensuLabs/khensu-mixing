@@ -70,7 +70,7 @@ Test-only (not shipped): [Catch2](https://github.com/catchorg/Catch2) 3.5.3, BSL
 | [python-soxr](https://github.com/dofuuz/python-soxr) | LGPL-2.1-or-later |
 | [certifi](https://github.com/certifi/python-certifi) | MPL-2.0 |
 | librosa | ISC |
-| numpy, scipy, scikit-learn, numba, llvmlite, joblib, threadpoolctl, soundfile, audioread, pooch, lazy-loader, reportlab, click, colorama, decorator, idna, MarkupSafe, Jinja2, httpx, httpcore, starlette, uvicorn, websockets, python-dotenv, pycparser | BSD |
+| numpy, scipy, scikit-learn, numba, llvmlite, joblib, cloudpickle, threadpoolctl, soundfile, audioread, pooch, lazy-loader, reportlab, click, colorama, decorator, idna, MarkupSafe, Jinja2, httpx, httpcore, starlette, uvicorn, websockets, python-dotenv, pycparser | BSD |
 | fastapi, pydantic, pydantic-core, anyio, attrs, charset-normalizer, h11, httptools, jsonschema, mido, pyloudnorm, python-rtmidi, PyYAML, referencing, rpds-py, narwhals, platformdirs, typing-inspection, urllib3, watchfiles, cffi, pillow, pip, setuptools, wheel, annotated-types, annotated-doc | MIT (or MIT-style) |
 | msgpack, packaging, requests | Apache-2.0 |
 | typing_extensions | PSF-2.0 |
@@ -87,4 +87,8 @@ use only** (CC BY-NC); they are never bundled.
 | [Space Grotesk](https://github.com/floriankarsten/space-grotesk) | SIL Open Font License 1.1 |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | SIL Open Font License 1.1 |
 | `vocal_pitch.onnx` - CREPE-tiny exported from [torchcrepe](https://github.com/maxrmorrison/torchcrepe) weights | MIT |
+| RoFormer network code (`roformer_net.py`), rewritten from [BS-RoFormer](https://github.com/lucidrains/BS-RoFormer) and [Music-Source-Separation-Training](https://github.com/ZFTurbo/Music-Source-Separation-Training) | MIT |
+| [Mel-Band RoFormer vocals](https://huggingface.co/KimberleyJSN/melbandroformer) by Kimberley Jensen - downloaded on request, not bundled | MIT |
+| [BS-RoFormer 4-stem](https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.12) by ZFTurbo - downloaded on request, not bundled | MIT repository; trained on MUSDB18-HQ (non-commercial use) |
+| [BS-RoFormer dereverb](https://huggingface.co/anvuew/dereverb_bs_roformer) by anvuew - downloaded on request, not bundled | GPL-3.0 |
 | Khensu's own trained models (`ai_detector`, `artifact_model`, `leak_gate`, `mood_tagger`) | AGPL-3.0-or-later, as part of Khensu; see each model card for its training data |

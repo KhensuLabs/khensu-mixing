@@ -161,7 +161,7 @@ void WordClipGainEditor::render()
         body->setProperty("regions", regions);
         body->setProperty("output_path", outPath);
         ipc::HttpServiceBridge bridge(ipc::HttpServiceBridge::kDefaultBaseUrl, 300000);
-        auto result = bridge.postAnalyzeJson("/render/word_clip_gain", juce::var(body.get()));
+        auto result = bridge.postAnalyzeJson(khensu::api::routes::post_render_word_clip_gain.path, juce::var(body.get()));
         postIfCurrent(self, work, [result, scope, sessionId, target](WordClipGainEditor& panel) {
             if (result.is_err()) {
                 panel.statusLabel_.setText(TRANS("Render failed: ") + serviceErrorLine(result.error()),

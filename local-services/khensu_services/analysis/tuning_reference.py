@@ -27,6 +27,26 @@ _SEMITONE_CAVEAT = ("Tuning is measured modulo one semitone (+-50 cents): a refe
                     "reading by the audio alone.")
 
 
+# AUD-FALSE-004: white noise read "~10 cents sharp of A=440" and a click track
+# "~37 cents sharp". The estimate is the mode of the peaks' offsets from the
+# 12-TET grid, and there is always a mode. Below these two limits there is no
+# tuning to report. On 14 finished songs the concentration was 0.02 to 0.47;
+# the four under 0.05 are also the ones whose reading looked arbitrary. Noise
+# measures 0.01. A click track is pitched in under 30 % of its frames.
+_MIN_CONCENTRATION = 0.05
+_MIN_PITCHED_SHARE = 0.35
+#: The concentration that counts as full confidence (the songs' median).
+_FULL_CONCENTRATION = 0.20
+_NO_PITCH_VERDICT = "No stable pitch found"
+_NO_PITCH_CAVEAT = ("The audio has too little steady pitched content to read a tuning from "
+                    "(noise, percussion, or pitches that do not hold to one reference). "
+                    "A=440 is assumed.")
+
+
+def _confidence(concentration: float, pitched_share: float) -> float:
+    return round(float(min(1.0, concentration / _FULL_CONCENTRATION) * min(1.0, pitched_share / 0.5)), 2)
+
+
 def _cents_to_ref_hz(cents: float) -> float:
     return cents_to_ref_hz(cents)
 
@@ -48,7 +68,23 @@ def analyze_tuning_reference(file_path: str, window_sec: float = 10.0) -> dict[s
     from khensu_services.analysis.context import load_audio
     y, sr = load_audio(file_path, sr=None, mono=True)
     # librosa.estimate_tuning returns deviation in fractions of a semitone.
-    global_semitones = float(_lean.estimate_tuning(y, sr))
+    global_semitones, concentration, pitched_share = _lean.estimate_tuning_with_stats(y, sr)
+    confidence = _confidence(concentration, pitched_share)
+    if concentration < _MIN_CONCENTRATION or pitched_share < _MIN_PITCHED_SHARE:
+        # Nothing to report: the numeric fields hold the A=440 default so no
+        # consumer retunes against a reading that means nothing.
+        return {
+            "reference_hz": 440.0,
+            "cents_from_440": 0.0,
+            "verdict": _NO_PITCH_VERDICT,
+            "drift_range_cents": 0.0,
+            "drifting": False,
+            "drift": [],
+            "semitone_alternatives_hz": [],
+            "caveat": _NO_PITCH_CAVEAT,
+            "confidence": confidence,
+            "stable_pitch": False,
+        }
     global_cents = round(global_semitones * 100.0, 1)
 
     # Per-window drift.
@@ -90,4 +126,6 @@ def analyze_tuning_reference(file_path: str, window_sec: float = 10.0) -> dict[s
                                      round(ref_hz * 2.0 ** (1.0 / 12.0), 1)],
         "caveat": _SEMITONE_CAVEAT.format(lo=ref_hz * 2.0 ** (-1.0 / 12.0),
                                           hi=ref_hz * 2.0 ** (1.0 / 12.0)),
+        "confidence": confidence,
+        "stable_pitch": True,
     }

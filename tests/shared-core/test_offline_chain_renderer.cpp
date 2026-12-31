@@ -1,7 +1,8 @@
 // OVH-9: the native offline chain renderer (shared-core/dsp/OfflineChainRenderer).
 //  * parity with the service's chain runner: fixtures written by
 //    scripts/gen_render_parity_fixtures.py from copilot/dsp.py (loudness
-//    0.05 LU, true peak and octave bands 0.1 dB);
+//    0.05 LU, true peak, octave bands and each channel's 100 ms levels
+//    0.1 dB);
 //  * each filter against its analytic magnitude;
 //  * the limiter holds its ceiling on inter-sample peaks;
 //  * block-wise processing equals one block, the de-esser's chunked
@@ -142,6 +143,19 @@ std::vector<kd::ChainStageSpec> chainFrom(const juce::var& chain)
     return out;
 }
 
+/// Mirrors envelope() in scripts/gen_render_parity_fixtures.py: RMS level in
+/// whole frames, floored at -100 dB.
+std::vector<double> envelopeDb(const std::vector<float>& y, size_t frame)
+{
+    std::vector<double> out;
+    for (size_t pos = 0; pos + frame <= y.size(); pos += frame) {
+        double sum = 0.0;
+        for (size_t i = pos; i < pos + frame; ++i) sum += static_cast<double>(y[i]) * static_cast<double>(y[i]);
+        out.push_back(10.0 * std::log10(std::max(sum / static_cast<double>(frame), 1e-10)));
+    }
+    return out;
+}
+
 kd::ChainStageSpec stage(const char* effect, std::map<std::string, float> params = {})
 {
     return {effect, std::move(params)};
@@ -244,6 +258,7 @@ TEST_CASE("OVH-9: native chain renders match the service's chain runner", "[dsp]
     const double lufsTol = fixtures["loudness_tolerance"];
     const double bandTol = fixtures["band_tolerance_db"];
     const double tpTol = fixtures["true_peak_tolerance_db"];
+    const double envelopeTol = fixtures["envelope_tolerance_db"];
     const auto* signals = fixtures["signals"].getArray();
     const auto* cases = fixtures["cases"].getArray();
     REQUIRE(signals != nullptr);
@@ -252,7 +267,7 @@ TEST_CASE("OVH-9: native chain renders match the service's chain runner", "[dsp]
 
     const auto dir = tempDir();
     std::map<juce::String, juce::File> inputs;
-    double worstLufs = 0.0, worstTp = 0.0, worstBand = 0.0; // printed for the record
+    double worstLufs = 0.0, worstTp = 0.0, worstBand = 0.0, worstEnvelope = 0.0; // printed for the record
     for (const auto& spec : *signals) {
         const auto f = dir.getChildFile(spec["name"].toString() + ".wav");
         writeFloatWav(f, synthesize(spec), spec["sample_rate"]);
@@ -305,11 +320,32 @@ TEST_CASE("OVH-9: native chain renders match the service's chain runner", "[dsp]
                     worstBand = std::max(worstBand, std::abs(r.spectrum.levelsDb[static_cast<size_t>(i)] - want));
                 CHECK_THAT(r.spectrum.levelsDb[static_cast<size_t>(i)], WithinAbs(want, want < -120.0 ? 10.0 : bandTol));
             }
+            // Channel order, timing and level over time: the numbers above
+            // describe the whole file and its mono sum.
+            const auto* envelopes = e["envelope_db"].getArray();
+            REQUIRE(envelopes != nullptr);
+            REQUIRE(envelopes->size() == static_cast<int>(y.size()));
+            const auto frame = static_cast<size_t>(std::nearbyint(static_cast<double>(fixtures["envelope_s"]) * sr));
+            for (size_t ch = 0; ch < y.size(); ++ch) {
+                const auto want = juce::StringArray::fromTokens((*envelopes)[static_cast<int>(ch)].toString(), false);
+                const auto got = envelopeDb(y[ch], frame);
+                REQUIRE(got.size() == static_cast<size_t>(want.size()));
+                double worst = 0.0;
+                size_t at = 0;
+                for (size_t i = 0; i < got.size(); ++i) {
+                    const double gap = std::abs(got[i] - want[static_cast<int>(i)].getDoubleValue());
+                    if (gap > worst) worst = gap, at = i;
+                }
+                worstEnvelope = std::max(worstEnvelope, worst);
+                INFO("channel " << ch << ", worst frame " << at << " of " << got.size());
+                CHECK(worst <= envelopeTol);
+            }
             out.deleteFile();
         }
     }
     std::cout << "OVH-9 render parity, worst case: " << worstLufs << " LU integrated, " << worstTp
-              << " dB true peak, " << worstBand << " dB octave band\n";
+              << " dB true peak, " << worstBand << " dB octave band, " << worstEnvelope
+              << " dB in a 100 ms frame\n";
 }
 
 TEST_CASE("OVH-9 / MH-1: vintage shelf, peak and notch biquads have the RBJ magnitude", "[dsp][render]")

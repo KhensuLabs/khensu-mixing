@@ -177,9 +177,12 @@ std::vector<BiquadCoefficients> butterworth(ButterworthType type, int order, dou
 
 BiquadCoefficients peakFilter(double sampleRate, double frequencyHz, double q, double gainDb) noexcept
 {
+    if (!(sampleRate > 0.0)) return {};
+    const double f0 = std::min(std::max(frequencyHz, 2.0), sampleRate * 0.45);
+    q = std::max(q, 1.0e-3);
     const double gainFactor = std::pow(10.0, gainDb / 20.0);
     const double A = std::sqrt(std::max(0.0, gainFactor));
-    const double omega = 2.0 * kPi * std::max(frequencyHz, 2.0) / sampleRate;
+    const double omega = 2.0 * kPi * f0 / sampleRate;
     const double alpha = std::sin(omega) / (q * 2.0);
     const double c2 = -2.0 * std::cos(omega);
     const double alphaTimesA = alpha * A, alphaOverA = alpha / A;
@@ -188,9 +191,12 @@ BiquadCoefficients peakFilter(double sampleRate, double frequencyHz, double q, d
 
 BiquadCoefficients lowShelf(double sampleRate, double frequencyHz, double q, double gainDb) noexcept
 {
+    if (!(sampleRate > 0.0)) return {};
+    const double f0 = std::min(std::max(frequencyHz, 2.0), sampleRate * 0.45);
+    q = std::max(q, 1.0e-3);
     const double A = std::sqrt(std::max(0.0, std::pow(10.0, gainDb / 20.0)));
     const double aminus1 = A - 1.0, aplus1 = A + 1.0;
-    const double omega = 2.0 * kPi * std::max(frequencyHz, 2.0) / sampleRate;
+    const double omega = 2.0 * kPi * f0 / sampleRate;
     const double coso = std::cos(omega);
     const double beta = std::sin(omega) * std::sqrt(A) / q;
     const double aminus1TimesCoso = aminus1 * coso;
@@ -201,9 +207,12 @@ BiquadCoefficients lowShelf(double sampleRate, double frequencyHz, double q, dou
 
 BiquadCoefficients highShelf(double sampleRate, double frequencyHz, double q, double gainDb) noexcept
 {
+    if (!(sampleRate > 0.0)) return {};
+    const double f0 = std::min(std::max(frequencyHz, 2.0), sampleRate * 0.45);
+    q = std::max(q, 1.0e-3);
     const double A = std::sqrt(std::max(0.0, std::pow(10.0, gainDb / 20.0)));
     const double aminus1 = A - 1.0, aplus1 = A + 1.0;
-    const double omega = 2.0 * kPi * std::max(frequencyHz, 2.0) / sampleRate;
+    const double omega = 2.0 * kPi * f0 / sampleRate;
     const double coso = std::cos(omega);
     const double beta = std::sin(omega) * std::sqrt(A) / q;
     const double aminus1TimesCoso = aminus1 * coso;

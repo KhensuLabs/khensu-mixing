@@ -40,7 +40,7 @@ def _file(profiles):
     clean = [rp.validate_profile(p) for p in profiles]
     body = [{k: v for k, v in p.items()} for p in clean]
     return {"format": rp.FILE_FORMAT, "version": 1, "profiles": body,
-            "sha256": hashlib.sha256(rp._canonical(body)).hexdigest()}
+            "sha256": rp.profiles_sha256(body)}
 
 
 def test_analyze_export_import_roundtrip(client, tmp_output_root, tmp_path, monkeypatch):

@@ -10,7 +10,7 @@ from khensu_services.analysis import _lean_spectral as _lean
 from khensu_services.analysis.context import load_audio
 from khensu_services.analysis._key import estimate_key_from_chroma, safe_chroma_cqt
 from khensu_services.analysis._shared_analysis import (
-    bpm_confidence_from_beats,
+    bpm_confidence as bpm_confidence_fn,
     label_sections_from_clusters,
     tracked_tempo,
 )
@@ -35,14 +35,18 @@ def analyze_quick(file_path: str, ctx=None) -> dict:
     from khensu_services.analysis.onnx_inference import predict_key_tempo_onnx
     onnx_res = predict_key_tempo_onnx(y, sr)
 
+    # The envelope beat_track would build for itself, kept for the confidence.
+    from khensu_services.analysis.dsp_metrics import onset_strength
+    onset_env = onset_strength(y, sr, hop_length=512, aggregate=np.median)
+
     if onnx_res:
         bpm, key = onnx_res
-        tempo, beat_frames = _lean.beat_track(y=y, sr=sr, start_bpm=bpm)
+        tempo, beat_frames = _lean.beat_track(onset_envelope=onset_env, sr=sr, start_bpm=bpm)
         beat_times: list[float] = librosa.frames_to_time(beat_frames, sr=sr).tolist()
     else:
         # --- BPM + beat times ---
         # The tempogram bin is quantised (AUDIT-015); report the beat-fit tempo.
-        tempo, beat_frames = _lean.beat_track(y=y, sr=sr)
+        tempo, beat_frames = _lean.beat_track(onset_envelope=onset_env, sr=sr)
         beat_times = librosa.frames_to_time(beat_frames, sr=sr).tolist()
         bpm = tracked_tempo(tempo, beat_times)
 
@@ -50,7 +54,10 @@ def analyze_quick(file_path: str, ctx=None) -> dict:
     # The genre comes first so the key uses that genre's key profile (NEW-8):
     # Temperley's corpus profile for popular music, Krumhansl's for classical,
     # jazz and ambient. The genre estimate does not read the key.
-    g, sg = estimate_genre_and_subgenre(y, sr, bpm)
+    # AUD-FALSE-004: regular spacing is not enough (the tracker spaces its
+    # grid evenly over noise too); the beats must stand out of the onsets.
+    bpm_confidence = bpm_confidence_fn(bpm, beat_times, onset_env, beat_frames)
+    g, sg = estimate_genre_and_subgenre(y, sr, bpm, bpm_confidence)
     from khensu_services.analysis._key import profile_for_genre
     chroma = safe_chroma_cqt(y, sr, hop_length=_STRUCT_HOP)
     chroma_key, chroma_key_confidence = estimate_key_from_chroma(chroma, profile_for_genre(sg or g))
@@ -66,7 +73,6 @@ def analyze_quick(file_path: str, ctx=None) -> dict:
     # --- Sections ---
     sections = _detect_sections(y, sr, bpm, beat_times, chroma)
 
-    bpm_confidence = bpm_confidence_from_beats(beat_times)
 
     mood_energy = estimate_energy_and_mood(y, sr, bpm, key)
     # Taken after the genre and mood stages so the reported time covers the
@@ -84,8 +90,8 @@ def analyze_quick(file_path: str, ctx=None) -> dict:
         "sections": sections,
         "pitch_notes": None,
         "analysis_duration_ms": float(elapsed_ms),
-        "detected_genre": g,
-        "detected_subgenre": sg,
+        "detected_genre": g or None,
+        "detected_subgenre": sg or None,
         "energy": mood_energy["energy"],
         "mood": mood_energy["mood"],
     }

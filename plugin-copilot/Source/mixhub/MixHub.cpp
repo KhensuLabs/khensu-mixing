@@ -1,4 +1,5 @@
 #include "MixHub.h"
+#include "CrossModuleMixHubStore.h"
 
 #include <algorithm>
 #include <cmath>
@@ -171,7 +172,16 @@ bool MixHubTap::analyse(double nowMs, TrackFrame& out)
 }
 
 //==============================================================================
-MixHub::MixHub() : juce::Thread("Khensu Mix Hub") {}
+MixHub::MixHub() : juce::Thread("Khensu Mix Hub")
+{
+    // IDs must be unique across separate plugin binaries, each of which has
+    // its own SharedResourcePointer and local counter.
+    juce::Random random;
+    auto seed = (static_cast<juce::uint64>(static_cast<uint32_t>(random.nextInt())) << 31)
+                | (static_cast<uint32_t>(random.nextInt()) & 0x7fffffffu);
+    if (seed == 0) seed = 1;
+    nextId_.store(seed, std::memory_order_relaxed);
+}
 
 MixHub::~MixHub() { stopThread(kStopTimeoutMs); }
 
@@ -210,26 +220,26 @@ void MixHub::unregisterTap(MixHubTap& tap)
         const juce::ScopedLock sl(framesLock_);
         frames_.erase(tap.getInstanceId());
     }
-    {
-        // An instance that goes takes its requests and statuses with it.
-        const auto id = tap.getInstanceId();
-        const juce::ScopedLock sl(unmaskLock_);
-        unmaskRequests_.erase(std::remove_if(unmaskRequests_.begin(), unmaskRequests_.end(),
-                                             [id](const UnmaskRequest& r) { return r.source == id || r.target == id; }),
-                              unmaskRequests_.end());
-        for (auto it = unmaskStatus_.begin(); it != unmaskStatus_.end();)
-            it = it->first.first == id || it->first.second == id ? unmaskStatus_.erase(it) : std::next(it);
-    }
+    CrossModuleMixHubStore::removeInstance(tap.getInstanceId());
     if (last) stopThread(kStopTimeoutMs);
 }
 
 void MixHub::publishAll(double nowMs)
 {
-    const juce::ScopedLock sl(tapsLock_);
-    for (auto* tap : taps_) {
-        TrackFrame frame;
-        if (tap->analyse(nowMs, frame)) publish(frame);
+    {
+        const juce::ScopedLock sl(tapsLock_);
+        for (auto* tap : taps_) {
+            TrackFrame frame;
+            if (tap->analyse(nowMs, frame)) publish(frame);
+        }
     }
+    std::vector<TrackFrame> local;
+    {
+        const juce::ScopedLock sl(framesLock_);
+        local.reserve(frames_.size());
+        for (const auto& [id, frame] : frames_) { juce::ignoreUnused(id); local.push_back(frame); }
+    }
+    CrossModuleMixHubStore::publishFrames(local, nowMs, expiryMs_.load());
 }
 
 void MixHub::publish(const TrackFrame& frame)
@@ -242,9 +252,19 @@ std::vector<TrackFrame> MixHub::snapshot(double nowMs) const
 {
     const double expiry = expiryMs_.load();
     std::vector<TrackFrame> fresh;
-    const juce::ScopedLock sl(framesLock_);
-    for (const auto& [id, frame] : frames_)
-        if (nowMs - frame.updatedMs <= expiry) fresh.push_back(frame);
+    {
+        const juce::ScopedLock sl(framesLock_);
+        for (const auto& [id, frame] : frames_) {
+            juce::ignoreUnused(id);
+            if (nowMs - frame.updatedMs <= expiry) fresh.push_back(frame);
+        }
+    }
+    for (auto& remote : CrossModuleMixHubStore::snapshot(nowMs, expiry)) {
+        const bool exists = std::any_of(fresh.begin(), fresh.end(), [&remote](const TrackFrame& local) {
+            return local.instanceId == remote.instanceId;
+        });
+        if (!exists) fresh.push_back(std::move(remote));
+    }
     return fresh;
 }
 
@@ -256,57 +276,32 @@ int MixHub::getNumRegistered() const
 
 void MixHub::postUnmask(const UnmaskRequest& request)
 {
-    const juce::ScopedLock sl(unmaskLock_);
-    // A newer request between the same two instances replaces an unread one.
-    unmaskRequests_.erase(std::remove_if(unmaskRequests_.begin(), unmaskRequests_.end(),
-                                         [&request](const UnmaskRequest& r) {
-                                             return r.source == request.source && r.target == request.target;
-                                         }),
-                          unmaskRequests_.end());
-    unmaskRequests_.push_back(request);
+    CrossModuleMixHubStore::postUnmask(request);
 }
 
 std::vector<UnmaskRequest> MixHub::takeUnmaskRequests(juce::uint64 target)
 {
-    std::vector<UnmaskRequest> mine;
-    const juce::ScopedLock sl(unmaskLock_);
-    for (auto it = unmaskRequests_.begin(); it != unmaskRequests_.end();) {
-        if (it->target == target) {
-            mine.push_back(*it);
-            it = unmaskRequests_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    return mine;
+    return CrossModuleMixHubStore::takeUnmaskRequests(target);
 }
 
 void MixHub::setUnmaskStatus(juce::uint64 source, juce::uint64 target, const UnmaskStatus& status)
 {
-    const juce::ScopedLock sl(unmaskLock_);
-    unmaskStatus_[{source, target}] = status;
+    CrossModuleMixHubStore::setUnmaskStatus(source, target, status);
 }
 
 void MixHub::clearUnmaskStatus(juce::uint64 source, juce::uint64 target)
 {
-    const juce::ScopedLock sl(unmaskLock_);
-    unmaskStatus_.erase({source, target});
+    CrossModuleMixHubStore::clearUnmaskStatus(source, target);
 }
 
 std::optional<UnmaskStatus> MixHub::unmaskStatus(juce::uint64 source, juce::uint64 target) const
 {
-    const juce::ScopedLock sl(unmaskLock_);
-    const auto it = unmaskStatus_.find({source, target});
-    if (it == unmaskStatus_.end()) return std::nullopt;
-    return it->second;
+    return CrossModuleMixHubStore::unmaskStatus(source, target);
 }
 
 bool MixHub::hasPendingUnmask(juce::uint64 source, juce::uint64 target) const
 {
-    const juce::ScopedLock sl(unmaskLock_);
-    for (const auto& r : unmaskRequests_)
-        if (r.source == source && r.target == target) return true;
-    return false;
+    return CrossModuleMixHubStore::hasPendingUnmask(source, target);
 }
 
 void MixHub::run()

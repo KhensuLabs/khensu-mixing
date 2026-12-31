@@ -25,8 +25,9 @@ import tempfile
 import time
 import tracemalloc
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 _REPO = Path(__file__).resolve().parents[2]
 _SERVICE = _REPO / "local-services"
@@ -36,12 +37,11 @@ if str(_SERVICE) not in sys.path:
 # TrustedHostMiddleware admits only loopback names; TestClient is "testserver".
 os.environ.setdefault("KHENSU_TRUSTED_HOSTS", "testserver")
 
-import numpy as np  # noqa: E402
-import soundfile as sf  # noqa: E402
+import numpy as np
+import soundfile as sf
 
 # --------------------------------------------------------------------------
-# Budgets. Time is ~3-4x the 2026-10-17 baseline on an i7-11700K (see
-# docs/archive/2026-10-17-performance-baseline.md) so a busy machine doesn't flake;
+# Budgets. Time is ~3-4x the 2026-10-17 baseline on an i7-11700K so a busy machine doesn't flake;
 # memory is ~1.75x, since a heap peak barely varies run to run. A real
 # regression (an O(n^2) pass, a model loaded on the fast path, a buffer
 # leaked per analysis) still fails.
@@ -160,7 +160,6 @@ def make_client():
     learned watermark tiers held closed, exactly like the test suite, so the
     numbers don't depend on which model weights this machine has cached."""
     from fastapi.testclient import TestClient
-
     from khensu_services.auth import verify_token
     from khensu_services.server import app
 
@@ -168,7 +167,7 @@ def make_client():
     try:
         from khensu_services.analysis.artifacts import watermark_precache as wp
         wp.gate_open = lambda model_key: False  # type: ignore[assignment]
-    except Exception:
+    except ImportError:
         pass
     return TestClient(app)
 
@@ -257,7 +256,7 @@ def machine_info() -> dict[str, Any]:
     try:
         import librosa
         info["librosa"] = librosa.__version__
-    except Exception:
+    except ImportError:
         pass
     info["numpy"] = np.__version__
     return info

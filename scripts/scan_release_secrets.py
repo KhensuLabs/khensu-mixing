@@ -61,7 +61,7 @@ SELF = ("scripts/scan_release_secrets.py", "local-services/tests/test_scan_relea
 
 def _git_email() -> str | None:
     try:
-        out = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True, timeout=10)
+        out = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True, timeout=10, check=False)
         email = out.stdout.strip()
         return email or None
     except (OSError, subprocess.SubprocessError):

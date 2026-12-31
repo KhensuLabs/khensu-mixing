@@ -496,10 +496,23 @@ void ChartView::paintReadout(juce::Graphics& g, const Readout& r, juce::Point<fl
     if (box.getRight() > bounds.getRight()) box.setX(anchor.x - 12.0f - w);
     if (box.getY() < bounds.getY()) box.setY(anchor.y + 12.0f);
     box = box.constrainedWithin(bounds);
-    g.setColour(s.tooltipBg);
-    g.fillRoundedRectangle(box, 4.0f);
-    g.setColour(s.tooltipBorder);
-    g.drawRoundedRectangle(box, 4.0f, 1.0f);
+    constexpr float kRadius = 7.0f;
+    // Soft drop shadow + frosted glass tooltip plate.
+    g.setColour(juce::Colours::black.withAlpha(0.28f)); // theme-exempt(ambient contact shadow)
+    g.fillRoundedRectangle(box.translated(0.0f, 2.0f), kRadius);
+    g.setColour(s.tooltipBg.withAlpha(0.95f));
+    g.fillRoundedRectangle(box, kRadius);
+    // Subtle top inner sheen.
+    const auto sheenCol = juce::Colours::white; // theme-exempt(specular glint is white light in every theme)
+    juce::ColourGradient sheen(sheenCol.withAlpha(0.08f), box.getX(), box.getY(), sheenCol.withAlpha(0.0f), box.getX(),
+                               box.getY() + box.getHeight() * 0.45f, false);
+    g.setGradientFill(sheen);
+    g.fillRoundedRectangle(box.reduced(0.5f), kRadius);
+    // Curved Fresnel border.
+    juce::ColourGradient rim(s.tooltipBorder.brighter(0.35f), box.getTopLeft(), s.tooltipBorder.withAlpha(0.55f),
+                             box.getBottomRight(), false);
+    g.setGradientFill(rim);
+    g.drawRoundedRectangle(box, kRadius, 1.0f);
     auto row = box.reduced(7.0f, 4.0f);
     if (r.title.isNotEmpty()) {
         g.setColour(s.tooltipText);
@@ -509,8 +522,11 @@ void ChartView::paintReadout(juce::Graphics& g, const Readout& r, juce::Point<fl
     g.setFont(f);
     for (const auto& [text, colour] : r.lines) {
         auto line = row.removeFromTop(15.0f);
+        const auto dot = line.removeFromLeft(12.0f).withSizeKeepingCentre(6.0f, 6.0f);
+        g.setColour(colour.withAlpha(0.28f));
+        g.fillEllipse(dot.expanded(1.5f));
         g.setColour(colour);
-        g.fillEllipse(line.removeFromLeft(12.0f).withSizeKeepingCentre(6.0f, 6.0f));
+        g.fillEllipse(dot);
         g.setColour(s.tooltipText);
         g.drawText(text, line, juce::Justification::centredLeft, false);
     }
@@ -548,8 +564,14 @@ void ChartView::paint(juce::Graphics& g)
     paintAxes(g, plot);
     paintOverlay(g, plot);
     if (playhead_ >= 0.0 && playhead_ >= x.lo && playhead_ <= x.hi) {
+        const float phX = px(playhead_);
+        g.setColour(style_.playhead.withAlpha(0.24f));
+        g.fillRect(juce::Rectangle<float>(phX - 2.5f, plot.getY(), 5.0f, plot.getHeight()));
         g.setColour(style_.playhead);
-        g.fillRect(juce::Rectangle<float>(px(playhead_) - 0.75f, plot.getY(), 1.5f, plot.getHeight()));
+        g.fillRect(juce::Rectangle<float>(phX - 0.75f, plot.getY(), 1.5f, plot.getHeight()));
+        juce::Path cap;
+        cap.addTriangle(phX - 3.5f, plot.getY(), phX + 3.5f, plot.getY(), phX, plot.getY() + 4.5f);
+        g.fillPath(cap);
     }
     paintLegend(g, plot);
     paintCrosshair(g, plot);

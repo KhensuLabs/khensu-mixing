@@ -177,6 +177,25 @@ inline constexpr Route post_copilot_stem_rebalance_suggest_start{"POST", "/copil
 inline constexpr Route get_copilot_stem_rebalance_suggest_status_by_job_id{"GET", "/copilot/stem_rebalance/suggest/status/{job_id}"};
 inline constexpr Route post_copilot_stem_rebalance_suggest_by_job_id_cancel{"POST", "/copilot/stem_rebalance/suggest/{job_id}/cancel"};
 inline constexpr Route post_copilot_stop_download{"POST", "/copilot/stop_download"};
+inline constexpr Route post_daw_autopilot_default{"POST", "/daw/autopilot/default"};
+inline constexpr Route get_daw_autopilot_levels{"GET", "/daw/autopilot/levels"};
+inline constexpr Route post_daw_autopilot_run{"POST", "/daw/autopilot/run"};
+inline constexpr Route post_daw_fl_cleanup_plan{"POST", "/daw/fl/cleanup_plan"};
+inline constexpr Route get_daw_fl_mixer{"GET", "/daw/fl/mixer"};
+inline constexpr Route post_daw_fl_mixer_set{"POST", "/daw/fl/mixer/set"};
+inline constexpr Route post_daw_fl_plugin_params{"POST", "/daw/fl/plugin/params"};
+inline constexpr Route post_daw_fl_plugin_set{"POST", "/daw/fl/plugin/set"};
+inline constexpr Route post_daw_fl_route{"POST", "/daw/fl/route"};
+inline constexpr Route get_daw_fl_status{"GET", "/daw/fl/status"};
+inline constexpr Route post_daw_fl_transport{"POST", "/daw/fl/transport"};
+inline constexpr Route post_daw_fl_undo{"POST", "/daw/fl/undo"};
+inline constexpr Route get_daw_reaper_mixer{"GET", "/daw/reaper/mixer"};
+inline constexpr Route post_daw_reaper_mixer_set{"POST", "/daw/reaper/mixer/set"};
+inline constexpr Route get_daw_reaper_status{"GET", "/daw/reaper/status"};
+inline constexpr Route post_daw_reaper_transport{"POST", "/daw/reaper/transport"};
+inline constexpr Route post_daw_reaper_undo{"POST", "/daw/reaper/undo"};
+inline constexpr Route post_daw_screen_control_run{"POST", "/daw/screen_control/run"};
+inline constexpr Route post_daw_second_listener_notes{"POST", "/daw/second_listener/notes"};
 inline constexpr Route post_delivery_immersive_check{"POST", "/delivery/immersive_check"};
 inline constexpr Route get_delivery_immersive_targets{"GET", "/delivery/immersive_targets"};
 inline constexpr Route post_delivery_package{"POST", "/delivery/package"};
@@ -185,6 +204,9 @@ inline constexpr Route post_delivery_package_by_job_id_cancel{"POST", "/delivery
 inline constexpr Route get_delivery_profiles{"GET", "/delivery/profiles"};
 inline constexpr Route post_delivery_stream_preview{"POST", "/delivery/stream_preview"};
 inline constexpr Route get_delivery_stream_preview_options{"GET", "/delivery/stream_preview/options"};
+inline constexpr Route post_dereverb_start{"POST", "/dereverb/start"};
+inline constexpr Route get_dereverb_status_by_job_id{"GET", "/dereverb/status/{job_id}"};
+inline constexpr Route post_dereverb_by_job_id_cancel{"POST", "/dereverb/{job_id}/cancel"};
 inline constexpr Route get_diagnostics_accel{"GET", "/diagnostics/accel"};
 inline constexpr Route get_diagnostics_memory{"GET", "/diagnostics/memory"};
 inline constexpr Route get_diagnostics_queues{"GET", "/diagnostics/queues"};
@@ -261,6 +283,9 @@ inline constexpr Route post_transport_playhead{"POST", "/transport/playhead"};
 inline constexpr Route get_transport_seek{"GET", "/transport/seek"};
 inline constexpr Route post_transport_seek{"POST", "/transport/seek"};
 inline constexpr Route get_updates_check{"GET", "/updates/check"};
+inline constexpr Route get_updates_download{"GET", "/updates/download"};
+inline constexpr Route post_updates_download{"POST", "/updates/download"};
+inline constexpr Route post_updates_download_cancel{"POST", "/updates/download/cancel"};
 inline constexpr Route get_versions{"GET", "/versions"};
 inline constexpr Route post_versions_branches{"POST", "/versions/branches"};
 inline constexpr Route post_versions_sync{"POST", "/versions/sync"};
@@ -929,6 +954,100 @@ namespace AutomationPointModel {
 inline constexpr const char* time_sec = "time_sec";
 inline constexpr const char* value = "value";
 } // namespace AutomationPointModel
+namespace AutopilotApplied {
+inline constexpr const char* op = "op";
+inline constexpr const char* result = "result";
+} // namespace AutopilotApplied
+namespace AutopilotBus {
+inline constexpr const char* action = "action";
+inline constexpr const char* bus = "bus";
+inline constexpr const char* bus_track = "bus_track";
+inline constexpr const char* source_tracks = "source_tracks";
+} // namespace AutopilotBus
+namespace AutopilotDefaultRequest {
+inline constexpr const char* level = "level";
+} // namespace AutopilotDefaultRequest
+namespace AutopilotDropped {
+inline constexpr const char* op = "op";
+inline constexpr const char* reason = "reason";
+} // namespace AutopilotDropped
+namespace AutopilotGainStaging {
+inline constexpr const char* measured_peak_dbfs = "measured_peak_dbfs";
+inline constexpr const char* target_peak_dbfs = "target_peak_dbfs";
+inline constexpr const char* tracks = "tracks";
+inline constexpr const char* trim_db = "trim_db";
+} // namespace AutopilotGainStaging
+namespace AutopilotLevelsResponse {
+inline constexpr const char* ceiling = "ceiling";
+inline constexpr const char* ceiling_name = "ceiling_name";
+inline constexpr const char* default_level = "default_level";
+inline constexpr const char* default_level_name = "default_level_name";
+inline constexpr const char* levels = "levels";
+} // namespace AutopilotLevelsResponse
+namespace AutopilotPlan {
+inline constexpr const char* dry_run = "dry_run";
+inline constexpr const char* finding_notes = "finding_notes";
+inline constexpr const char* gain_staging = "gain_staging";
+inline constexpr const char* notes = "notes";
+inline constexpr const char* proposed_steps = "proposed_steps";
+inline constexpr const char* routing_suggestions = "routing_suggestions";
+inline constexpr const char* track_updates = "track_updates";
+inline constexpr const char* writes = "writes";
+} // namespace AutopilotPlan
+namespace AutopilotRunRequest {
+inline constexpr const char* confirmed = "confirmed";
+inline constexpr const char* daw_writes = "daw_writes";
+inline constexpr const char* file_path = "file_path";
+inline constexpr const char* findings = "findings";
+inline constexpr const char* level = "level";
+inline constexpr const char* max_steps = "max_steps";
+inline constexpr const char* plan_id = "plan_id";
+inline constexpr const char* proposed_steps = "proposed_steps";
+inline constexpr const char* session_id = "session_id";
+inline constexpr const char* target_lufs = "target_lufs";
+inline constexpr const char* tracks = "tracks";
+} // namespace AutopilotRunRequest
+namespace AutopilotRunResponse {
+inline constexpr const char* ok = "ok";
+inline constexpr const char* result = "result";
+} // namespace AutopilotRunResponse
+namespace AutopilotRunResult {
+inline constexpr const char* applied_steps = "applied_steps";
+inline constexpr const char* autopilot_level = "autopilot_level";
+inline constexpr const char* autopilot_level_name = "autopilot_level_name";
+inline constexpr const char* confirmation_required = "confirmation_required";
+inline constexpr const char* current_version = "current_version";
+inline constexpr const char* dropped_steps = "dropped_steps";
+inline constexpr const char* job_id = "job_id";
+inline constexpr const char* plan = "plan";
+inline constexpr const char* plan_id = "plan_id";
+inline constexpr const char* previous_version = "previous_version";
+inline constexpr const char* stopped_reason = "stopped_reason";
+} // namespace AutopilotRunResult
+namespace AutopilotTrackUpdate {
+inline constexpr const char* current_name = "current_name";
+inline constexpr const char* group = "group";
+inline constexpr const char* set_colour = "set_colour";
+inline constexpr const char* set_name = "set_name";
+inline constexpr const char* track = "track";
+} // namespace AutopilotTrackUpdate
+namespace AutopilotWrite {
+inline constexpr const char* colour = "colour";
+inline constexpr const char* display = "display";
+inline constexpr const char* dst = "dst";
+inline constexpr const char* kind = "kind";
+inline constexpr const char* mute = "mute";
+inline constexpr const char* name = "name";
+inline constexpr const char* on = "on";
+inline constexpr const char* pan = "pan";
+inline constexpr const char* param = "param";
+inline constexpr const char* slot = "slot";
+inline constexpr const char* solo = "solo";
+inline constexpr const char* src = "src";
+inline constexpr const char* track = "track";
+inline constexpr const char* value = "value";
+inline constexpr const char* volume_db = "volume_db";
+} // namespace AutopilotWrite
 namespace BatchFileResult {
 inline constexpr const char* applied_effects = "applied_effects";
 inline constexpr const char* error = "error";
@@ -1564,6 +1683,28 @@ namespace DepthResponse {
 inline constexpr const char* stems = "stems";
 inline constexpr const char* suggestions = "suggestions";
 } // namespace DepthResponse
+namespace DereverbRequest {
+inline constexpr const char* amount = "amount";
+inline constexpr const char* file_path = "file_path";
+inline constexpr const char* output_path = "output_path";
+} // namespace DereverbRequest
+namespace DereverbResult {
+inline constexpr const char* amount = "amount";
+inline constexpr const char* device = "device";
+inline constexpr const char* model = "model";
+inline constexpr const char* rendered_path = "rendered_path";
+inline constexpr const char* reverb_level_db = "reverb_level_db";
+} // namespace DereverbResult
+namespace DereverbStartResponse {
+inline constexpr const char* job_id = "job_id";
+inline constexpr const char* status = "status";
+} // namespace DereverbStartResponse
+namespace DereverbStatusResponse {
+inline constexpr const char* error = "error";
+inline constexpr const char* progress = "progress";
+inline constexpr const char* result = "result";
+inline constexpr const char* status = "status";
+} // namespace DereverbStatusResponse
 namespace DevicePreviewRequest {
 inline constexpr const char* device = "device";
 inline constexpr const char* file_path = "file_path";
@@ -1738,6 +1879,7 @@ inline constexpr const char* tag = "tag";
 } // namespace EmbeddingSimilarRequest
 namespace EmbeddingSimilarResponse {
 inline constexpr const char* backend = "backend";
+inline constexpr const char* closeness = "closeness";
 inline constexpr const char* index_size = "index_size";
 inline constexpr const char* query = "query";
 inline constexpr const char* results = "results";
@@ -2047,6 +2189,60 @@ inline constexpr const char* translation_prediction = "translation_prediction";
 inline constexpr const char* translation_risk = "translation_risk";
 inline constexpr const char* vocal_clarity = "vocal_clarity";
 } // namespace ExtendedAnalysisResponse
+namespace FLActionResponse {
+inline constexpr const char* ok = "ok";
+inline constexpr const char* result = "result";
+} // namespace FLActionResponse
+namespace FLCleanupPlanRequest {
+inline constexpr const char* findings = "findings";
+inline constexpr const char* tracks = "tracks";
+} // namespace FLCleanupPlanRequest
+namespace FLMixerListResponse {
+inline constexpr const char* tracks = "tracks";
+} // namespace FLMixerListResponse
+namespace FLMixerSetRequest {
+inline constexpr const char* colour = "colour";
+inline constexpr const char* dry_run = "dry_run";
+inline constexpr const char* mute = "mute";
+inline constexpr const char* name = "name";
+inline constexpr const char* pan = "pan";
+inline constexpr const char* solo = "solo";
+inline constexpr const char* track = "track";
+inline constexpr const char* volume_db = "volume_db";
+} // namespace FLMixerSetRequest
+namespace FLPluginParamsRequest {
+inline constexpr const char* grep = "grep";
+inline constexpr const char* slot = "slot";
+inline constexpr const char* track = "track";
+} // namespace FLPluginParamsRequest
+namespace FLPluginSetRequest {
+inline constexpr const char* display = "display";
+inline constexpr const char* dry_run = "dry_run";
+inline constexpr const char* param = "param";
+inline constexpr const char* slot = "slot";
+inline constexpr const char* track = "track";
+inline constexpr const char* value = "value";
+} // namespace FLPluginSetRequest
+namespace FLRouteRequest {
+inline constexpr const char* dry_run = "dry_run";
+inline constexpr const char* dst = "dst";
+inline constexpr const char* on = "on";
+inline constexpr const char* src = "src";
+} // namespace FLRouteRequest
+namespace FLStatusResponse {
+inline constexpr const char* connected = "connected";
+inline constexpr const char* error = "error";
+inline constexpr const char* fl = "fl";
+inline constexpr const char* ports = "ports";
+} // namespace FLStatusResponse
+namespace FLTransportRequest {
+inline constexpr const char* action = "action";
+inline constexpr const char* dry_run = "dry_run";
+inline constexpr const char* position_sec = "position_sec";
+} // namespace FLTransportRequest
+namespace FLUndoRequest {
+inline constexpr const char* dry_run = "dry_run";
+} // namespace FLUndoRequest
 namespace FeedbackInterpretation {
 inline constexpr const char* confidence = "confidence";
 inline constexpr const char* explanation = "explanation";
@@ -3209,6 +3405,7 @@ inline constexpr const char* width = "width";
 namespace ParamsGetResponse {
 inline constexpr const char* generation = "generation";
 inline constexpr const char* params = "params";
+inline constexpr const char* service_epoch = "service_epoch";
 inline constexpr const char* target_instance_id = "target_instance_id";
 } // namespace ParamsGetResponse
 namespace ParamsPostResponse {
@@ -3585,6 +3782,20 @@ inline constexpr const char* sample_rate_hz = "sample_rate_hz";
 inline constexpr const char* stereo_width_pct = "stereo_width_pct";
 inline constexpr const char* true_peak_dbtp = "true_peak_dbtp";
 } // namespace QuickStatsResponse
+namespace ReaperMixerSetRequest {
+inline constexpr const char* dry_run = "dry_run";
+inline constexpr const char* mute = "mute";
+inline constexpr const char* pan = "pan";
+inline constexpr const char* solo = "solo";
+inline constexpr const char* track = "track";
+inline constexpr const char* volume_db = "volume_db";
+} // namespace ReaperMixerSetRequest
+namespace ReaperStatusResponse {
+inline constexpr const char* connected = "connected";
+inline constexpr const char* error = "error";
+inline constexpr const char* transport = "transport";
+inline constexpr const char* url = "url";
+} // namespace ReaperStatusResponse
 namespace RecommendationSummary {
 inline constexpr const char* how_to_verify = "how_to_verify";
 inline constexpr const char* issue_code = "issue_code";
@@ -3657,6 +3868,12 @@ inline constexpr const char* rationale = "rationale";
 inline constexpr const char* reference_path = "reference_path";
 inline constexpr const char* target_path = "target_path";
 } // namespace ReferenceChainResponse
+namespace ReferenceCloseness {
+inline constexpr const char* closer_than = "closer_than";
+inline constexpr const char* mean_similarity = "mean_similarity";
+inline constexpr const char* references = "references";
+inline constexpr const char* typical_similarity = "typical_similarity";
+} // namespace ReferenceCloseness
 namespace ReferenceCompareBand {
 inline constexpr const char* hi_hz = "hi_hz";
 inline constexpr const char* lo_hz = "lo_hz";
@@ -4157,6 +4374,30 @@ inline constexpr const char* improved = "improved";
 inline constexpr const char* summary = "summary";
 inline constexpr const char* unchanged = "unchanged";
 } // namespace RevisionReportResponse
+namespace ScreenControlRequest {
+inline constexpr const char* actions = "actions";
+inline constexpr const char* autopilot_level = "autopilot_level";
+inline constexpr const char* backup_path = "backup_path";
+inline constexpr const char* confirmed = "confirmed";
+inline constexpr const char* dry_run = "dry_run";
+inline constexpr const char* window_bounds = "window_bounds";
+inline constexpr const char* window_title = "window_title";
+} // namespace ScreenControlRequest
+namespace SecondListenerRequest {
+inline constexpr const char* end_sec = "end_sec";
+inline constexpr const char* file_path = "file_path";
+inline constexpr const char* finding_context = "finding_context";
+inline constexpr const char* start_sec = "start_sec";
+} // namespace SecondListenerRequest
+namespace SecondListenerResponse {
+inline constexpr const char* advisory_only = "advisory_only";
+inline constexpr const char* clip = "clip";
+inline constexpr const char* generates_findings = "generates_findings";
+inline constexpr const char* generates_fixes = "generates_fixes";
+inline constexpr const char* kind = "kind";
+inline constexpr const char* notes = "notes";
+inline constexpr const char* summary = "summary";
+} // namespace SecondListenerResponse
 namespace SectionAnalysisResult {
 inline constexpr const char* balance_low = "balance_low";
 inline constexpr const char* boundary_confidence = "boundary_confidence";
@@ -4265,6 +4506,7 @@ namespace SeekGetResponse {
 inline constexpr const char* generation = "generation";
 inline constexpr const char* pending = "pending";
 inline constexpr const char* position_sec = "position_sec";
+inline constexpr const char* service_epoch = "service_epoch";
 } // namespace SeekGetResponse
 namespace SeekPostResponse {
 inline constexpr const char* generation = "generation";
@@ -4854,24 +5096,62 @@ inline constexpr const char* file_path = "file_path";
 namespace TuningReferenceResponse {
 inline constexpr const char* caveat = "caveat";
 inline constexpr const char* cents_from_440 = "cents_from_440";
+inline constexpr const char* confidence = "confidence";
 inline constexpr const char* drift = "drift";
 inline constexpr const char* drift_range_cents = "drift_range_cents";
 inline constexpr const char* drifting = "drifting";
 inline constexpr const char* reference_hz = "reference_hz";
 inline constexpr const char* semitone_alternatives_hz = "semitone_alternatives_hz";
+inline constexpr const char* stable_pitch = "stable_pitch";
 inline constexpr const char* verdict = "verdict";
 } // namespace TuningReferenceResponse
+namespace UpdateChangeItem {
+inline constexpr const char* lead = "lead";
+inline constexpr const char* text = "text";
+} // namespace UpdateChangeItem
+namespace UpdateChangeSection {
+inline constexpr const char* items = "items";
+inline constexpr const char* title = "title";
+} // namespace UpdateChangeSection
 namespace UpdateCheckResponse {
+inline constexpr const char* changes = "changes";
 inline constexpr const char* checked_at = "checked_at";
 inline constexpr const char* current_version = "current_version";
+inline constexpr const char* download_reason = "download_reason";
+inline constexpr const char* download_size = "download_size";
 inline constexpr const char* download_state = "download_state";
+inline constexpr const char* download_total = "download_total";
 inline constexpr const char* download_url = "download_url";
+inline constexpr const char* download_verifiable = "download_verifiable";
+inline constexpr const char* downloaded_bytes = "downloaded_bytes";
 inline constexpr const char* from_cache = "from_cache";
 inline constexpr const char* installer_path = "installer_path";
 inline constexpr const char* latest_version = "latest_version";
+inline constexpr const char* published_at = "published_at";
+inline constexpr const char* release_name = "release_name";
 inline constexpr const char* status = "status";
 inline constexpr const char* url = "url";
 } // namespace UpdateCheckResponse
+namespace UpdateDownloadRequest {
+inline constexpr const char* version = "version";
+} // namespace UpdateDownloadRequest
+namespace UpdateDownloadResponse {
+inline constexpr const char* downloaded_bytes = "downloaded_bytes";
+inline constexpr const char* installer_path = "installer_path";
+inline constexpr const char* reason = "reason";
+inline constexpr const char* state = "state";
+inline constexpr const char* total_bytes = "total_bytes";
+inline constexpr const char* version = "version";
+} // namespace UpdateDownloadResponse
+namespace UpdateRelease {
+inline constexpr const char* more = "more";
+inline constexpr const char* name = "name";
+inline constexpr const char* published_at = "published_at";
+inline constexpr const char* sections = "sections";
+inline constexpr const char* summary = "summary";
+inline constexpr const char* url = "url";
+inline constexpr const char* version = "version";
+} // namespace UpdateRelease
 namespace UserReferenceProfile {
 inline constexpr const char* added_at = "added_at";
 inline constexpr const char* analysed_at = "analysed_at";

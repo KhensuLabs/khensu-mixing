@@ -1,6 +1,7 @@
 // desktop-app/Source/ui/ExportDelivery/ExportScreen.h
 #pragma once
 #include <JuceHeader.h>
+#include "../shared/AudioArtworkLoader.h"
 #include "../shared/ScreenHeader.h"
 #include "../shared/ListenerHandle.h"
 #include "../shared/KhensuTheme.h" // ThemeListener
@@ -41,7 +42,11 @@ class ExportTargetsAdvisoryPanel final : public PanelCard, private juce::Timer {
         loadTargets();
     }
 
-    void resized() override { textBox_.setBounds(bodyArea()); }
+    void resized() override
+    {
+        PanelCard::resized();
+        textBox_.setBounds(bodyArea());
+    }
 
     void loadTargets(); // defined in ExportScreen.cpp (needs the complete AppController)
     /// BUG-2: true while the panel shows the "waiting for the engine"
@@ -149,6 +154,9 @@ class ExportScreen final : public juce::Component, private juce::Timer {
     /// Resets per-session export state (output path) when the session changed.
     void syncSession();
     juce::String lastSessionId_;
+    artwork::ThumbnailLoader thumbnails_{controller_, 96};
+    juce::Rectangle<float> thumbnailBounds_;
+    juce::Image sourceThumbnail() const { return thumbnails_.get(controller_.activeSourcePath()); }
 
     // ── Steps (CON-2 / FEAT-6) ─────────────────────────────────────────
     // Export (target, format, masters, report), Delivery (QA, the package,

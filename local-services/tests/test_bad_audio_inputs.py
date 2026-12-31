@@ -49,10 +49,13 @@ _TIMEOUT_S = 90.0
 # Model-backed routes that would load Demucs / Whisper weights for a
 # decodable input (minutes, and they are covered by their own tests). They
 # still get the rejected-input matrix, which fails before any model loads.
-# /embeddings/index loads CLAP (a cold load ran past the 90 s bound under the
-# release check's parallel load and failed it twice on 2026-11-18).
-_MODEL_ROUTES = frozenset({"/separate", "/separate/start", "/analyze/lyrics", "/command/voice",
-                           "/embeddings/index"})
+# /embeddings/index and /embeddings/similar load CLAP (a cold load ran past the
+# 90 s bound under concurrent runner load: Audit L-12). /embeddings/sections
+# loads the same model and timed out the same way with four workers on a
+# developer machine too (AUD-CI-003); tests/test_embeddings.py covers what it
+# returns for decodable audio.
+_MODEL_ROUTES = frozenset({"/separate", "/separate/start", "/dereverb/start", "/analyze/lyrics", "/command/voice",
+                           "/embeddings/index", "/embeddings/similar", "/embeddings/sections"})
 # Routes built for wide multichannel beds: a 12-channel (7.1.4) file is
 # their normal input, not over budget (they apply their own working-set cap).
 _MULTICHANNEL_ROUTES = frozenset({"/delivery/immersive_check"})
@@ -107,6 +110,16 @@ def _no_basic_pitch(monkeypatch):
     # that never installed .[pitch].
     from khensu_services.analysis import midi_extract
     monkeypatch.setattr(midi_extract, "_venv311_python", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _second_listener_on(monkeypatch):
+    # Off by default (it uploads audio), where every file is answered 403.
+    # On, with Gemini stubbed, its own reading of the file is what runs.
+    from khensu_services.copilot import second_listener
+    monkeypatch.setattr(second_listener, "online_allowed", lambda _feature: True)
+    monkeypatch.setattr(second_listener, "_listener_override",
+                        lambda _wav, _clip, _context: {"summary": "", "notes": []})
 
 
 def _call(client, route, path):
@@ -261,7 +274,7 @@ def test_decoded_bytes_budget_boundary(sweep_client, tmp_path, monkeypatch):
 def test_non_finite_scan_runs_once_per_file_version(tmp_path, monkeypatch):
     from khensu_services.common import audio_limits
     path = tmp_path / "f.wav"
-    sf.write(str(path), np.zeros((800, 2), np.float32), 8000, subtype="FLOAT")
+    sf.write(str(path), np.zeros((8000, 2), np.float32), 8000, subtype="FLOAT")  # 1 s: shorter is refused
     scans = []
     real_blocks = sf.SoundFile.blocks
 
@@ -274,8 +287,46 @@ def test_non_finite_scan_runs_once_per_file_version(tmp_path, monkeypatch):
     audio_limits.validate_audio_decode_budget(str(path))
     assert len(scans) == 1
     # A rewrite (new mtime/size) is a new version and is rescanned.
-    data = np.zeros((900, 2), np.float32)
+    data = np.zeros((9000, 2), np.float32)
     data[5, 0] = np.nan
     sf.write(str(path), data, 8000, subtype="FLOAT")
     with pytest.raises(audio_limits.AudioInputProbeError, match="non-finite"):
         audio_limits.validate_audio_decode_budget(str(path))
+
+
+# ---------------------------------------------------------------------------
+# AUD-FEAT-003: /analyze itself on files shorter than one analysis block
+# ---------------------------------------------------------------------------
+# The sweep above drives the routes whose body names an audio *input*; the
+# main analysis was reached only through its job route, and a one-sample file
+# was a 500 there (the constant-Q transform raised).
+
+@pytest.mark.parametrize("mode", ["quick", "advanced"])
+def test_analyze_refuses_a_file_shorter_than_one_block(corpus, sweep_client, mode):
+    reply = sweep_client.post("/analyze", json={"file_path": str(corpus["one_sample"]), "mode": mode})
+    assert reply.status_code == 422, reply.text
+    detail = reply.json()["detail"]
+    assert "too short to analyse" in detail and "1 sample " in detail
+
+
+def test_too_short_is_one_message_on_every_route(corpus, sweep_client):
+    """The refusal comes from the shared decode-budget check, so every route
+    that reads the file says the same thing instead of failing its own way."""
+    from khensu_services.common.audio_limits import MIN_ANALYSIS_FRAMES, AudioTooShortError, validate_audio_decode_budget
+    with pytest.raises(AudioTooShortError, match="too short to analyse"):
+        validate_audio_decode_budget(str(corpus["one_sample"]))
+    with pytest.raises(AudioTooShortError, match="50 ms"):          # 1102 samples at 22.05 kHz
+        validate_audio_decode_budget(str(corpus["short_50ms"]))
+    validate_audio_decode_budget(str(corpus["short_350ms"]))       # 7717 samples: measurable
+    assert MIN_ANALYSIS_FRAMES == 2048
+    for route in ("/analyze/quick_stats", "/analyze/integrity", "/analyze/mono_compat"):
+        reply = sweep_client.post(route, json={"file_path": str(corpus["one_sample"])})
+        assert reply.status_code == 422 and "too short to analyse" in reply.json()["detail"], (route, reply.text)
+
+
+@pytest.mark.parametrize("entry", ["short_50ms", "short_350ms"])
+def test_analyze_never_500s_on_a_very_short_file(corpus, sweep_client, entry):
+    reply = sweep_client.post("/analyze", json={"file_path": str(corpus[entry]), "mode": "quick"})
+    assert reply.status_code in (200, 422), reply.text
+    if entry == "short_50ms":
+        assert reply.status_code == 422 and "too short to analyse" in reply.json()["detail"]

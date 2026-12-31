@@ -5,6 +5,7 @@
 #include <khensu/targets/GenreConfirmation.h>
 #include <khensu/session/Session.h>
 #include <khensu/targets/CreativeTarget.h>
+#include <khensu/session/DatabaseRestore.h>
 #include <juce_core/juce_core.h> // for the backup/export temp-file tests (audit DATA-02)
 #include <SQLiteCpp/SQLiteCpp.h>
 #include <khensu/session/OutboxDispatcher.h>
@@ -242,6 +243,70 @@ TEST_CASE("SessionManager::backupTo produces a file that restores every session"
     }
 
     backupFile.deleteFile();
+}
+
+TEST_CASE("A backup is restored at the next launch and the replaced database is kept (AUD-DB-002)", "[session][backup][restore]")
+{
+    namespace dr = khensu::database_restore;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                         .getChildFile("khensu-restore-" + juce::Uuid().toString());
+    REQUIRE(dir.createDirectory());
+    const auto database = dir.getChildFile("khensu.db");
+    const auto backup = dir.getChildFile("mine.db");
+    const auto path = database.getFullPathName().toStdString();
+
+    CHECK(dr::applyPending(database).outcome == dr::Outcome::NothingPending);
+    std::string id;
+    {
+        SessionManager mgr(path);
+        auto made = mgr.createSession("Keep me", {});
+        REQUIRE(made.is_ok());
+        id = made.value().id;
+        REQUIRE(mgr.backupTo(backup.getFullPathName().toStdString()).is_ok());
+        REQUIRE(mgr.deleteSession(id).is_ok());
+        REQUIRE(mgr.createSession("Made later", {}).is_ok());
+        // Staged while the database is open; nothing changes until a launch.
+        const auto staged = dr::stage(backup, database);
+        REQUIRE(staged.is_ok());
+        CHECK(staged.value().sessions == 1);
+        CHECK(staged.value().schemaVersion == SessionManager::latestSchemaVersion());
+        CHECK_FALSE(mgr.loadSession(id).value().has_value());
+    }
+
+    const auto applied = dr::applyPending(database);
+    REQUIRE(applied.outcome == dr::Outcome::Restored);
+    CHECK_FALSE(dr::pendingFile(database).exists());
+    {
+        SessionManager mgr(path);
+        CHECK(mgr.loadSession(id).value().has_value());
+    }
+    REQUIRE(applied.replaced.existsAsFile());
+    const auto kept = dr::inspect(applied.replaced); // with the session made after the backup
+    REQUIRE(kept.is_ok());
+    CHECK(kept.value().sessions == 1);
+    CHECK(dr::applyPending(database).outcome == dr::Outcome::NothingPending);
+
+    // What is refused, and that a refusal changes nothing.
+    const auto junk = dir.getChildFile("junk.db");
+    junk.replaceWithText("not a database, just text that is long enough to look at");
+    CHECK_FALSE(dr::stage(junk, database).is_ok());
+    CHECK_FALSE(dr::stage(dir.getChildFile("missing.db"), database).is_ok());
+    CHECK_FALSE(dr::stage(database, database).is_ok());
+    {
+        SQLite::Database newer(backup.getFullPathName().toStdString(), SQLite::OPEN_READWRITE);
+        newer.exec("INSERT INTO schema_version (version, applied_at) VALUES (9999, '2026-12-18')");
+    }
+    const auto tooNew = dr::stage(backup, database);
+    REQUIRE_FALSE(tooNew.is_ok());
+    CHECK(tooNew.error().find("newer version") != std::string::npos);
+    CHECK_FALSE(dr::pendingFile(database).exists());
+
+    // A pending copy that went bad is dropped; the database stays.
+    dr::pendingFile(database).replaceWithText("damaged");
+    CHECK(dr::applyPending(database).outcome == dr::Outcome::Failed);
+    CHECK_FALSE(dr::pendingFile(database).exists());
+    CHECK(dr::inspect(database).is_ok());
+    dir.deleteRecursively();
 }
 
 TEST_CASE("SessionManager::backupTo overwrites a stale destination file", "[session][backup]")
@@ -665,6 +730,43 @@ TEST_CASE("deleteSession erases only that session's prefs, outbox rows, annotati
     for (const auto& e : pending)
         CHECK(e.payloadJson.find(b) != std::string::npos);
     CHECK(countRows(mgr, "provenance_events") == 1);
+}
+
+TEST_CASE("deleteSession takes the fix records of files no other session holds (AUD-DB-003)", "[session][erasure]")
+{
+    SessionManager mgr(":memory:");
+    auto withFile = [&mgr](const char* name, const std::string& fileId) {
+        auto session = mgr.createSession(name).value();
+        khensu::AudioFileRef file;
+        file.id = fileId;
+        file.path = std::string("C:/music/") + name + ".wav";
+        session.files.push_back(file);
+        REQUIRE(mgr.saveSession(session).is_ok());
+        return session.id;
+    };
+    auto record = [&mgr](const std::string& recId) {
+        mgr.execRawSqlForTesting("INSERT INTO recommendation_feedback (id, recommendation_id, acted_on, "
+                                 "feedback_note, created_at, updated_at) VALUES ('row-" + recId + "', '" + recId +
+                                 "', 1, 'Fixed', 't', 't')");
+    };
+    const auto a = withFile("A", "file-only-in-a");
+    const auto b = withFile("B", "file-shared");
+    const auto c = withFile("C", "file-shared");
+    record("lufs_too_quiet_file-only-in-a");
+    record("true_peak_over_file-only-in-a");
+    record("lufs_too_quiet_file-shared");
+    record("lufs_too_quiet_xfile-only-in-a"); // another file: its id only ends the same way
+    REQUIRE(countRows(mgr, "recommendation_feedback") == 4);
+
+    REQUIRE(mgr.deleteSession(a).is_ok());
+    CHECK(countRows(mgr, "recommendation_feedback") == 2);
+
+    // B goes, C still holds the shared file: its records stay.
+    REQUIRE(mgr.deleteSession(b).is_ok());
+    CHECK(countRows(mgr, "recommendation_feedback") == 2);
+
+    REQUIRE(mgr.deleteSession(c).is_ok());
+    CHECK(countRows(mgr, "recommendation_feedback") == 1);
 }
 
 TEST_CASE("SessionManager round-trips the genre confirmation (P0-1)", "[session]")

@@ -1,5 +1,6 @@
 // CE-ENG-4: the copilot's local crash records (written directly - nothing crashes).
 #include <catch2/catch_test_macros.hpp>
+#include <khensu/common/AppPaths.h>
 
 #include "PluginCrashHandler.h"
 
@@ -19,7 +20,7 @@ TEST_CASE("Plugin crash handler: records go to the shared crashes folder", "[cra
 {
     const auto dir = plugincrash::crashesDir();
     CHECK(dir.getFileName() == "crashes");
-    CHECK(dir.getParentDirectory().getFileName() == "KhensuMixing");
+    CHECK(dir.getParentDirectory() == juce::File(juce::String(khensu::AppPaths::localDataDirectory())));
 }
 
 TEST_CASE("Plugin crash handler: a record is a minidump plus a text summary", "[crash]")

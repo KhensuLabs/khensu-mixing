@@ -1,5 +1,6 @@
 // plugin-copilot/Source/PluginEditor.cpp
 #include "PluginEditor.h"
+#include "EngineStatusChip.h"
 #include <khensu/recommendations/ParameterLabels.h>
 #include <khensu/ui/KhensuPalette.h>
 #include <khensu/ui/StudioStyle.h>
@@ -181,10 +182,12 @@ KhensuCopilotEditor::KhensuCopilotEditor(KhensuCopilotProcessor& p)
     mappingHudLabel_.setText(TRANS("Auto-Map: Idle"), juce::dontSendNotification);
     styleStatusLabel(mappingHudLabel_);
     addAndMakeVisible(mappingHudLabel_);
-    serviceHealthLabel_.setText(TRANS("Service: Connecting..."), juce::dontSendNotification);
-    styleStatusLabel(serviceHealthLabel_);
-    serviceHealthLabel_.setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(serviceHealthLabel_);
+    desktopApp_ = engine_status::findDesktopApp();
+    serviceChip_.onClick = [this] {
+        if (desktopApp_.exists()) desktopApp_.startAsProcess();
+    };
+    refreshServiceChip();
+    addAndMakeVisible(serviceChip_);
 
     // Comparison Strip
     addAndMakeVisible(comparisonStrip_);
@@ -437,7 +440,7 @@ void KhensuCopilotEditor::setView(bool compact, ViewSize size)
     for (juce::Component* full : {static_cast<juce::Component*>(&tabs_), static_cast<juce::Component*>(&captureButton_),
                                   static_cast<juce::Component*>(&presetBar_), static_cast<juce::Component*>(&statusLabel_),
                                   static_cast<juce::Component*>(&mappingHudLabel_),
-                                  static_cast<juce::Component*>(&serviceHealthLabel_)})
+                                  static_cast<juce::Component*>(&serviceChip_)})
         full->setVisible(!compact);
     compactFindings_.setVisible(compact);
     compactTopFix_.setVisible(compact);
@@ -527,7 +530,6 @@ void KhensuCopilotEditor::configureKeyboardAccess()
     // Read-only status text stays in the accessibility tree (screen readers
     // announce it) but out of the Tab order.
     statusLabel_.setTitle(TRANS("Status"));
-    serviceHealthLabel_.setTitle(TRANS("Service health"));
     mappingHudLabel_.setTitle(TRANS("Auto-map status"));
     titleLabel_.setAccessible(false);
 }
@@ -926,7 +928,7 @@ void KhensuCopilotEditor::layoutFull(juce::Rectangle<int> b)
     auto sub = b.removeFromTop(kSubHeaderH).reduced(kPad, 3);
     presetBar_.setBounds(sub.removeFromLeft(juce::jmin(PresetBar::kPreferredWidth, sub.getWidth() * 3 / 5)));
     sub.removeFromLeft(kPad);
-    serviceHealthLabel_.setBounds(sub.removeFromRight(juce::jmin(190, sub.getWidth() / 3)));
+    serviceChip_.setBounds(sub.removeFromRight(juce::jmin(190, sub.getWidth() / 3)));
     sub.removeFromRight(8);
     mappingHudLabel_.setBounds(sub.removeFromRight(juce::jmin(120, sub.getWidth() / 2)));
     sub.removeFromRight(8);
@@ -1104,32 +1106,26 @@ void KhensuCopilotEditor::updateCapture()
     if (captureButton_.getButtonText() != text) captureButton_.setButtonText(text);
 }
 
+void KhensuCopilotEditor::refreshServiceChip()
+{
+    const auto chip = engine_status::chipFor(processor_.serviceHealthStatus(), desktopApp_.exists());
+    if (serviceChip_.getButtonText() == chip.text && serviceChip_.getTooltip() == chip.tooltip) return;
+    serviceChip_.setButtonText(chip.text);
+    serviceChip_.setTooltip(chip.tooltip);
+    serviceChip_.setTitle(TRANS("Khensu Mixing") + ": " + chip.text);
+    serviceChip_.setEnabled(chip.opensApp); // plain status otherwise
+    serviceChip_.setColour(juce::TextButton::textColourOffId,
+                           chip.warn ? PluginLookAndFeel::statusBad : PluginLookAndFeel::textMuted);
+}
+
 void KhensuCopilotEditor::timerCallback()
 {
     updateCapture();
     presetBar_.refresh();
     suggestionsPage_.topFix_.refresh();
     compactTopFix_.refresh();
-    // 1. Update service health label. Distinguishes "never seen the Khensu
-    // Mixing desktop app this session" from "it was connected and dropped" -
-    // the two point the user at different fixes (audit ARCH-05).
-    switch (processor_.serviceHealthStatus()) {
-        case ipc::ServiceHealthStatus::Connected:
-            serviceHealthLabel_.setText(TRANS("Service: Connected"), juce::dontSendNotification);
-            serviceHealthLabel_.setColour(juce::Label::textColourId, PluginLookAndFeel::textMuted);
-            serviceHealthLabel_.setTooltip({});
-            break;
-        case ipc::ServiceHealthStatus::Lost:
-            serviceHealthLabel_.setText(TRANS("Service: Disconnected"), juce::dontSendNotification);
-            serviceHealthLabel_.setColour(juce::Label::textColourId, PluginLookAndFeel::statusBad);
-            serviceHealthLabel_.setTooltip(TRANS("The Khensu Mixing service was connected and dropped."));
-            break;
-        case ipc::ServiceHealthStatus::NeverConnected:
-            serviceHealthLabel_.setText(TRANS("Service: Not Started - open Khensu Mixing"), juce::dontSendNotification);
-            serviceHealthLabel_.setColour(juce::Label::textColourId, PluginLookAndFeel::statusBad);
-            serviceHealthLabel_.setTooltip(TRANS("Open Khensu Mixing on the desktop; it starts the analysis service."));
-            break;
-    }
+    // 1. The desktop app's state.
+    refreshServiceChip();
 
     // 2. Update mapping HUD label
     int aiCount = 0;

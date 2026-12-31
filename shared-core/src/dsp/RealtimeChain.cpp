@@ -247,6 +247,9 @@ class ExciterLive final : public RealtimeChain::LiveStage {
     bool rmsMatch_ = true;
 };
 
+/// TD-13: the ratio the live preview plays when the render solves its own.
+constexpr double kCrestPreviewRatio = 1.5;
+
 /// T3-A UpwardExpander: the render's own per-sample law (UpwardExpanderCore)
 /// in double, without its whole-track level match - the preview's loudness
 /// match evens the level instead. No allocation in process().
@@ -351,6 +354,14 @@ std::unique_ptr<RealtimeChain::LiveStage> makeLiveStage(const ChainStageSpec& sp
     if (e == "UpwardExpander") {
         // Ratio 1 / no gain range: the render bypasses the stage exactly.
         if (at(p, "ratio", 1.3) <= 1.0 || at(p, "max_gain_db", 6.0) <= 0.0) return nullptr;
+        if (at(p, "crest_gain_db", 0.0) > 0.0) {
+            // TD-13: the render solves the ratio on the whole track; the
+            // preview cannot, so it plays a mid-grid 1.5:1.
+            Params live = p;
+            live["ratio"] = std::min(at(p, "ratio", 1.3), kCrestPreviewRatio);
+            note = "previewed at a fixed 1.5:1; the render solves the ratio on the whole track for the crest gain";
+            return std::make_unique<UpwardExpanderLive>(live, sampleRate, numChannels);
+        }
         note = at(p, "auto_gain", 1.0) >= 0.5
                    ? "previewed with the same expansion; the render matches the whole track's level, the preview "
                      "its running loudness"

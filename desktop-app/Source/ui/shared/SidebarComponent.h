@@ -28,6 +28,12 @@ class SidebarComponent final : public juce::Component {
 
     void setActiveScreen(int screenIndex); // 0..(kNumScreens-1), visual row index
 
+    /// Lands the selection pill on the active row at once (diagnostic captures).
+    void finishSelectionAnimation()
+    {
+        if (activePillY_.isAnimating()) activePillY_.jumpTo(activePillY_.target());
+    }
+
     /// Visual row index (what onNavClicked delivers, what setActiveScreen
     /// expects) <-> ScreenType. These differ from a raw enum cast because
     /// Reference Library sits visually between Mix/Master and System Brain
@@ -57,6 +63,9 @@ class SidebarComponent final : public juce::Component {
     /// `restartAttempt`, when > 0, is shown alongside the Starting label
     /// (e.g. "restarting, attempt 3/8") so a crash-loop isn't silent.
     void setPythonStatus(PythonStatus s, int restartAttempt = 0);
+    /// AUD-CONC-001: the engine is running but occupied ("busy", amber-free:
+    /// it is not a fault).
+    void setEngineBusy(bool busy);
     PythonStatus getPythonStatus() const noexcept { return pythonStatus_; }
     int getPythonRestartAttempt() const noexcept { return pythonRestartAttempt_; }
 
@@ -108,6 +117,7 @@ class SidebarComponent final : public juce::Component {
     float readiness_ = 0.0f;
     bool readinessKnown_ = false;
     PythonStatus pythonStatus_ = PythonStatus::Stopped;
+    bool engineBusy_ = false;
     int pythonRestartAttempt_ = 0;
 
     juce::TextButton cancelAnalysisButton_{TRANS("Cancel")};

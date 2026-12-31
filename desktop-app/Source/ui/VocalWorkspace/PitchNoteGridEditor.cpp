@@ -244,7 +244,7 @@ void PitchNoteGridEditor::render()
         body->setProperty(af::PitchCorrectRequest::corrections, corrections);
         body->setProperty(af::PitchCorrectRequest::output_path, outPath);
         ipc::HttpServiceBridge bridge;
-        auto result = bridge.postAnalyzeJson("/render/pitch_correct", juce::var(body));
+        auto result = bridge.postAnalyzeJson(khensu::api::routes::post_render_pitch_correct.path, juce::var(body));
         postIfCurrent(self, *controllerPtr, [result, controllerPtr, sessionId, scope, target,
                                              renderedSet](PitchNoteGridEditor& panel) {
             if (result.is_err()) {

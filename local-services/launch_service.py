@@ -70,9 +70,11 @@ STAMP_NAME = "khensu-venv-stamp.txt"
 
 def venv_stamp() -> str:
     import hashlib
+    import platform
     req = HERE / "requirements-runtime-hashed.txt"
     digest = hashlib.sha256(req.read_bytes()).hexdigest()[:16] if req.exists() else "none"
-    return f"python {sys.version_info[0]}.{sys.version_info[1]} {sys.platform} {digest}"
+    arch = platform.machine().lower() or "unknown"
+    return f"python {sys.version_info[0]}.{sys.version_info[1]} {sys.platform} {arch} {digest}"
 
 
 def _set_offline(env: MutableMapping[str, str]) -> None:
