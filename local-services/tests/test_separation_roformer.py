@@ -1,19 +1,21 @@
-"""CE-AI-4: the RoFormer separation backend (audio-separator mocked), the
+"""CE-AI-4: the RoFormer separation backend (no checkpoint needed), the
 RoFormer -> Demucs -> HPSS fallback chain, and separation.json provenance."""
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import importlib.util
 import json
 import os
-import sys
 import time
-import types
 
+import httpx
 import numpy as np
 import pytest
 import soundfile as sf
 from fastapi.testclient import TestClient
 
-from khensu_services.analysis import separator
+from khensu_services.analysis import roformer, separator
 from khensu_services.server import app
 
 SR = 22050
@@ -27,125 +29,165 @@ def _mix(path, seconds=1.0):
 
 
 @pytest.fixture
-def fake_audio_separator(monkeypatch, tmp_path):
-    """Install a stand-in `audio_separator.separator.Separator` that writes a
-    vocal / instrumental pair (or a 4-stem set) like the real package."""
-    state = {"stems": ("Vocals", "Instrumental"), "constructed": [], "loaded": []}
+def fake_model(monkeypatch):
+    """Both models "cached", and a stand-in for inference that scales the mix."""
+    state: dict = {"ran": []}
 
-    class Separator:
-        def __init__(self, output_dir=None, model_file_dir=None, output_format="WAV"):
-            self.output_dir = output_dir
-            self.torch_device = "auto-picked"
-            self.onnx_execution_provider = ["auto"]
-            state["constructed"].append({"output_dir": output_dir, "model_file_dir": model_file_dir})
+    def separate(model, audio, device="cpu", progress=None, cancel_check=None, overlap=0.25):
+        state["ran"].append((model.key, device, audio.shape))
+        if state.get("error"):
+            raise state["error"]
+        out = {name: audio * 0.25 for name in model.stems}
+        if model.residual:
+            out[model.residual] = audio - audio * 0.25
+        progress(1.0)
+        return out
 
-        def load_model(self, model_filename=None):
-            state["loaded"].append({"model": model_filename, "device": str(self.torch_device),
-                                    "providers": list(self.onnx_execution_provider)})
-
-        def separate(self, path):
-            y, sr = sf.read(path, always_2d=True)
-            os.makedirs(self.output_dir, exist_ok=True)
-            names = []
-            for k, stem in enumerate(state["stems"]):
-                name = f"mix_({stem})_model.wav"
-                sf.write(os.path.join(self.output_dir, name), (y * (0.5 if k == 0 else 0.25)), sr)
-                names.append(name)          # relative, as audio-separator returns
-            return names
-
-    pkg = types.ModuleType("audio_separator")
-    mod = types.ModuleType("audio_separator.separator")
-    mod.Separator = Separator
-    pkg.separator = mod
-    monkeypatch.setitem(sys.modules, "audio_separator", pkg)
-    monkeypatch.setitem(sys.modules, "audio_separator.separator", mod)
-    model_dir = tmp_path / "models"
-    model_dir.mkdir()
-    monkeypatch.setattr(separator, "roformer_model_dir", lambda: str(model_dir))
-    import importlib.util
-    real_find_spec = importlib.util.find_spec
-    monkeypatch.setattr(importlib.util, "find_spec",
-                        lambda name, *a, **k: object() if name == "audio_separator"
-                        else real_find_spec(name, *a, **k))
-    state["model_dir"] = model_dir
+    monkeypatch.setattr(roformer, "unavailable_reason", lambda model: None)
+    monkeypatch.setattr(roformer, "is_ready", lambda model: True)
+    monkeypatch.setattr(roformer, "separate", separate)
+    monkeypatch.setattr(separator, "_accel_torch_device", lambda: "cpu")
     return state
 
 
-def _cache_model(state, short="bs_roformer"):
-    (state["model_dir"] / separator.ROFORMER_MODELS[short]).write_bytes(b"ckpt")
-
-
-def test_unavailable_reason_without_package(monkeypatch):
-    import importlib.util
-    real = importlib.util.find_spec
-    monkeypatch.setattr(importlib.util, "find_spec",
-                        lambda name, *a, **k: None if name == "audio_separator" else real(name, *a, **k))
-    reason = separator.roformer_unavailable_reason()
-    assert reason and "audio-separator" in reason
-
-
-def test_download_gated_by_online_toggles(fake_audio_separator, monkeypatch, tmp_path):
-    import khensu_services.common.online as online
-    monkeypatch.setattr(online, "hf_downloads_allowed", lambda: False)
-    reason = separator.roformer_unavailable_reason()
-    assert reason and "downloads are off" in reason
-    errors: list[str] = []
-    assert separator.separate_stems_roformer(_mix(tmp_path / "m.wav"), str(tmp_path / "o"),
-                                             on_error=errors.append) is None
-    assert errors and "downloads are off" in errors[0]
-    assert fake_audio_separator["constructed"] == []        # nothing ran, nothing fetched
-    # A cached checkpoint needs no network, so it is allowed with the toggle off.
-    _cache_model(fake_audio_separator)
-    assert separator.roformer_unavailable_reason() is None
-
-
-def test_roformer_vocal_plus_hpss_instrumental(fake_audio_separator, monkeypatch, tmp_path):
-    pytest.importorskip("torch")      # the device override is a torch.device; audio-separator needs torch
-    from khensu_services.common import accel
-    _cache_model(fake_audio_separator)
+def test_vocal_model_splits_the_instrumental_further(fake_model, monkeypatch, tmp_path):
     monkeypatch.setattr(separator, "demucs_unavailable_reason", lambda: "no demucs (test)")
-    monkeypatch.setattr(accel, "torch_device", lambda mode=None, probe=None: "cpu")
-    monkeypatch.setattr(accel, "onnx_providers", lambda mode=None, available=None: ["CPUExecutionProvider"])
     out = tmp_path / "stems"
     res = separator.separate_stems_roformer(_mix(tmp_path / "m.wav"), str(out))
     assert res is not None
-    assert res["method"] == "roformer"
+    assert fake_model["ran"] == [("mel_roformer", "cpu", (2, 44100))]      # at the model's rate
     assert res["stem_methods"] == {"vocals": "roformer", "drums": "hpss", "bass": "hpss", "other": "hpss"}
     for name in separator.STEM_NAMES:
-        assert os.path.isfile(res[name])
-    loaded = fake_audio_separator["loaded"][0]
-    assert loaded["model"] == separator.ROFORMER_MODELS["bs_roformer"]
-    assert loaded["device"] == "cpu"
-    assert loaded["providers"] == ["CPUExecutionProvider"]
+        data, sr = sf.read(res[name])
+        assert sr == 44100 and data.shape == (44100, 2)
     prov = json.loads((out / "separation.json").read_text())
-    assert prov["method"] == "roformer" and prov["device"] == "cpu"
+    assert prov["method"] == "roformer" and prov["device"] == "cpu" and prov["model"] == "mel_roformer"
     assert prov["stem_methods"]["drums"] == "hpss"
     assert not (out / ".roformer_work").exists()
-    # Per-stem provenance: the vocal alone is model-separated; any HPSS stem
-    # makes a set "hpss".
+    # The vocal alone is model-separated; any HPSS stem makes a set "hpss".
     assert separator.stems_separation_method({"vocals": res["vocals"]}) == "roformer"
     assert separator.stems_separation_method({n: res[n] for n in separator.STEM_NAMES}) == "hpss"
 
 
-def test_multistem_roformer_is_fully_model_separated(fake_audio_separator, monkeypatch, tmp_path):
-    _cache_model(fake_audio_separator, "mel_roformer")
-    fake_audio_separator["stems"] = ("Vocals", "Drums", "Bass", "Guitar", "Other")
-    res = separator.separate_stems_roformer(_mix(tmp_path / "m.wav"), str(tmp_path / "s"),
-                                            model="mel_roformer")
-    assert res is not None
+def test_four_stem_model_makes_every_stem(fake_model, tmp_path):
+    res = separator.separate_stems_roformer(_mix(tmp_path / "m.wav"), str(tmp_path / "s"), model="bs_roformer_4stem")
+    assert res is not None and fake_model["ran"][0][0] == "bs_roformer_4stem"
     assert set(res["stem_methods"].values()) == {"roformer"}
     assert separator.stems_separation_method({n: res[n] for n in separator.STEM_NAMES}) == "roformer"
-    other, _ = sf.read(res["other"])
-    assert np.max(np.abs(other)) > 0          # guitar + other summed
 
 
-def test_roformer_failure_reports_reason(fake_audio_separator, monkeypatch, tmp_path):
-    _cache_model(fake_audio_separator)
-    fake_audio_separator["stems"] = ("Instrumental",)       # no vocal stem
+def test_failure_reports_the_reason_and_leaves_no_stems(fake_model, tmp_path):
+    fake_model["error"] = RuntimeError("boom")
     errors: list[str] = []
-    assert separator.separate_stems_roformer(_mix(tmp_path / "m.wav"), str(tmp_path / "s"),
-                                             on_error=errors.append) is None
-    assert errors and "no vocal stem" in errors[0]
+    out = tmp_path / "s"
+    assert separator.separate_stems_roformer(_mix(tmp_path / "m.wav"), str(out), on_error=errors.append) is None
+    assert errors == ["RoFormer separation failed: boom"]
+    assert not list(out.glob("*.wav"))
+
+
+def test_a_cancel_is_a_cancel(fake_model, tmp_path):
+    with pytest.raises(separator.SeparationCancelled):
+        separator.separate_stems_roformer(_mix(tmp_path / "m.wav"), str(tmp_path / "s"), cancel_check=lambda: True)
+
+
+# --- the checkpoints ----------------------------------------------------------
+
+def _tiny(tmp_path, monkeypatch, body=b"weights"):
+    monkeypatch.setattr(roformer, "model_dir", lambda: tmp_path / "models")
+    return dataclasses.replace(roformer.VOCALS, size=len(body), sha256=hashlib.sha256(body).hexdigest())
+
+
+def _client(body, status=200):
+    return httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(status, content=body)))
+
+
+def test_every_model_is_pinned_to_one_file():
+    for model in roformer.MODELS.values():
+        assert len(model.sha256) == 64 and model.size > 1_000_000 and model.licence
+        assert "/main/" not in model.url and "/latest/" not in model.url
+
+
+def test_the_suite_cannot_download_a_model(tmp_path, monkeypatch):
+    import khensu_services.common.online as online
+    monkeypatch.setattr(online, "hf_downloads_allowed", lambda: True)
+    with pytest.raises(roformer.RoformerError, match="a test tried"):
+        roformer.fetch(_tiny(tmp_path, monkeypatch))
+
+
+def test_download_needs_the_online_toggles(tmp_path, monkeypatch):
+    import khensu_services.common.online as online
+    model = _tiny(tmp_path, monkeypatch)
+    monkeypatch.setattr(online, "hf_downloads_allowed", lambda: False)
+    with pytest.raises(roformer.RoformerError, match="blocked"):
+        roformer.fetch(model, client=_client(b"weights"))
+    if importlib.util.find_spec("torch"):
+        assert "downloads are off" in roformer.unavailable_reason(model)
+    assert not roformer.model_path(model).exists()
+
+
+def test_only_the_pinned_bytes_are_kept(tmp_path, monkeypatch):
+    import khensu_services.common.online as online
+    monkeypatch.setattr(online, "hf_downloads_allowed", lambda: True)
+    model = _tiny(tmp_path, monkeypatch)
+    for body in (b"weightz", b"short", b"far too long"):
+        with pytest.raises(roformer.RoformerError, match="not the expected file"):
+            roformer.fetch(model, client=_client(body))
+    with pytest.raises(roformer.RoformerError, match="HTTP 404"):
+        roformer.fetch(model, client=_client(b"weights", 404))
+    with pytest.raises(roformer.Cancelled):
+        roformer.fetch(model, cancel_check=lambda: True, client=_client(b"weights"))
+    assert not list((tmp_path / "models").iterdir())
+    ticks: list[float] = []
+    path = roformer.fetch(model, ticks.append, client=_client(b"weights"))
+    assert path.read_bytes() == b"weights" and ticks[-1] == 1.0 and roformer.is_ready(model)
+    path.write_bytes(b"tampers")                       # same size, other bytes
+    os.utime(path, ns=(1, 1))
+    assert not roformer.is_ready(model)
+
+
+# --- inference ----------------------------------------------------------------
+
+@pytest.mark.parametrize("n", [1, 500, 1000, 1001, 4321])
+def test_overlap_add_returns_what_an_identity_model_is_given(n):
+    audio = np.random.default_rng(1).standard_normal((2, n)).astype(np.float32)
+    seen: list[int] = []
+
+    def run(block):
+        seen.append(block.shape[-1])
+        return np.stack([block, block * 2])
+
+    ticks: list[float] = []
+    out = roformer.overlap_add(audio, 1000, 0.25, 2, run, ticks.append)
+    assert out.shape == (2, 2, n) and set(seen) == {1000} and ticks[-1] == 1.0
+    np.testing.assert_allclose(out[0], audio, atol=1e-5)
+    np.testing.assert_allclose(out[1], audio * 2, atol=1e-5)
+
+
+def test_the_crossfade_never_divides_by_zero():
+    audio = np.ones((2, 50), dtype=np.float32)
+    with np.errstate(all="raise"):
+        out = roformer.overlap_add(audio, 352800, 0.25, 1, lambda block: block[None])
+    np.testing.assert_allclose(out[0], audio, atol=1e-5)
+
+
+@pytest.mark.parametrize("mel", [None, 60])
+def test_the_network_runs_and_loads_its_own_weights(mel, tmp_path):
+    torch = pytest.importorskip("torch")
+    from khensu_services.analysis import roformer_net
+    arch = {"dim": 16, "depth": 1, "num_stems": 2, "hop": 441, "mel_bands": mel, "heads": 2, "dim_head": 8}
+    torch.manual_seed(0)
+    net = roformer_net.RoFormer(**arch).eval()
+    torch.save(net.state_dict(), tmp_path / "w.ckpt")
+    again = roformer_net.load(str(tmp_path / "w.ckpt"), **arch)
+    audio = torch.randn(2, 22050)
+    with torch.inference_mode():
+        out = net(audio)
+        assert out.shape == (2, 2, 22050) and bool(out.isfinite().all())
+        torch.testing.assert_close(again(audio), out)
+        # `core` is the same network run elsewhere: all-pass masks give the mix back.
+        ones = net(audio, core=lambda x: torch.stack([torch.ones_like(x).view(*x.shape[:-1], -1, 2)
+                                                      * torch.tensor([1.0, 0.0])] * 2).flatten(-2))
+        torch.testing.assert_close(ones[0], audio, atol=1e-4, rtol=1e-3)
 
 
 def _run_job(client, src, out, method, **extra):
@@ -161,14 +203,13 @@ def _run_job(client, src, out, method, **extra):
     raise AssertionError(status)
 
 
-def test_route_roformer_success(fake_audio_separator, monkeypatch, tmp_path):
-    _cache_model(fake_audio_separator)
+def test_route_roformer_success(fake_model, monkeypatch, tmp_path):
     monkeypatch.setattr(separator, "demucs_unavailable_reason", lambda: "no demucs (test)")
     client = TestClient(app)
     status = _run_job(client, _mix(tmp_path / "mix.wav"), str(tmp_path / "stems"), "roformer")
     assert status["status"] == "completed", status
     assert status["result"]["method_used"] == "roformer"
-    assert status["result"]["model"] == separator.ROFORMER_MODELS["bs_roformer"]
+    assert status["result"]["model"] == "mel_roformer"
 
 
 def test_route_falls_back_roformer_demucs_hpss(monkeypatch, tmp_path):

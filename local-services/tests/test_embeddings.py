@@ -100,6 +100,30 @@ def test_index_similar_remove_routes(client, tmp_path, index_root):
     assert rm == {"removed": 1, "index_size": 2}
 
 
+def test_set_closeness_ranks_the_mix_on_the_sets_own_scale():
+    rng = np.random.default_rng(3)
+    centre = emb._l2(rng.standard_normal(64))
+    refs = [{"id": str(i), "vector": centre + spread * emb._l2(rng.standard_normal(64))}
+            for i, spread in enumerate([0.1, 0.2, 0.3, 0.4, 0.5, 2.0])]
+    near = emb.set_closeness(centre, refs)
+    assert near["references"] == 6 and near["closer_than"] == 6
+    assert near["mean_similarity"] > near["typical_similarity"]
+    assert emb.set_closeness(rng.standard_normal(64), refs)["closer_than"] == 0
+    # An ordinary member of the set ranks inside it; the odd one out ranks last.
+    assert 0 < emb.set_closeness(np.asarray(refs[3]["vector"]), refs, exclude_id="3")["closer_than"] < 5
+    assert emb.set_closeness(np.asarray(refs[5]["vector"]), refs, exclude_id="5")["closer_than"] == 0
+    assert emb.set_closeness(centre, refs[:4]) is None
+
+
+def test_similar_route_reports_the_closeness(client, tmp_path, index_root):
+    paths = [_write(tmp_path / f"d{i}.wav", _drums(4.0, seed=i)) for i in range(5)]
+    assert client.post("/embeddings/index", json={"file_paths": paths}).status_code == 200
+    pad = client.post("/embeddings/similar", json={"file_path": _write(tmp_path / "pad.wav", _pad(4.0))}).json()
+    assert pad["closeness"]["references"] == 5 and pad["closeness"]["closer_than"] == 0
+    # A reference asked about itself is compared with the other four: too few.
+    assert client.post("/embeddings/similar", json={"file_path": paths[0]}).json()["closeness"] is None
+
+
 def test_similar_errors(client, tmp_path, index_root):
     d1 = _write(tmp_path / "d.wav", _drums(2.0))
     assert client.post("/embeddings/similar", json={}).status_code == 422

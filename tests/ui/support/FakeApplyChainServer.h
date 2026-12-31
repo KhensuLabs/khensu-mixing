@@ -27,9 +27,14 @@ class FakeApplyChainServer {
         juce::String body;
     };
 
-    explicit FakeApplyChainServer(int port) : port_(port)
+    // Binds an OS-assigned port (0), so two tests never share one: seven
+    // fixed ports were reused across test files. An assigned port is never
+    // in Windows' excluded ranges either.
+    FakeApplyChainServer()
     {
-        REQUIRE(listener_.createListener(port_, "127.0.0.1"));
+        REQUIRE(listener_.createListener(0, "127.0.0.1"));
+        port_ = listener_.getBoundPort();
+        REQUIRE(port_ > 0);
         thread_ = std::thread([this] { run(); });
     }
 
@@ -137,7 +142,7 @@ class FakeApplyChainServer {
         sock.write(outUtf8.getAddress(), (int)strlen(outUtf8.getAddress()));
     }
 
-    int port_;
+    int port_ = 0;
     juce::StreamingSocket listener_;
     std::thread thread_;
     std::atomic<bool> running_{true};

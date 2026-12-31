@@ -73,7 +73,7 @@ if (-not $SkipBuild) {
     # commit cannot be verified (no git, or a source that is not a checkout).
     Invoke-Checked "pwsh" @("-NoProfile", "-File", $lock, "cmake", "-S", $Root, "-B", $BuildDir, "-DKHENSU_RELEASE=ON")
     Invoke-Checked "pwsh" @("-NoProfile", "-File", $lock, "cmake", "--build", $BuildDir, "--config", "Release",
-        "--parallel", "2", "--target", "KhensuDesktop", "KhensuCopilot_VST3", "KhensuCopilot_CLAP")
+        "--parallel", "2", "--target", "KhensuDesktop", "KhensuCopilot_VST3", "KhensuCopilot_CLAP", "KhensuCopilotARA_VST3")
 }
 
 Write-Host "==> Version resources"
@@ -154,7 +154,8 @@ try {
     # build's FetchContent checkouts resolved to), to attach beside the installer.
     Invoke-Checked $Python @((Join-Path $Root "scripts\generate_sbom.py"), "--out", (Join-Path $out "khensu.cdx.json"),
         "--plugin-out", (Join-Path $out "khensu-copilot.cdx.json"), "--deps-dir", (Join-Path $BuildDir "_deps"))
-    Write-Host "    Release notes: write $out\notes.md, then: gh release create v$version -R KhensuLabs/khensu-mixing ..."
+    Invoke-Checked $Python @((Join-Path $Root "scripts\generate_release_notes.py"), $version, "--out", (Join-Path $out "notes.md"))
+    Write-Host "    Release notes: read and tidy $out\notes.md, then: gh release create v$version -R KhensuLabs/khensu-mixing ..."
     Write-Host "    (attach khensu-setup-$version.exe, SHA256SUMS.txt, khensu.cdx.json and khensu-copilot.cdx.json)"
 } finally {
     Remove-KhensuSigningPfx $importedPfx

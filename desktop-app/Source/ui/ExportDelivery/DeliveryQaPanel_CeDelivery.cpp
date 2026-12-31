@@ -63,7 +63,7 @@ void DeliveryQaPanel::setupDeliveryPreviewControls()
 {
     streamBtn_.setTooltip(TRANS("Hear the master as a streaming listener does: a real codec round trip through "
                                 "ffmpeg (or a labelled simulation without it), the platform's loudness "
-                                "normalisation and limiter, and an optional playback device. Loads the "
+                                "normalization and limiter, and an optional playback device. Loads the "
                                 "loudness-matched preview into the A/B B slot."));
     streamBtn_.onClick = [this] { runStreamPreview(); };
     streamOptsBtn_.setTooltip(TRANS("Choose the platform, codec and playback device for the stream preview."));

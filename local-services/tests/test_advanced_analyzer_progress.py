@@ -24,14 +24,14 @@ def test_progress_cb_fires_nine_times_in_order(short_wav):
 
     analyze_advanced(short_wav, progress_cb=cb)
 
-    assert len(calls) == 9
+    assert len(calls) == 13
     expected_stages = [
         "loading_audio", "tempo_beats", "pitch_key", "sections",
         "section_loudness", "hooks", "memorability", "structural_flow",
-        "heaviness",
+        "heaviness", "symmetry", "genre_rules", "genre_model", "mood",
     ]
     assert [c[0] for c in calls] == expected_stages
-    assert [c[1] for c in calls] == list(range(1, 10))
+    assert [c[1] for c in calls] == [*range(1, 10), 9, 9, 9, 9]
     assert all(c[2] == 9 for c in calls)
 
 

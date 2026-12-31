@@ -16,6 +16,11 @@ void TargetRingGauge::setTarget(const juce::String& label, float value, float ta
     const float delta = value_ - target_;
     setTooltip(label_ + ": " + juce::String(value_, 1) + unit_ + " vs target " + juce::String(target_, 1) + unit_
                + " (" + (delta >= 0.0f ? "+" : "") + juce::String(delta, 1) + unit_ + ")");
+    const float score = matchScore(value_, target_, tolerance_);
+    if (!isShowing() || !matchAnim_.hasValue())
+        matchAnim_.jumpTo(score);
+    else
+        matchAnim_.setTarget(score);
     repaint();
 }
 
@@ -52,7 +57,7 @@ void TargetRingGauge::paint(juce::Graphics& g)
     // (a radial glow centred above the disc, clipped to it).
     if (discR > 5.0f) {
         const bool light = KhensuTheme::currentTheme() == KhensuTheme::Theme::Light;
-        const auto spec = juce::Colours::white.withAlpha(light ? 0.55f : 0.16f); // theme-exempt(specular light is white on every theme)
+        const auto spec = KhensuTheme::specularWhite().withAlpha(light ? 0.55f : 0.16f);
         g.saveState();
         juce::Path discClip;
         discClip.addEllipse(disc);
@@ -76,17 +81,35 @@ void TargetRingGauge::paint(juce::Graphics& g)
     const juce::Colour colour = delta <= tolerance_ ? KhensuTheme::accentTeal
                               : delta <= tolerance_ * 2.0f ? KhensuTheme::accentAmber
                                                             : KhensuTheme::accentRed;
+    const float animatedScore = juce::jlimit(
+        0.0f, 1.0f, matchAnim_.isAnimating() ? matchAnim_.value() : matchScore(value_, target_, tolerance_));
     juce::Path matchArc;
     matchArc.addCentredArc(cx, cy, radius, radius, 0.0f, start,
-                            start + juce::MathConstants<float>::twoPi * matchScore(value_, target_, tolerance_), true);
+                            start + juce::MathConstants<float>::twoPi * animatedScore, true);
     // LG-14: soft halo glow behind the active arc + crisp rounded core.
-    g.setColour(colour.withAlpha(0.24f));
-    g.strokePath(matchArc, juce::PathStrokeType(6.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(colour.withAlpha(0.26f));
+    g.strokePath(matchArc, juce::PathStrokeType(6.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour(colour);
     g.strokePath(matchArc, juce::PathStrokeType(3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
+    // Machined micro-ticks around the inner bezel when large enough.
+    if (discR >= 16.0f) {
+        g.setColour(KhensuTheme::borderSubtle.withAlpha(0.55f));
+        for (int i = 0; i < 12; ++i) {
+            const float ang = start + static_cast<float>(i) * (juce::MathConstants<float>::twoPi / 12.0f);
+            const float r0 = discR - 3.2f;
+            const float r1 = discR - 1.0f;
+            g.drawLine(cx + std::cos(ang) * r0, cy + std::sin(ang) * r0, cx + std::cos(ang) * r1,
+                       cy + std::sin(ang) * r1, 0.9f);
+        }
+        // Crisp centered numeric readout inside the glass disc.
+        g.setColour(KhensuTheme::textPrimary);
+        g.setFont(KhensuTheme::numericFont(type::caption, juce::Font::bold));
+        g.drawText(juce::String(value_, 1), disc.toNearestInt(), juce::Justification::centred, false);
+    }
+
     // The fixed top tick is the zero-distance target marker.
-    g.setColour(KhensuTheme::textPrimary.withAlpha(0.8f));
+    g.setColour(KhensuTheme::textPrimary.withAlpha(0.85f));
     g.fillRect(cx - 1.0f, circle.getY() - 1.0f, 2.0f, 5.0f);
 
     const auto valueArea = bounds.withTrimmedTop(diameter + 1);

@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "KhensuTheme.h"
+#include "ValueAnimator.h"
 
 namespace khensu {
 
@@ -24,6 +25,7 @@ class TargetRingGauge final : public juce::Component, public juce::SettableToolt
     float value_ = 0.0f;
     float target_ = 0.0f;
     float tolerance_ = 1.0f;
+    ValueAnimator matchAnim_{[this] { repaint(); }, 260, ValueAnimator::Curve::Spring};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TargetRingGauge)
 };

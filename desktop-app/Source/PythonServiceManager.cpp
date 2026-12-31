@@ -290,11 +290,12 @@ juce::String PythonServiceManager::findPythonExe() const
 #endif
 #if JUCE_WINDOWS
     {
-        juce::String user = juce::SystemStats::getLogonName();
+        const auto localAppData = juce::File::getSpecialLocation(juce::File::windowsLocalAppData);
+        const auto pythonRoot = localAppData.getChildFile("Programs").getChildFile("Python");
         const juce::StringArray absPaths{
-            "C:\\Users\\" + user + "\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
-            "C:\\Users\\" + user + "\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
-            "C:\\Users\\" + user + "\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+            pythonRoot.getChildFile("Python313").getChildFile("python.exe").getFullPathName(),
+            pythonRoot.getChildFile("Python312").getChildFile("python.exe").getFullPathName(),
+            pythonRoot.getChildFile("Python311").getChildFile("python.exe").getFullPathName(),
             "C:\\Python313\\python.exe",
             "C:\\Python312\\python.exe",
             "C:\\Python311\\python.exe",
@@ -330,6 +331,17 @@ juce::String PythonServiceManager::findPythonExe() const
 juce::File PythonServiceManager::findLauncherScript() const
 {
     if (hasLauncherPathOverride_) return launcherPathOverride_;
+
+    // A build tree outside the checkout (the self-hosted runner builds in
+    // D:\khensu-ci\build) has no local-services above the executable:
+    // verify_all names the directory instead.
+    {
+        const auto dirFromEnv = juce::SystemStats::getEnvironmentVariable("KHENSU_SERVICE_DIR", {});
+        if (dirFromEnv.isNotEmpty() && juce::File::isAbsolutePath(dirFromEnv)) {
+            const auto launcher = juce::File(dirFromEnv).getChildFile("launch_service.py");
+            if (launcher.existsAsFile()) return launcher;
+        }
+    }
 
 #if JUCE_MAC
     // CE-PLT-5: a packaged .app carries the service in Contents/Resources
@@ -503,14 +515,20 @@ void PythonServiceManager::pumpLogsUntilExit()
         if (n <= 0) {
             // Pipe closed: either an intentional shutdown or a crash.
             if (!shuttingDown_.load() && !threadShouldExit()) {
-                juce::Logger::writeToLog("PythonServiceManager: service process exited unexpectedly");
+                // How it ended tells a kill from a crash from its own exit
+                // watchdog (code 3): without it a capture with no output says
+                // nothing. The process can outlive its pipe by a moment.
+                const juce::String how = proc->waitForProcessToFinish(2000)
+                    ? "exit code 0x" + juce::String::toHexString(static_cast<juce::int64>(proc->getExitCode()))
+                    : juce::String("its output closed but the process is still there");
+                juce::Logger::writeToLog("PythonServiceManager: service process exited unexpectedly (" + how + ")");
                 // Only confirmed crashes count toward the failure backoff.
                 consecutiveFailures_.fetch_add(1);
                 {
                     std::lock_guard<std::mutex> lock(failureMutex_);
                     lastFailureReason_ = "the service process exited unexpectedly";
                 }
-                writeCrashCapture();
+                writeCrashCapture(how);
             }
             return;
         }
@@ -531,11 +549,34 @@ void PythonServiceManager::appendLogChunk(const juce::String& chunk)
         juce::String line = partialLine_.substring(0, nl).trimEnd();
         partialLine_ = partialLine_.substring(nl + 1);
         if (line.isNotEmpty()) {
+            writeEngineLogLine(line);
             logLines_.push_back(std::move(line));
             while (logLines_.size() > kMaxLogLines)
                 logLines_.pop_front();
         }
     }
+}
+
+void PythonServiceManager::writeEngineLogLine(const juce::String& line)
+{
+    constexpr juce::int64 kMaxBytes = 4 * 1024 * 1024; // a chatty engine must not fill the disk
+    if (!engineLogTried_) {
+        engineLogTried_ = true;
+        const auto dir = juce::File(juce::String(AppPaths::dataDirectory())).getChildFile("logs");
+        if (dir.createDirectory()) {
+            logs::pruneOldLogs(dir, "engine-*.log", 4);
+            const auto file =
+                dir.getChildFile("engine-" + juce::Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S") + ".log");
+            auto stream = std::make_unique<juce::FileOutputStream>(file);
+            if (stream->openedOk()) engineLog_ = std::move(stream);
+        }
+    }
+    if (engineLog_ == nullptr || engineLogBytes_ > kMaxBytes) return;
+    const auto text = juce::Time::getCurrentTime().formatted("%H:%M:%S ") + line + "\n";
+    engineLogBytes_ += static_cast<juce::int64>(text.getNumBytesAsUTF8());
+    engineLog_->writeText(text, false, false, nullptr);
+    if (engineLogBytes_ > kMaxBytes) engineLog_->writeText("(log full - further engine output is not kept)\n", false, false, nullptr);
+    engineLog_->flush();
 }
 
 juce::StringArray PythonServiceManager::getRecentLogLines() const
@@ -547,7 +588,7 @@ juce::StringArray PythonServiceManager::getRecentLogLines() const
     return out;
 }
 
-void PythonServiceManager::writeCrashCapture()
+void PythonServiceManager::writeCrashCapture(const juce::String& how)
 {
     // Persist the tail of the service log so a crash that happened while the
     // user wasn't looking is still diagnosable (spec §9.4).
@@ -561,6 +602,7 @@ void PythonServiceManager::writeCrashCapture()
     juce::String content;
     content << "Khensu local service exited unexpectedly at " << juce::Time::getCurrentTime().toString(true, true)
             << "\n"
+            << "How: " << how << "\n"
             << "Last " << juce::String((int)kMaxLogLines) << " stdout lines:\n\n";
     for (const auto& l : getRecentLogLines())
         content << l << "\n";

@@ -38,4 +38,9 @@ void pinPluginModuleForProcessLifetime() noexcept
 #endif
 }
 
+bool isPluginModulePinned() noexcept
+{
+    return pinned.load();
+}
+
 } // namespace khensu

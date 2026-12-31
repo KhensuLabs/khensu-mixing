@@ -7,6 +7,7 @@
 #include "../shared/SessionAudioPaths.h"
 #include "TakesBin.h"
 #include <khensu/ipc/HttpServiceBridge.h>
+#include <khensu/ipc/generated/ApiSchema.h>
 
 namespace khensu {
 
@@ -156,7 +157,7 @@ void TakeAlignmentPanel::run()
     // Decodes, aligns and renders up to 8 takes: the long pool (UIX-14).
     controller_.runLongInBackground([self, &work = controller_, body, sessionId] {
         ipc::HttpServiceBridge bridge(ipc::HttpServiceBridge::kDefaultBaseUrl, 300000);
-        auto result = bridge.postAnalyzeJson("/analyze/align_takes", body);
+        auto result = bridge.postAnalyzeJson(khensu::api::routes::post_analyze_align_takes.path, body);
         postIfCurrent(self, work, [result, sessionId](TakeAlignmentPanel& panel) {
             if (result.is_err()) {
                 panel.statusLabel_.setText(TRANS("Alignment failed: ") + serviceErrorLine(result.error()),

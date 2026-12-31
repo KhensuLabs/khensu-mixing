@@ -99,10 +99,12 @@ def vintage_eq(shape: str, sr: float, frequency_hz: float, q: float,
                gain_db: float) -> tuple[float, float, float, float, float]:
     """juce::dsp::IIR::Coefficients makePeakFilter / makeLowShelf / makeHighShelf
     (what pedalboard's PeakFilter / LowShelfFilter / HighShelfFilter run)."""
-    if gain_db == 0.0:
+    if gain_db == 0.0 or sr <= 0:
         return (1.0, 0.0, 0.0, 0.0, 0.0)
+    f0 = min(max(float(frequency_hz), 2.0), sr * 0.45)
+    q = max(float(q), 1e-3)
     A = math.sqrt(max(0.0, 10.0 ** (gain_db / 20.0)))
-    omega = 2.0 * math.pi * max(float(frequency_hz), 2.0) / sr
+    omega = 2.0 * math.pi * f0 / sr
     if shape == "peak":
         alpha = math.sin(omega) / (q * 2.0)
         c2 = -2.0 * math.cos(omega)

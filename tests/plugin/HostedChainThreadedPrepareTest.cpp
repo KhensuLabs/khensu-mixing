@@ -258,11 +258,13 @@ TEST_CASE("A manager destroyed with an engine-thread prepare queued is never cal
     CHECK(destroyed.load() == 1);
 }
 
-TEST_CASE("Hosted state is captured from a host worker thread without holding the chain lock (CRIT-01)",
+TEST_CASE("Hosted state is captured from a host worker thread without holding the chain lock (CRIT-01, Audit L-1)",
           "[plugin][hosted][crit01]")
 {
     // getStateInformation of a VST3 instance takes the MessageManagerLock too;
-    // a host saving from a worker thread must not hold the control lock there.
+    // a host saving from a worker thread returns the message-thread cache
+    // immediately without calling hosted getStateInformation off-thread or
+    // stalling message-thread control-lock callers.
     juce::ScopedJuceInitialiser_GUI juceInit;
     HostedPluginChainManager manager;
     manager.prepareToPlay(48000.0, 256, 2);
@@ -270,24 +272,17 @@ TEST_CASE("Hosted state is captured from a host worker thread without holding th
     auto* raw = slow.get();
     manager.addPluginInstance(std::move(slow), "Slow");
 
-    std::atomic<bool> saved{false};
-    std::thread saver([&] {
-        juce::ignoreUnused(manager.captureState());
-        saved.store(true);
-    });
-    while (!raw->insideState.load() && !saved.load()) std::this_thread::yield();
-
-    // While the hosted plugin serialises, message-thread calls that take the
-    // control lock return at once.
     const auto start = std::chrono::steady_clock::now();
+    std::vector<HostedPluginChainManager::PersistedSlot> offThread;
+    std::thread saver([&] { offThread = manager.captureState(); });
     juce::ignoreUnused(manager.getNumPlugins(), manager.getSlotInfo());
     manager.reap();
+    saver.join();
     const auto elapsedMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-    const bool stillSaving = raw->insideState.load();
-    saver.join();
 
-    INFO("message-thread calls took " << elapsedMs << " ms");
-    CHECK(stillSaving);
+    INFO("off-thread capture + message-thread calls took " << elapsedMs << " ms");
+    REQUIRE(offThread.size() == 1);
+    CHECK_FALSE(raw->insideState.load());
     CHECK(elapsedMs < 150);
 }

@@ -43,6 +43,7 @@ from typing import NoReturn
 from fastapi import HTTPException
 
 from khensu_services.common.audio_limits import (
+    AudioTooShortError,
     AudioInputLimitError,
     AudioInputProbeError,
     validate_audio_decode_budget,
@@ -84,6 +85,11 @@ def online_disabled(detail: str, *, cause: BaseException | None = None) -> NoRet
 
 def forbidden_path(detail: str, *, cause: BaseException | None = None) -> NoReturn:
     """403 for an output path outside the allowed roots (or one that is not allowed there)."""
+    _raise(403, detail, cause)
+
+
+def forbidden(detail: str, *, cause: BaseException | None = None) -> NoReturn:
+    """403 for an action the user's settings do not allow (not a path)."""
     _raise(403, detail, cause)
 
 
@@ -210,6 +216,9 @@ def check_decode_budget(path: str) -> None:
         validate_audio_decode_budget(path)
     except AudioInputLimitError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except AudioTooShortError as exc:
+        # Says why: the file is audio, there is just nothing in it to measure.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except AudioInputProbeError as exc:
         raise HTTPException(status_code=422, detail=f"Invalid audio file: {path}") from exc
 

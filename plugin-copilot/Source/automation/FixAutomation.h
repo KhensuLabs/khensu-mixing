@@ -1,8 +1,10 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <atomic>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -50,10 +52,48 @@ class IGestureSink {
     virtual void endGesture(const std::string& paramId) = 0;
 };
 
+/// Carries the writer's gestures from the audio thread to the message thread
+/// (AUD-PLUG-001). A VST3 host drops beginEdit/endEdit from any other thread,
+/// so a Touch or Latch pass would never start or never release. Each lane has
+/// one slot holding its newest value and a counter that is odd while its
+/// gesture is open; deliver() brings the host to that state. Nothing queues,
+/// so nothing overflows when the message thread is busy: the values in
+/// between are skipped, a begin or an end never is.
+class GestureMailbox final : public IGestureSink {
+  public:
+    /// Message thread, while the audio thread cannot call the sink methods
+    /// (the caller holds its lock) and after deliver() closed the last curve.
+    void prepare(const FixCurve& curve);
+
+    // Audio thread: no allocation, no lock.
+    bool beginGesture(const std::string& paramId) override;
+    void setValue(const std::string& paramId, float plainValue) override;
+    void endGesture(const std::string& paramId) override;
+
+    /// Message thread. True while a gesture is open in the host.
+    bool deliver(IGestureSink& host);
+
+  private:
+    struct Slot {
+        std::atomic<unsigned> edge{0}; ///< +1 on begin and on end: odd = open
+        std::atomic<float> value{0.0f};
+        /// Audio thread only: begun, but not published until it has a value.
+        bool beginning = false;
+        // Message thread only.
+        unsigned seen = 0;
+        float sent = 0.0f;
+        bool sentAny = false;
+    };
+    Slot* find(const std::string& paramId) const noexcept;
+
+    std::vector<std::string> ids_;
+    std::unique_ptr<Slot[]> slots_;
+};
+
 /// Plays a FixCurve onto the plugin's parameters while the host plays
 /// through its time span, inside change gestures, so a host whose automation
 /// is in write / touch / latch mode records it (CE-DAW-4). Pure logic: the
-/// caller drives tick() from the message thread with the host position.
+/// caller drives tick() from each audio block with the host position.
 class FixAutomationWriter {
   public:
     enum class State { Idle, Armed, Writing, Finished };
@@ -62,13 +102,14 @@ class FixAutomationWriter {
     void arm(FixCurve curve, IGestureSink& sink);
     /// Ends any open gesture and returns to Idle.
     void cancel(IGestureSink& sink);
-    /// THREAD_CONTEXT(UIThread). One step at host time `hostTimeSec`.
+    /// Called once per valid host audio block. A backward timeline jump closes
+    /// the current gestures and re-arms the curve for a loop or seek.
     void tick(double hostTimeSec, bool isPlaying, IGestureSink& sink);
 
-    State state() const noexcept { return state_; }
+    State state() const noexcept { return state_.load(std::memory_order_acquire); }
     const FixCurve& curve() const noexcept { return curve_; }
     /// 0..1 through the curve's span during Writing.
-    double progress() const noexcept { return progress_; }
+    double progress() const noexcept { return progress_.load(std::memory_order_relaxed); }
     /// Value changes sent to the sink since arm().
     int valuesWritten() const noexcept { return valuesWritten_; }
 
@@ -80,11 +121,13 @@ class FixAutomationWriter {
     void writeAt(double timeSec, IGestureSink& sink);
 
     FixCurve curve_;
-    State state_ = State::Idle;
+    std::atomic<State> state_{State::Idle};
     std::vector<bool> open_;
     std::vector<float> lastSent_;
-    double progress_ = 0.0;
+    std::atomic<double> progress_{0.0};
     int valuesWritten_ = 0;
+    double lastHostTimeSec_ = 0.0;
+    bool haveLastHostTime_ = false;
 };
 
 } // namespace khensu::automation

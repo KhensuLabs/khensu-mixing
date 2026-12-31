@@ -17,6 +17,7 @@ class ServiceHealthWidget final : public juce::Button, private juce::Timer {
     ~ServiceHealthWidget() override { stopTimer(); }
 
     std::function<SidebarComponent::PythonStatus()> getStatus;
+    std::function<bool()> isBusy; ///< running but occupied (AUD-CONC-001)
     std::function<void()> onRestartRequested;
     std::function<void()> onCopyLogsRequested;
     std::function<void()> onDiagnoseRequested;
@@ -54,8 +55,9 @@ class ServiceHealthWidget final : public juce::Button, private juce::Timer {
         juce::Colour dotCol = KhensuTheme::textTertiary;
         // UX-7: the sidebar's wording, shortened so a header never
         // ellipsizes it (UX2-3); the full line is the tooltip.
-        const juce::String labelText = service_status::shortStateLine(status);
-        if (const auto tip = service_status::stateLine(status); getTooltip() != tip) setTooltip(tip);
+        const bool busy = isBusy && isBusy();
+        const juce::String labelText = service_status::shortStateLine(status, busy);
+        if (const auto tip = service_status::stateLine(status, 0, busy); getTooltip() != tip) setTooltip(tip);
 
         if (status == SidebarComponent::PythonStatus::Running)
             dotCol = KhensuTheme::accentTeal;
@@ -84,6 +86,8 @@ class ServiceHealthWidget final : public juce::Button, private juce::Timer {
         for (auto s : {SidebarComponent::PythonStatus::Running, SidebarComponent::PythonStatus::Starting,
                        SidebarComponent::PythonStatus::GaveUp, SidebarComponent::PythonStatus::Stopped})
             w = juce::jmax(w, juce::GlyphArrangement::getStringWidthInt(labelFont(), service_status::shortStateLine(s)));
+        w = juce::jmax(w, juce::GlyphArrangement::getStringWidthInt(
+                              labelFont(), service_status::shortStateLine(SidebarComponent::PythonStatus::Running, true)));
         return w + 16 + 8;
     }
 
@@ -95,12 +99,15 @@ class ServiceHealthWidget final : public juce::Button, private juce::Timer {
     {
         if (!isShowing()) return;
         const auto status = getStatus ? getStatus() : SidebarComponent::PythonStatus::Stopped;
-        if (painted_ && status == lastStatus_) return;
+        const bool busy = isBusy && isBusy();
+        if (painted_ && status == lastStatus_ && busy == lastBusy_) return;
         painted_ = true;
         lastStatus_ = status;
+        lastBusy_ = busy;
         repaint();
     }
     SidebarComponent::PythonStatus lastStatus_ = SidebarComponent::PythonStatus::Stopped;
+    bool lastBusy_ = false;
     bool painted_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ServiceHealthWidget)

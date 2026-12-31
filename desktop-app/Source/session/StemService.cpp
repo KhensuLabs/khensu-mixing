@@ -2,6 +2,7 @@
 // Moved from AppController_Render.cpp / AppController_Session.cpp /
 // AppController.cpp (ENG-1 stage C3); behaviour unchanged.
 #include "StemService.h"
+#include "../ui/shared/RenderPaths.h" // generated_files
 #include "KeyedListeners.h"
 #include "SessionService.h"
 #include "../BackgroundReadKey.h"
@@ -74,11 +75,21 @@ juce::File StemService::getStemsDirectory() const
     // stems act as a cache, not one folder per day.
     juce::File newest;
     for (const auto& d : parent.findChildFiles(juce::File::findDirectories, false, "AMAS_*_" + safe)) {
-        if (d.getFileName().endsWith("_" + safe) &&
+        // An emptied folder is not a cache: reusing it would put new stems
+        // back beside the song (AUD-UI-001).
+        if (d.getFileName().endsWith("_" + safe) && d.getNumberOfChildFiles(juce::File::findFiles, "*.wav") > 0 &&
             (!newest.exists() || d.getLastModificationTime() > newest.getLastModificationTime()))
             newest = d;
     }
     if (newest.exists()) return remember(newest);
+
+    // AUD-UI-001: new stems go to the song's folder in the Khensu files
+    // folder, not beside the song (unless Settings says beside).
+    if (generated_files::mode() == generated_files::Mode::Folder) {
+        if (generated_files::isInside(audioFile)) // a render opened as a song: its own stems, not the original's
+            return remember(parent.getChildFile(audioFile.getFileNameWithoutExtension() + "_stems"));
+        return remember(generated_files::folderFor(audioFile).getChildFile("stems"));
+    }
 
     const auto t = juce::Time::getCurrentTime();
     return remember(parent.getChildFile("AMAS_" + juce::String(t.getMonth() + 1) + "_" +

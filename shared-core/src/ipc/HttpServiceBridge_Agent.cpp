@@ -56,6 +56,24 @@ void AgentApi::cancelAgentMixJob(const juce::String& jobId)
     postIgnoringResult("/agent/mix/" + jobId + "/cancel");
 }
 
+khensu::Result<juce::var, BridgeError> AgentApi::runAutopilot(const AutopilotOptions& options)
+{
+    juce::DynamicObject::Ptr o = new juce::DynamicObject();
+    o->setProperty(apif::AutopilotRunRequest::level, options.level);
+    if (options.filePath.isNotEmpty()) o->setProperty(apif::AutopilotRunRequest::file_path, options.filePath);
+    if (options.sessionId.isNotEmpty()) o->setProperty(apif::AutopilotRunRequest::session_id, options.sessionId);
+    if (options.planId.isNotEmpty()) o->setProperty(apif::AutopilotRunRequest::plan_id, options.planId);
+    o->setProperty(apif::AutopilotRunRequest::confirmed, options.confirmed);
+    // Measures a whole track, or listens to the mixer and writes to it.
+    return postJson(khensu::api::routes::post_daw_autopilot_run.path, juce::var(o.get()),
+                    slowRouteOptions(timeout_ms_));
+}
+
+khensu::Result<juce::var, BridgeError> AgentApi::autopilotLevels()
+{
+    return getJson(khensu::api::routes::get_daw_autopilot_levels.path, detailOptions());
+}
+
 khensu::Result<juce::var, BridgeError> AgentApi::listAgentSessions(int limit)
 {
     return getJson(juce::String(khensu::api::routes::get_agent_sessions.path) + "?limit=" +

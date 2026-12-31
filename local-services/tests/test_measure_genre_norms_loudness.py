@@ -102,8 +102,13 @@ def test_shipped_evidence_has_side_effects_in_the_parsed_shape():
     effects = [s for e in ev["findings"].values() for s in (e.get("fix") or {}).get("side_effects", [])]
     assert effects
     for s in effects:
-        assert set(s) == {"code", "rate", "tracks", "peak_guard_share"}
+        # `on_clean_share` was added as an optional calibration detail; older
+        # readers intentionally ignore unknown side-effect metrics.
+        assert {"code", "rate", "tracks", "peak_guard_share"} <= set(s)
+        assert set(s) <= {"code", "rate", "tracks", "peak_guard_share", "on_clean_share"}
         assert 0.0 < s["rate"] <= 1.0 and s["tracks"] >= 1 and 0.0 <= s["peak_guard_share"] <= 1.0
+        if "on_clean_share" in s:
+            assert 0.0 <= s["on_clean_share"] <= 1.0
 
 
 # --- FN2-1: one row per song, hand-set baselines, the LRA / crest regrade ----

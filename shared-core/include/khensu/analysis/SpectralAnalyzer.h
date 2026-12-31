@@ -113,6 +113,21 @@ class SpectralAnalyzer {
     /// Running sum of per-frame (librosa-style) centroids over the Mid frames.
     double m_centroidSum = 0.0;
 
+    // ---- Tilt at high sample rates (AUD-DSP-001) ----
+    // The tilt fits octave bands from 31.5 Hz up. kFftSize bins are ~11 Hz
+    // wide at 44.1/48 kHz but 23 Hz at 96 kHz and 47 Hz at 192 kHz, where the
+    // bottom octave had one bin or none and dropped out of the fit, so the
+    // same audio read a different tilt. Above ~50 kHz a second, longer
+    // transform of the mono mix keeps the bins at ~11 Hz for the tilt alone;
+    // everything else, and every file at 44.1/48 kHz, is measured as before.
+    int m_tiltFftSize = 0; ///< 0: the kFftSize spectrum is fine enough
+    std::unique_ptr<juce::dsp::FFT> m_tiltFft;
+    std::vector<float> m_tiltWindow, m_tiltBuf, m_tiltWork;
+    std::vector<double> m_tiltMagSumSq;
+    int m_tiltWritePos = 0;
+    int m_tiltFrameCount = 0;
+    void processTiltFrame();
+
     /// Window `frame` (kFftSize samples) with `window`, transform it in `work`
     /// (2*kFftSize floats) and add the one-sided |X|^2 into `target`. Returns
     /// the frame's magnitude-weighted centroid in bin units (0 when silent).

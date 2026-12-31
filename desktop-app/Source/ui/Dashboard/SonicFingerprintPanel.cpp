@@ -35,7 +35,7 @@ SonicFingerprintPanel::SonicFingerprintPanel(IAppController& c)
         orbit_.flyToTrajectory();
         orbitModeToggle_.setToggleState(orbit_.isRenderHistoryMode(), juce::dontSendNotification);
     };
-    flyResetButton_.setTooltip(TRANS("Back to the whole space, centred on the reference target."));
+    flyResetButton_.setTooltip(TRANS("Back to the whole space, centered on the reference target."));
     flyResetButton_.onClick = [this] { orbit_.resetView(); };
     for (auto* b : {&flyGenreButton_, &flyTrajectoryButton_, &flyResetButton_})
         addAndMakeVisible(*b);

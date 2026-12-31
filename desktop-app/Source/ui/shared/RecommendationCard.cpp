@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/shared/RecommendationCard.cpp
 #include "RecommendationCard.h"
+#include "../../JsonSchemaKeys.h"
 #include "KhensuTheme.h"
 #include "KhensuLookAndFeel.h"
 #include "FindingCalibrationCache.h"
@@ -146,15 +147,15 @@ void RecommendationCard::setupSliders()
     qLabel_.setVisible(false);
 
     freqSlider_.onValueChange = [this]() {
-        rec_.suggested_parameters["eq_freq_hz"] = (float)freqSlider_.getValue();
+        rec_.suggested_parameters[khensu::json_keys::params::eq_freq_hz] = (float)freqSlider_.getValue();
         repaint();
     };
     gainSlider_.onValueChange = [this]() {
-        rec_.suggested_parameters["eq_gain_db"] = (float)gainSlider_.getValue();
+        rec_.suggested_parameters[khensu::json_keys::params::eq_gain_db] = (float)gainSlider_.getValue();
         repaint();
     };
     qSlider_.onValueChange = [this]() {
-        rec_.suggested_parameters["eq_q"] = (float)qSlider_.getValue();
+        rec_.suggested_parameters[khensu::json_keys::params::eq_q] = (float)qSlider_.getValue();
         repaint();
     };
 }

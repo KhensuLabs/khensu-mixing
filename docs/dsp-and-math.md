@@ -95,7 +95,12 @@ holds through the file, not in one passage.
 **Octave bands.** Energy in ten octave bands up to 20 kHz (RMS per band, dB).
 
 **Spectral tilt** is the least-squares slope, in dB per octave, of octave-band
-energy against log2(frequency) - independent of the sample rate.
+energy against log2(frequency) - independent of the sample rate. The native
+analyzer's 4096-point FFT has 11 Hz bins at 44.1/48 kHz but 23 Hz at 96 kHz and
+47 Hz at 192 kHz, too coarse for the 31.5 Hz octave, so at higher rates the
+tilt is fitted on a second, longer FFT (8192 points at 88.2/96 kHz, 16384 at
+176.4/192 kHz) that keeps the bins at 12 Hz or finer. The same audio reads the
+same tilt within 0.2 dB/octave at 44.1, 96 and 192 kHz.
 
 **Spectral centroid** is the power-weighted mean frequency. Brightness errors
 are measured in **octaves**, because pitch and brightness are heard as ratios:
@@ -119,16 +124,36 @@ The same width definition is used in C++ and Python. **Mono compatibility**
 is the per-band loss when L and R are summed to mono. Long signals are
 measured in chunks so the memory stays bounded.
 
+**A dead channel.** A stereo file with signal on one side only measures
+width 1 by this definition. When one channel carries signal (mean square of
+1e-6 or more) and the other less than a millionth of it (60 dB down), the
+native pass marks which channel is silent, and the width, phase and
+mono-compatibility findings are replaced by one **channel silent** finding;
+pan balance reports the same once instead of a lean per band.
+
 ## 5. Music: key, meter, harmony, structure
 
 - **Key.** Chroma correlated against Krumhansl-Kessler or Temperley key
   profiles (chosen by genre). Confidence is the margin between the best and
   the runner-up key. Tuning is the circular mean of pitch deviations in cents,
   and notes are spelled in the detected key.
+- **Tuning reference.** The offset of the spectral peaks from the 12-tone
+  grid, as a concert-A frequency. Its **confidence** is the peaks' agreement:
+  the resultant length of their offsets on the one-semitone circle (noise
+  0.01, a pure triad 0.99, 14 finished songs 0.02 to 0.47), scaled so 0.20 is
+  full confidence, times the share of frames that carry a pitch. Under an
+  agreement of 0.05, or with a pitch in fewer than 35 % of frames (a click
+  track), the result is "No stable pitch found" and A=440 is assumed.
 - **Tempo and meter.** Beat tracking on an onset-strength envelope; the meter
   (4/4, 3/4, 6/8) from accent periodicity and bar-level self-similarity, with
   the downbeat. Tempo matches are octave-folded (a half- or double-time reading
-  is the same tempo).
+  is the same tempo). **Tempo confidence** is the regularity of the beat
+  spacing times a beat-strength term: the onset envelope at the tracked beats
+  over its mean. The tracker lays an even grid over anything, so spacing
+  alone gave noise 0.95; noise measures 3.8 to 5.8 on the strength ratio and
+  finished songs 7.1 to 19.5, and the term runs from 0 at 6 to 1 at 8. With
+  a confidence of 0, no tempo or a silent file, the heuristic genre is left
+  empty instead of guessed from the tempo band.
 - **Chords.** Beat-synchronous chroma matched to chord templates with
   temporal smoothing and an explicit "no chord"; shown with Roman numerals and
   Camelot codes relative to the key.
@@ -249,6 +274,41 @@ An album's tonal fingerprint is each track's long-term band shape (its own
 mean removed) minus the album's mean shape. Stereo width per octave is
 2 S^2 / (M^2 + S^2) of that octave's mid and side power.
 
+### Album, EP and LP order: guidance, not rules
+
+**Planned (TODO.md ML-11); the app does not judge song order today.** This is
+the knowledge the feature starts from. The artist's order wins. An order that
+goes against everything below can be the right one.
+
+What the research says, and how far it goes:
+
+| Finding | Source | Limit |
+|---|---|---|
+| Songs with higher valence, energy and loudness sit nearer the start more often | [51,010 released albums](https://arxiv.org/abs/2408.04383) of 6 to 16 songs | A small average lean. It describes what was released, not what listeners prefer |
+| Energy and valence tend to go up and down from song to song | The same albums | Direction only, not how big the step should be |
+| Professionals agree most about the opener, less about the rest | [130 professionals](https://doi.org/10.1371/journal.pone.0316963) | Small effects; five-song sets of jazz and classical clips |
+| Neighbours' tempos were no closer than chance | The same study | Says nothing against matching key or tempo when it suits the songs |
+
+How to use it:
+
+1. **Start with intent.** Ask what the set should do: grab at once, tell a
+   story, build, or play like a concert. A concept album, a live set or a
+   continuous mix can ignore the rest.
+2. **Describe before advising.** Show the energy and mood path, the opener, the
+   seams and the closer of the current order, without a grade.
+3. **Offer, with reasons.** Give a few alternatives, each with what it gains and
+   what it gives up. "Keep your order" is always one of them.
+4. **Weigh lightly.** The opener gets the most attention. The early-energy lean
+   and key or tempo matching only separate orders that are otherwise close.
+5. **Listen to the seams.** The ear decides at each join; set every gap by the
+   mood on both sides, not by a fixed number of seconds.
+6. **Never turn it into a fault.** No finding, no severity, no lower readiness
+   because of order. If the user keeps an order, stop suggesting against it.
+
+On a short EP there are few songs and the averages say even less, so intent and
+the seams matter most. No claim that a suggested order is better is made until
+it beats real, random and "loudest first" orders in a test (TODO.md ML-13).
+
 ## 7. From measurement to finding
 
 **Severity (0-100)** is the distance from the target over a fixed full scale
@@ -273,6 +333,11 @@ severity = clamp( 100 · |measured - threshold| / full_scale, 0, 100 )
 A fixed scale means 1 dB over a -11 LUFS ceiling is exactly as severe as
 1 dB over a -23 LUFS one - severity is never divided by the threshold.
 Severity bands: red = severe, amber = moderate, blue = minor, green = strength.
+
+**Nothing to analyse.** Before any rule runs, the engine checks that there is
+something to judge: a file shorter than 0.4 s (one BS.1770 loudness block) or
+at the -70 LUFS gate gets a single "nothing to analyse" finding with no fix,
+instead of tone, dynamics and low-end findings computed from zeros.
 
 **Evidence per finding.** Each finding carries its measurement, threshold,
 source and confidence basis, and - measured on a corpus of released tracks -
@@ -429,10 +494,14 @@ separate stage and is never cancelled.
 **Master guard rails.** On a master an EQ move stays within +/-4 dB and no
 band is narrower than Q 1.5 (RBJ / matched Q: centre over the bandwidth
 between the half-gain points, so Q is clamped to at most 1.5; a dynamic
-band's Q is left alone). Nothing in a session says mix or master, so the
-caller decides: the plugin when its Mix-hub role is "Mix bus"
-(`mixerchain::FixTarget`), the service's `/copilot/reference_chain` and
-`/render/fit_chain` with `master: true`, and the mastering agent always.
+band's Q is left alone). The target is `mixerchain::FixTarget`. In the
+desktop it comes from the session (`Session::is_master_material()`): a
+session of stereo files is a master and a multitrack session a mix, unless
+the target setup says otherwise ("A mix in progress" / "A finished master").
+Every one-click fix, Fix all safe, the spectrum's fix preview and the
+headless CLI pass it (`IRenders::fixTarget()`). The plugin uses Master when
+its Mix-hub role is "Mix bus"; the service's `/copilot/reference_chain` and
+`/render/fit_chain` take `master: true`; the mastering agent always does.
 
 **Artifact fixes.** A steady DC offset renders a 20 Hz high-pass.
 A high noise floor renders the service's spectral denoiser: each FFT bin's
@@ -444,7 +513,9 @@ over neighbouring bins and released slowly over time. Clipping stays advice:
 a declipper's result cannot be checked against the lost original.
 
 **Loudness fixes** compute the gain to the genre target, limited by the
-headroom the true-peak ceiling leaves.
+headroom the true-peak ceiling leaves. With less than 0.05 dB of headroom
+there is no boost to render: the "too quiet" finding is advice only ("Control
+peaks first..."), with no Fix button.
 
 **Renders stack.** A fix renders from the current version (the accepted
 render, or the original), so fixes build on each other in a render tree.
@@ -594,7 +665,7 @@ sides:
 | Exciter | zero-phase high-passed band, g_curve(drive (b + even b^2)) (the saturation curve library, classic = tanh), high-passed again, scaled to the band's whole-signal RMS (a profile pass; not with auto_gain 0) and mixed in |
 | BassMonoMaker | the mid's zero-phase low band plus each side's zero-phase high band |
 | NoiseGate | pedalboard's (JUCE's): 50 ms RMS ballistics, then attack / release, gain (env / T)^(R - 1) below T |
-| UpwardExpander (T3-A) | linked peak detector (optional 2nd-order detector high-pass), attack / release envelope e (defaults 1 / 100 ms); with over = 20 log10 e - T, knee W and ratio R > 1 (default 1.3, clamp 1..2) the gain is 0 below the knee, (R - 1)(over + W/2)^2 / (2W) in it and (R - 1) over above it (output level T + R (over)), capped at max_gain_db; auto_gain 1 scales the output to the input's whole-signal power (a profile pass natively), so it is never louder. Ratio 1 is an exact bypass |
+| UpwardExpander (T3-A) | linked peak detector (optional 2nd-order detector high-pass), attack / release envelope e (defaults 1 / 100 ms); with over = 20 log10 e - T, knee W and ratio R > 1 (default 1.3, clamp 1..3) the gain is 0 below the knee, (R - 1)(over + W/2)^2 / (2W) in it and (R - 1) over above it (output level T + R (over)), capped at max_gain_db; auto_gain 1 scales the output to the input's whole-signal power (a profile pass natively), so it is never louder. Ratio 1 is an exact bypass |
 | PhaseRotation (T3-B) | a constant rotation: y = x cos(theta) - H{x} sin(theta), H a linear-phase FIR Hilbert transformer (h[k] = 2 / (pi k) for odd k, Blackman-windowed, k = -M..M, M = sr / 10: accurate from ~20 Hz), the stream odd-extended at its ends, FFT-convolved natively; band_frequency_hz > 20 rotates only the zero-phase 4th-order low band. Angle 0 is an exact bypass |
 
 The zero-phase stages run over chunks with enough real context either side
@@ -606,11 +677,22 @@ The fixtures (77 chains) include a high-shelf DynamicEQ and two keyed ones.
 
 **Over-compression and kick/bass phase (T3-A / T3-B).** The
 over_compressed finding carries an upward-expansion plan
-(`upexp_threshold_db` = true peak - crest / 2, clamped -40..-1 dB;
-`upexp_ratio` 1.4) besides its compressor advice. The fix renders it
-(UpwardExpander, 1 / 100 ms, 80 Hz detector high-pass, level-matched) in
-place of the compressor only with `KHENSU_UPWARD_EXPANSION_FIX=1`, and never
-in Fix all safe: it has not been through the fix check. `sub_bass_phase`
+(`upexp_threshold_db` = true peak - crest, the RMS level, clamped
+-40..-1 dB; `upexp_ratio` 3, the most it may use; `upexp_crest_gain_db` =
+floor - crest + 0.5 dB) besides its compressor advice. The fix renders it
+(UpwardExpander, hard knee, 1 / 10 ms, full-band detector, max gain 24 dB,
+level-matched, `crest_gain_db`) in place of the compressor only with
+`KHENSU_UPWARD_EXPANSION_FIX=1`, and never in Fix all safe. With
+crest_gain_db > 0 the render solves the ratio: the curve is linear in the
+slope, so one detector pass gives the gain of every ratio 1 + 0.05 k up to
+`ratio`, and it takes the least whose crest factor (per channel sample peak
+over RMS, the largest - DynamicsAnalyzer's) rises by crest_gain_db, else
+the one that raises it most. The first version (threshold at true peak -
+crest / 2, 1.4:1, 100 ms) raised the crest of a master pushed 8 dB into a
+limiter by 0.4-1.1 dB against a median gap of 1.5 dB and cleared
+over_compressed itself on 24 of 74 (fix-check `clears_own_rate`; the
+defect's `clears_rate` also asks lra_too_compressed and lufs_too_loud to
+go, which no peak expander does). `sub_bass_phase`
 also reports `best_rotation_degrees`, the constant rotation of the bass that
 makes the 40-150 Hz kick + bass sum loudest - with x the band-limited bass,
 x_hat its Hilbert transform and s the kick, theta* = atan2(-<x_hat, s>,
@@ -691,7 +773,15 @@ finding_evidence.json all come from the render's -1 dBTP output ceiling on
 inputs that already peaked over it, not from the side gain.
 The sub-too-wide finding's render fix is BassMonoMaker at 120 Hz (the
 finding measures 20-100 Hz and the corpus `sub_wide` defect widens below
-120 Hz); its fix-clears rate is not yet measured.
+120 Hz). It cleared 70 of 70 (fullfix), but left stereo_too_narrow on 8.
+On every one the width after the fix is within 0.04 of the defect-free
+original's (TD-14, 2026-11-30): 5 originals are mono or near-mono (width
+0.000-0.026) and 3 are very narrow mixes (0.08-0.12), so the injected
+wide sub was their only stereo and the fix restores the mix as it was.
+The fix does not widen to compensate: a side gain that lands such a
+track on the genre floor is stereo_too_narrow's own fix, not this one's.
+Finding_evidence's side effects carry `on_clean_share`: the share whose
+defect-free original already had the code.
 
 ## 9. Safety gates
 
@@ -752,7 +842,9 @@ use it.
 
 **The fix check.** After a fix, the new version is analysed again and each of
 the original's findings is classed **resolved, improved, unchanged, worse or
-new**, with the measured change; "Hear what changed" loops each region whose
+new**, with the measured change. The number a finding was raised on is read
+from both versions, so the result can be held against its target. "Hear the
+change" loops each region whose
 loudness or tone moved.
 
 ## 11. AI and provenance evidence

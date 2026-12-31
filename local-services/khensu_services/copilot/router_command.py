@@ -327,7 +327,7 @@ def _run_command_job(job_id: str, entry: dict, output_path: str, session_id: str
         return
     from khensu_services.copilot.router_render import (
         PostRenderGuardrailError, RENDER_STATE_BLOCKED, RENDER_STATE_VALIDATED, RenderBlocked,
-        RenderCancelled, _log_applied_event, render_through_pipeline,
+        RenderCall, RenderCancelled, _log_applied_event, render_through_pipeline,
     )
     file_path = entry["file_path"]
     plan = entry["plan"]
@@ -335,7 +335,7 @@ def _run_command_job(job_id: str, entry: dict, output_path: str, session_id: str
         job_update(_command_jobs, job_id, stage="rendering")
         result, guardrail, _validation = render_through_pipeline(
             file_path, output_path,
-            lambda quarantine: nl.render_plan(file_path, quarantine, plan),
+            RenderCall(nl.render_plan, file_path, plan),
             effects=nl.plan_effects(plan), graph=None,
             should_cancel=lambda: job_cancel_requested(_command_jobs, job_id))
         _log_applied_event("nl_command_applied", session_id, plan_id, output_path,

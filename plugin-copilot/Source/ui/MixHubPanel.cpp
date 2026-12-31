@@ -158,9 +158,8 @@ void MixHubPanel::visibilityChanged()
 
 juce::String MixHubPanel::scopeNote()
 {
-    return TRANS("Shows Copilot instances of this plugin format (VST3, CLAP or ARA) running in this process. "
-                 "Instances of another format, or in hosts that sandbox or bridge plugins into separate "
-                 "processes, are not shown.");
+    return TRANS("Shows Khensu Copilot instances of every format (VST3, CLAP or ARA) running in this host process. "
+                 "Hosts that sandbox or bridge plugins into separate processes show only instances in this process.");
 }
 
 void MixHubPanel::refresh(double nowMs)

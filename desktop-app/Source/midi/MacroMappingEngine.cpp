@@ -1,5 +1,6 @@
 // desktop-app/Source/midi/MacroMappingEngine.cpp
 #include "MacroMappingEngine.h"
+#include "../JsonSchemaKeys.h"
 #include <algorithm>
 #include <cmath>
 
@@ -162,19 +163,19 @@ int MacroMappingEngine::fromVar(const juce::var& v)
     int loaded = 0;
     if (auto* arr = v.getArray()) {
         for (const auto& row : *arr) {
-            const auto type = sourceTypeFromName(row["type"].toString());
+            const auto type = sourceTypeFromName(row[khensu::json_keys::midi::type].toString());
             if (!type) continue;
             Mapping m;
             m.source.type = *type;
-            m.source.channel = juce::jlimit(-1, 15, static_cast<int>(row["channel"]));
-            m.source.number = juce::jlimit(0, 127, static_cast<int>(row["number"]));
-            m.source.oscAddress = row["osc_address"].toString();
+            m.source.channel = juce::jlimit(-1, 15, static_cast<int>(row[khensu::json_keys::midi::channel]));
+            m.source.number = juce::jlimit(0, 127, static_cast<int>(row[khensu::json_keys::midi::number]));
+            m.source.oscAddress = row[khensu::json_keys::midi::osc_address].toString();
             if (m.source.type == SourceType::Osc && !m.source.oscAddress.startsWith("/")) continue;
-            m.target = row["target"].toString();
-            m.minValue = row.hasProperty("min") ? static_cast<double>(row["min"]) : 0.0;
-            m.maxValue = row.hasProperty("max") ? static_cast<double>(row["max"]) : 100.0;
-            m.curve = curveFromName(row["curve"].toString());
-            m.invert = static_cast<bool>(row["invert"]);
+            m.target = row[khensu::json_keys::midi::target].toString();
+            m.minValue = row.hasProperty("min") ? static_cast<double>(row[khensu::json_keys::midi::min]) : 0.0;
+            m.maxValue = row.hasProperty("max") ? static_cast<double>(row[khensu::json_keys::midi::max]) : 100.0;
+            m.curve = curveFromName(row[khensu::json_keys::midi::curve].toString());
+            m.invert = static_cast<bool>(row[khensu::json_keys::midi::invert]);
             if (setMapping(m)) ++loaded;
         }
     }

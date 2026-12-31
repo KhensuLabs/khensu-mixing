@@ -257,21 +257,26 @@ TEST_CASE("AnalysisController: the fix check asks only for what a finding reads,
     khensu::GenreDatabase genres;
 
     // The shipped fix-check calls: an advanced job without the extras, no
-    // chords or reference, the scans sent with the deep job.
+    // chords or reference.
     const auto shipped = khensu::AnalysisServiceCalls::fixCheck();
-    CHECK(shipped.scansWithDeep);
     CHECK_FALSE(shipped.chords);
     CHECK_FALSE(shipped.reference);
     CHECK(shipped.deep);
 
-    // The same shape over a fake engine: the deep job waits until the
-    // sections, drum and trust scans have all been asked for.
+    // The same shape over a fake engine: the deep job reports its first
+    // finished stage, then waits until the sections, drum and trust scans
+    // have all been asked for.
     std::atomic<int> scansAsked{0};
-    std::atomic<bool> deepSawScans{false};
+    std::atomic<bool> deepSawScans{false}, sentEarly{false};
     khensu::AnalysisServiceCalls c;
     c.available = [] { return true; };
-    c.scansWithDeep = true;
-    c.deep = [&](const std::string&, const khensu::DeepAnalysisJobHooks&) {
+    c.deep = [&](const std::string&, const khensu::DeepAnalysisJobHooks& hooks) {
+        // Stage 0: the engine is still loading its libraries. Nothing yet.
+        hooks.onProgress(0, 10);
+        juce::Thread::sleep(50);
+        sentEarly = scansAsked.load() != 0;
+        hooks.onProgress(1, 10);
+        hooks.onProgress(2, 10); // once, however many stages follow
         const auto deadline = juce::Time::currentTimeMillis() + 5000;
         while (scansAsked.load() < 3 && juce::Time::currentTimeMillis() < deadline)
             juce::Thread::sleep(2);
@@ -303,6 +308,7 @@ TEST_CASE("AnalysisController: the fix check asks only for what a finding reads,
         done = true;
     });
     REQUIRE(pumpUntil([&] { return done; }));
+    CHECK_FALSE(sentEarly.load());
     CHECK(deepSawScans.load());
     CHECK(scansAsked.load() == 3);
     CHECK_FALSE(final.analysis_failed);
@@ -330,6 +336,38 @@ khensu::AnalysisServiceCalls quietEngine()
     return c;
 }
 } // namespace
+
+TEST_CASE("AnalysisController: a replaced run does not wait for the scans it sent (AUD-PERF-001)",
+          "[analysiscontroller][perf1]")
+{
+    using khensu::Result;
+    using Error = khensu::ipc::BridgeError;
+    TempTrack track;
+    khensu::GenreDatabase genres;
+    // Shared, because the first run's scan outlives this test's scope.
+    struct Gate {
+        juce::WaitableEvent release{true};
+        std::atomic<int> sections{0};
+    };
+    auto gate = std::make_shared<Gate>();
+    auto c = quietEngine();
+    c.deep = [](const std::string&, const khensu::DeepAnalysisJobHooks& hooks) {
+        hooks.onProgress(1, 10);
+        return khensu::DeepAnalysisJobResult{};
+    };
+    c.sections = [gate](const std::string&) {
+        if (++gate->sections == 1) gate->release.wait(10000); // the first song's scan is slow
+        return Result<khensu::SectionAnalysis, Error>::err(Error{Error::Kind::HttpError, "none", 422});
+    };
+    AnalysisController controller{genres, nullptr, c};
+    bool firstDone = false, secondDone = false;
+    controller.analyzeSession(track.session("s1"), [&](const AnalysisResult& r) { firstDone |= !r.is_partial; });
+    REQUIRE(pumpUntil([&] { return gate->sections.load() == 1; }));
+    controller.analyzeSession(track.session("s2"), [&](const AnalysisResult& r) { secondDone |= !r.is_partial; });
+    CHECK(pumpUntil([&] { return secondDone; }, 6000)); // while s1's scan is still out
+    CHECK_FALSE(firstDone);
+    gate->release.signal();
+}
 
 TEST_CASE("AnalysisController: a reopen reuses the stored native pass of an unchanged file (PERF-3)",
           "[analysiscontroller][perf3]")

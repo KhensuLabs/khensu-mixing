@@ -46,6 +46,7 @@ from khensu_services.common.errors import (
     undecodable_audio_cause,
 )
 from khensu_services.common.executors import dsp_executor as _executor
+from khensu_services.common.warm_start import wait_for_heavy_imports
 from khensu_services.common.jobs import (
     JobStore, admit_or_join_or_429, cancel_reply, get_job_or_404, job_begin, job_settle,
     job_update, new_job_id, request_fingerprint, track_future,
@@ -185,7 +186,7 @@ async def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
         not_found(f"File not found: {req.file_path}")
     await _require_audio_decode_budget(req.file_path)
 
-    cache_key = await run_blocking(_analysis_cache_key, req.file_path, req.mode)
+    cache_key = await run_io_blocking(_analysis_cache_key, req.file_path, req.mode)
     # One lookup, not `in` + index: the entry can be evicted between the two.
     cached = await run_io_blocking(_base_get, cache_key)
     if cached is not None:
@@ -231,7 +232,7 @@ async def analyze_start(req: AnalyzeRequest) -> dict:
     fix_check = extended and req.purpose == "fix_check"
     total = _ADVANCED_JOB_STAGES if extended else _QUICK_JOB_STAGES
     job_id = new_job_id()
-    cache_key = await run_blocking(_analysis_cache_key, req.file_path, req.mode)
+    cache_key = await run_io_blocking(_analysis_cache_key, req.file_path, req.mode)
 
     cached_result = None
     cached_base = None
@@ -276,6 +277,9 @@ async def analyze_start(req: AnalyzeRequest) -> dict:
         # import can take minutes, and the app gives a job that has not
         # reached stage 1 a longer allowance than its stall deadline (TD-15).
         cb("loading_analyzers", 0, total)
+        # The start request did not wait for the warm-start imports
+        # (AUD-FEAT-001); this worker does, so they still happen on one thread.
+        wait_for_heavy_imports()
 
         from khensu_services.common.perf_trace import span as _span
         try:
@@ -331,8 +335,9 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
 
     ``base_result`` (a cached quick/advanced analysis of the same file)
     skips the base pass; otherwise it is computed (advanced reports
-    ``progress_cb`` stages 1..9) and stored in ``_analysis_cache``. The
-    extras are stage 10. With ``cache_key`` the result is also stored in
+    ``progress_cb`` stages 1..9) and stored in ``_analysis_cache``.
+    Everything after it is stage 10, with a new stage name before each slow
+    step: the app gives up a job that shows no new stage for 120 s. With ``cache_key`` the result is also stored in
     ``_extended_cache`` so /analyze/extended and later jobs reuse it.
 
     ``extras=False`` (a fix check, FEAT-1) leaves out what no finding is
@@ -343,6 +348,10 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
     import numpy as np
     import khensu_services.analysis.router as main_router
 
+    def report(stage: str) -> None:
+        if progress_cb is not None:
+            progress_cb(stage, _ADVANCED_JOB_STAGES, _ADVANCED_JOB_STAGES)
+
     from khensu_services.common.perf_trace import span as _span
     if base_result is None:
         with _span("analyze.base", mode=mode):
@@ -352,6 +361,7 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
                 base_result = main_router.analyze_advanced(file_path, progress_cb=progress_cb)
         _base_put(cache_key, base_result)
 
+    report("extended_metrics")
     with _span("analyze.extended_decode"):
         y_stereo, sr = _load_audio(file_path, sr=None, mono=False)
     # Crest per channel on the real layout, before mono is duplicated.
@@ -366,6 +376,7 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
     vocal_result = analyze_vocal_clarity(y_stereo, sr_int)
     mono_result  = analyze_mono_compat(y_stereo, sr_int)
     ms_result    = analyze_mid_side_imbalance(y_stereo, sr_int)
+    report("resonances")
     res_hotspots = analyze_resonances(y_stereo, sr_int)
 
     y_mono_a = y_stereo.mean(axis=0)
@@ -387,6 +398,7 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
 
     emotional_arc = None
     if extras:
+        report("emotional_arc")
         arc_result = analyze_emotional_arc(y_mono_a, sr_int, bpm, key)
         emotional_arc = EmotionalArcData(
             points=[EmotionalArcPoint(**p) for p in arc_result["points"]],
@@ -395,6 +407,7 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
         )
         # NEW-9: the CLAP mood probe's whole-track tags, when it can run.
         from khensu_services.analysis.learned import clap_probes
+        report("mood_model")
         try:
             mood = clap_probes.predict_mood(file_path)
         except Exception:  # noqa: BLE001 - an optional model never fails the analysis
@@ -405,6 +418,7 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
 
     # NEW-9: the CLAP probe when it can run, else the feature-distance ranker
     # (which named the wrong family more often than chance on the corpus).
+    report("genre")
     blend_result, _genre_pred = genre_blend_for_file(file_path, y_mono_a, sr_int, bpm)
     genre_blend = [GenreBlendEntry(**e) for e in blend_result]
 
@@ -421,6 +435,7 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
     translation_prediction = None
     stereo_field_timeline = None
     if extras:
+        report("translation")
         trans_pred_result = analyze_translation(y_mono_a, sr_int)
         translation_prediction = TranslationPredictionData(
             per_profile={
@@ -434,6 +449,7 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
             },
         )
 
+        report("stereo_field")
         stereo_result = analyze_stereo_field_over_time(y_stereo, sr_int)
         stereo_field_timeline = StereoFieldTimeline(
             points=[StereoFieldPoint(**p) for p in stereo_result["points"]],
@@ -449,6 +465,7 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
     # granularity as the reference library is a follow-up, not
     # addressed here.
     benchmark = None
+    report("benchmark")
     if genre_blend and extras:
         primary_genre_id = genre_blend[0].genre
         metrics = _extract_mix_metrics(file_path)
@@ -493,8 +510,6 @@ def compute_extended_result(file_path: str, mode: str = "advanced",
         stereo_field_timeline=stereo_field_timeline,
     )
     data = response.model_dump(mode="json")
-    if progress_cb is not None:
-        progress_cb("extended_metrics", _ADVANCED_JOB_STAGES, _ADVANCED_JOB_STAGES)
     _ext_put(cache_key if extras else _fix_check_key(cache_key), data)
     return data
 
@@ -513,7 +528,7 @@ async def analyze_extended(req: AnalyzeRequest) -> ExtendedAnalysisResponse:
         not_found(f"File not found: {req.file_path}")
     await _require_audio_decode_budget(req.file_path)
 
-    cache_key = await run_blocking(_analysis_cache_key, req.file_path, req.mode)
+    cache_key = await run_io_blocking(_analysis_cache_key, req.file_path, req.mode)
     cached = await run_io_blocking(_ext_get, cache_key)
     if cached is not None:
         return ExtendedAnalysisResponse(**cached)

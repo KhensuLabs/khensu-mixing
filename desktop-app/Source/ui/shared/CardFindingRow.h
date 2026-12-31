@@ -62,8 +62,9 @@ class CardFindingRow final : public juce::Component {
             label_.setText(juce::String(current_->rec.what), juce::dontSendNotification);
             label_.setTooltip(juce::String(current_->rec.what) + "\n" + juce::String(current_->rec.suggested_action));
             hearButton_.setVisible(current_->rec.time_range.has_value());
-            fixButton_.setButtonText(current_->renderable ? TRANS("Fix") : TRANS("How to fix"));
-            fixButton_.setTooltip(current_->renderable ? TRANS("Render the fix as a new version (it is then checked).")
+            fixButton_.setButtonText(current_->fix ? TRANS("See result") : current_->renderable ? TRANS("Fix") : TRANS("How to fix"));
+            fixButton_.setTooltip(current_->fix ? TRANS("Its fix is in this version but did not clear it: see what moved.")
+                                  : current_->renderable ? TRANS("Render the fix as a new version (it is then checked).")
                                                        : TRANS("This fix is advice: open it in the issue queue."));
             resized();
         }
@@ -109,7 +110,7 @@ class CardFindingRow final : public juce::Component {
     void fix()
     {
         if (!current_) return;
-        if (!current_->renderable || current_->recId.empty()) {
+        if (current_->fix || !current_->renderable || current_->recId.empty()) {
             controller_.shell().showScreen(ScreenType::Issues);
             return;
         }
@@ -145,7 +146,9 @@ namespace card_findings {
 inline std::vector<std::string> codesFor(const std::string& cardId)
 {
     static const std::vector<std::pair<const char*, std::vector<std::string>>> table = {
-        {"loudness", {"lufs_too_loud", "lufs_too_quiet", "lra_too_compressed", "lra_too_dynamic", "true_peak_over"}},
+        {"loudness",
+         {"nothing_to_analyse", "lufs_too_loud", "lufs_too_quiet", "lra_too_compressed", "lra_too_dynamic",
+          "true_peak_over"}},
         {"loudness_curve", {"lufs_too_loud", "lufs_too_quiet", "true_peak_over"}},
         {"dynamics", {"over_compressed", "under_compressed", "crest_above_genre_target", "crest_below_genre_target"}},
         {"loudness_arc",
@@ -159,7 +162,7 @@ inline std::vector<std::string> codesFor(const std::string& cardId)
           "tilt_too_dark"}},
         {"eq_curve", {"harshness_detected", "resonance_hotspot"}},
         {"mid_side_spec", {"ms_brightness_imbalance"}},
-        {"stereo", {"stereo_too_wide", "stereo_too_narrow", "phase_issue", "mono_compat_warning"}},
+        {"stereo", {"channel_silent", "stereo_too_wide", "stereo_too_narrow", "phase_issue", "mono_compat_warning"}},
         {"phase", {"phase_issue", "mono_compat_warning"}},
         {"mono_compat", {"mono_compat_warning", "sub_bass_too_wide"}},
         {"sub_bass_phase", {"sub_bass_too_wide"}},

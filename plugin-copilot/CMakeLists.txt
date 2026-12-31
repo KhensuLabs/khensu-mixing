@@ -37,8 +37,11 @@ set(KHENSU_COPILOT_SOURCES
     Source/hosting/ProcessAlive.cpp
     Source/ModuleLifetime.cpp
     Source/PluginWorkerPool.cpp
+    Source/UnloadReaper.cpp  # HIGH-03: owns what an unload could not stop in its budget
     Source/PluginCrashHandler.cpp  # CE-ENG-4 local crash records
     Source/PluginProcessor.cpp
+    Source/PluginProcessor_DspState.cpp
+    Source/PluginProcessor_Host.cpp
     Source/PluginEditor.cpp
     Source/ui/MeterSection.cpp
     Source/ui/HookIndicatorPanel.cpp
@@ -56,6 +59,7 @@ set(KHENSU_COPILOT_SOURCES
     Source/ui/TopFixControl.cpp  # OVH-8
     Source/mixhub/MixHub.cpp
     Source/mixhub/MixHubAnalysis.cpp
+    Source/mixhub/CrossModuleMixHubStore.cpp
     Source/timeline/IssueTimeline.cpp
     Source/live/LiveAnalysisFifo.cpp
     Source/live/WindowIssueScanner.cpp
@@ -120,7 +124,7 @@ endfunction()
 
 juce_add_plugin(KhensuCopilot
     PRODUCT_NAME        "Khensu Copilot"
-    VERSION             "1.0.8"
+    VERSION             "1.0.9"
     BUNDLE_ID           "com.khensu.mixing.copilot"
     COMPANY_NAME        "Khensu"
     PLUGIN_MANUFACTURER_CODE KhMx
@@ -150,7 +154,7 @@ endif()
 if(KHENSU_ARA_AVAILABLE)
     juce_add_plugin(KhensuCopilotARA
         PRODUCT_NAME        "Khensu Copilot ARA"
-        VERSION             "1.0.8"
+        VERSION             "1.0.9"
         BUNDLE_ID           "com.khensu.mixing.copilot.ara"
         COMPANY_NAME        "Khensu"
         PLUGIN_MANUFACTURER_CODE KhMx

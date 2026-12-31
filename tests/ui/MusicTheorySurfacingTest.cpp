@@ -18,7 +18,7 @@ using Catch::Matchers::WithinAbs;
 
 TEST_CASE("Intonation bridge calls carry reference_hz in the request body", "[tuning][ipc][integration]")
 {
-    khensu::test::FakeApplyChainServer server(19767);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("POST /analyze/pitch_accuracy", {200, R"({"notes":[],"mean_abs_cents":0})"});
     server.setResponse("POST /analyze/pitch_curve", {200, R"({"notes":[],"f0_midi":[]})"});
     server.setResponse("POST /analyze/sound_recreation", {200, R"({"category":"lead"})"});

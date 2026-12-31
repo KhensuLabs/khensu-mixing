@@ -36,15 +36,20 @@ import argparse
 import hashlib
 import json
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "local-services"))
 
-from khensu_services.common.calibration import MIN_ITEMS, TABLE_FORMAT, TABLE_VERSION  # noqa: E402
-from khensu_services.evaluation.corpus_schema import (  # noqa: E402
+from khensu_services.common.calibration import (
+    MIN_ITEMS,
+    TABLE_FORMAT,
+    TABLE_VERSION,
+)
+from khensu_services.evaluation.corpus_schema import (
     CorpusItem,
     finding_labels,
     validate_split,
@@ -119,8 +124,8 @@ def build_table(manifest: dict[str, Any], manifest_dir: Path, scorer: Scorer = p
     eval_rows = test_rows or rows
     codes: dict[str, Any] = {}
     for code in sorted({c for _, labels, _ in rows for c in labels}):
-        def pairs_of(rs):
-            return [(scores.get(code, 0.0), labels[code]) for _, labels, scores in rs if code in labels]
+        def pairs_of(rs, _code=code):
+            return [(scores.get(_code, 0.0), labels[_code]) for _, labels, scores in rs if _code in labels]
         eval_pairs = pairs_of(eval_rows)
         fit_pairs = pairs_of(fit_rows)
         precision, recall, tp, fp, fn = _precision_recall(eval_pairs)

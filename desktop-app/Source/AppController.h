@@ -24,6 +24,7 @@
 #include "session/VocalEditService.h"
 #include "ui/shared/AnalysisPendingOverlay.h"
 #include "ui/shared/AppNoticeBar.h"
+#include "ui/shared/UpdatePanel.h"
 #include "ui/shared/CommandPaletteController.h"
 #include "ui/shared/DataLifecycleController.h"
 #include "ui/shared/IntakeProgressHud.h"
@@ -160,6 +161,7 @@ class AppController final : public juce::Component,
     // need the caller to confirm with the user first.
     void exportActiveSessionToFile(std::function<void(bool ok, juce::String messageOrPath)> onDone) override;
     void backupDatabaseToFile(std::function<void(bool ok, juce::String messageOrPath)> onDone) override;
+    void restoreDatabaseFromFile(std::function<void(bool ok, juce::String message)> onDone) override;
     void runScheduledBackupIfDue() override;
     void deleteActiveSessionAndDerivedData(std::function<void(bool ok, juce::String error)> onDone) override;
     void deleteAllKhensuData(std::function<void(bool ok, juce::String error)> onDone) override;
@@ -363,12 +365,31 @@ class AppController final : public juce::Component,
     void setBounceWatch(bool watchFile, bool watchFolder);
     AnalysisPendingOverlay resultsOverlay_; // the results gate (analysis_.resultsGate())
     bool updateCheckStarted_ = false;
+    bool engineSeenRunning_ = false;
+    bool firstRunSetupPending_ = false; ///< the setup dialog is still to be answered
+    void firstRunSetupAnswered();
     void postCrashNoticeIfAny();
     /// `manual`: the user asked - skip the throttle and report every outcome,
     /// not only a newer release.
     void startUpdateCheck(bool manual = false);
     bool manualUpdateCheckInFlight_ = false;
-    int updateDownloadPolls_ = 0; // re-checks while the service downloads an update
+    // The update notice (ui/shared/UpdatePanel): a drop-down under the top
+    // strip with the release, what changed, and Skip / Later / Download and
+    // install. The download runs in the service; this polls its progress.
+    std::unique_ptr<UpdatePanel> updatePanel_;
+    ipc::HttpServiceBridge::UpdateCheckResult updateOffer_; ///< what the panel is showing
+    int updateFlowToken_ = 0;       ///< drops answers that belong to an earlier download
+    int updatePollErrors_ = 0;
+    update_notice::TransferRate updateRate_; ///< the running download's speed
+    bool updateDownloadRunning_ = false;
+    void showUpdatePanel(const ipc::HttpServiceBridge::UpdateCheckResult& update);
+    void hideUpdatePanel();
+    void layoutUpdatePanel();
+    void startUpdateDownload();
+    void cancelUpdateDownload();
+    void pollUpdateDownload(int token);
+    void applyUpdateDownload(int token, const khensu::Result<ipc::HttpServiceBridge::UpdateDownload, ipc::BridgeError>& result);
+    void restartToFinishUpdate();
     // The results gate's on-screen half; the state machine lives in
     // analysis_ (ENG-1 stage C5), whose hooks drive these.
     bool stemsAutoStartPending_ = false; // new session: separate stems once results are released
@@ -391,7 +412,13 @@ class AppController final : public juce::Component,
 
     /// Demucs separation for a new session once its results are released, so
     /// stems are usually ready before the Vocal Workspace is opened.
+    /// After a new session's results are released AND its follow-up checks
+    /// have landed: separation is the heaviest job an open can start, so it
+    /// goes last (AUD-PERF-001).
+    void startStemsOnceChecksAreDone();
     void autoStartStemSeparation();
+    void startAutoStemSeparation(); ///< the Demucs run itself, once the policy or the user said yes
+    void offerStemSeparation();     ///< AUD-UI-001: the "Separate stems?" notice
     /// Clears everything that belongs to the previous session (renders, A/B,
     /// vocal edits, stems); called before a session starts, loads or is deleted.
     void resetSessionScopedState() override;
@@ -458,20 +485,28 @@ class AppController final : public juce::Component,
     juce::Component& contentArea() override { return contentContainer; }
     juce::Component& sidebarComponent() override { return sidebar_; }
     juce::Component& transportComponent() override { return playbackBar; }
-    void finishScreenTransition() override { screenAnimator_.cancelAllAnimations(true); }
+    void finishScreenTransition() override
+    {
+        screenAnimator_.cancelAllAnimations(true);
+        // AUD-UI-003: the selection pill is animated too; a capture taken in
+        // the same message-loop turn showed it on the previous screen's row.
+        sidebar_.finishSelectionAnimation();
+    }
     void publishAnalysisForDiagnostics(const AnalysisResult& result) override;
-    bool serviceSeenHealthy() const override { return updateCheckStarted_; }
+    bool serviceSeenHealthy() const override { return engineSeenRunning_; }
     int serviceStatusForDiagnostics() const override { return (int)lifecycle_.getPythonServiceStatus(); }
-    bool startDiagnosticSession(const juce::File& audio) override;
+    bool startDiagnosticSession(const juce::File& audio, const juce::String& genreId) override;
     void deleteDiagnosticSession(std::function<void()> done) override;
     GateSnapshot gateSnapshot() const override;
     void fixTopIssueForDiagnostics(std::function<void(bool, juce::String)> done) override;
+    FixCardCheck checkFixCardForDiagnostics() override;
     std::vector<std::pair<juce::String, juce::Component*>> dashboardCardsForDiagnostics() override;
     int showExportStepForDiagnostics(int step) override;
     int showMixMasterViewForDiagnostics(int view) override;
     void playForDiagnostics(double fromSec, bool play) override;
     void dropIntoIntakeForDiagnostics(const juce::File& audio) override;
     bool intakeReadyForDiagnostics() const override;
+    std::vector<IDiagnosticsHost::Overlay> diagnosticOverlays() override;
 
     void timerCallback() override;
     /// Re-applies every cached palette colour. Called at construction and on

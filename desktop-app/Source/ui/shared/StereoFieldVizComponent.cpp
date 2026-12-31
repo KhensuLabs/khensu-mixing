@@ -433,7 +433,7 @@ void StereoFieldVizComponent::paint(juce::Graphics& g)
         g.fillEllipse(obj.screenPos.x - rad, obj.screenPos.y - rad, rad * 2.0f, rad * 2.0f);
 
         // Specular highlight
-        g.setColour(juce::Colours::white.withAlpha(0.6f)); // theme-exempt(specular light on a coloured sphere - physical, not themed)
+        g.setColour(KhensuTheme::specularWhite().withAlpha(0.6f));
         g.fillEllipse(obj.screenPos.x - rad * 0.5f, obj.screenPos.y - rad * 0.5f, rad * 0.5f, rad * 0.5f);
 
         // Label

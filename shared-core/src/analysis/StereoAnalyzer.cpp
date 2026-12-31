@@ -101,6 +101,19 @@ AnalysisResult::StereoData StereoAnalyzer::getResult() const
     // Normalised: (M-S)/(M+S), 0 = balanced
     result.ms_balance = totalMS > 1e-20 ? static_cast<float>((m_sumMM - m_sumSS) / totalMS) : 0.0f;
 
+    // AUD-FALSE-005: a dead channel. Mean squares, so 60 dB is a ratio of
+    // 1e-6 and -60 dBFS RMS is 1e-6.
+    if (m_isStereo) {
+        const double N = static_cast<double>(m_count);
+        const double msL = m_sumLL / N, msR = m_sumRR / N;
+        constexpr double kAudibleMeanSquare = 1e-6;
+        constexpr double kDeadRatio = 1e-6;
+        if (msL >= kAudibleMeanSquare && msR <= msL * kDeadRatio)
+            result.silent_channel = AnalysisResult::StereoData::kRightSilent;
+        else if (msR >= kAudibleMeanSquare && msL <= msR * kDeadRatio)
+            result.silent_channel = AnalysisResult::StereoData::kLeftSilent;
+    }
+
     return result;
 }
 

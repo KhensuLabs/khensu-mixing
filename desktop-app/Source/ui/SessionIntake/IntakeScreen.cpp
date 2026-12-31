@@ -33,11 +33,11 @@ void IntakeScreen::applyThemeColours()
     serviceStatusLabel_.setColour(juce::Label::textColourId, KhensuTheme::accentAmber);
 }
 
-IntakeScreen::IntakeScreen(IAppController& ctrl) : controller(ctrl)
+IntakeScreen::IntakeScreen(IAppController& ctrl) : controller(ctrl), queueList_(ctrl)
 {
     applyThemeColours();
     titleLabel.setScreen(ScreenType::Intake);
-    openFileButton_.setTooltip(TRANS("Choose an audio file to analyse (Ctrl+O)"));
+    openFileButton_.setTooltip(TRANS("Choose an audio file to analyze (Ctrl+O)"));
     openFileButton_.onClick = [this] { dropZone.browse(); };
     titleLabel.setAction(&openFileButton_);
     addAndMakeVisible(titleLabel);
@@ -238,7 +238,7 @@ IntakeScreen::IntakeScreen(IAppController& ctrl) : controller(ctrl)
     detectedLabel_.setFont(KhensuTheme::bodyFont(type::large));
     detectedLabel_.setJustificationType(juce::Justification::topLeft);
     addChildComponent(detectedLabel_);
-    createHintLabel_.setText(TRANS("Create Session unlocks when the first file is analysed."),
+    createHintLabel_.setText(TRANS("Create Session unlocks when the first file is analyzed."),
                              juce::dontSendNotification);
     createHintLabel_.setFont(KhensuTheme::bodyFont(type::secondary));
     createHintLabel_.setJustificationType(juce::Justification::centredRight);
@@ -766,6 +766,11 @@ void IntakeScreen::presetGenre(const juce::String& genreId)
     if (targetPanel && genreId.isNotEmpty()) targetPanel->autoSelectGenre(genreId, {});
 }
 
+void IntakeScreen::presetPlaybackIntent(const juce::String& intentId)
+{
+    if (targetPanel) targetPanel->selectPlaybackIntent(intentId.toStdString());
+}
+
 juce::String IntakeScreen::selectedIntakeStage() const
 {
     const int index = intakeStageCombo_.getSelectedItemIndex();
@@ -1113,7 +1118,7 @@ void IntakeScreen::updateDetectedLabel()
 {
     juce::String text;
     if (detectedSummary_.isEmpty())
-        text = TRANS("Analysing the first file...");
+        text = TRANS("Analyzing the first file...");
     else {
         text = TRANS("Detected:") + " " + detectedSummary_ + "\n";
         const int source = genreSourceCombo_.getSelectedId();

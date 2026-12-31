@@ -69,6 +69,14 @@ TEST_CASE("The genre in use is named the way the findings used it (BUG-1)", "[bu
     CHECK(genre_in_use::blendEntries("", r.genre_blend, db).size() == 2);
     CHECK(genre_in_use::detectedName("Glitch Hop") == "detected Glitch Hop");
 
+    // A fix check is judged against the original's blend, not its own: the
+    // check with no deep pass (no blend of its own) gets the same targets,
+    // and an original with none keeps the check on the generic ones.
+    const AnalysisResult noDeep;
+    CHECK(genre_in_use::blendEntries("", genre_in_use::blendJudgedAgainst(r.genre_blend, noDeep.genre_blend), db).size() == 2);
+    CHECK(genre_in_use::blendEntries("", genre_in_use::blendJudgedAgainst(noDeep.genre_blend, r.genre_blend), db).empty());
+    CHECK(genre_in_use::blendEntries("", genre_in_use::blendJudgedAgainst(std::nullopt, r.genre_blend), db).size() == 2);
+
     // The user's own pick wins, as is.
     const auto stated = genre_in_use::resolve(all[1].id, &r, db);
     CHECK(stated.source == genre_in_use::InUse::Source::Stated);

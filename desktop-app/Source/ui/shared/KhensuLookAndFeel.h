@@ -99,6 +99,26 @@ class KhensuLookAndFeel final : public juce::LookAndFeel_V4 {
     void drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height, float sliderPos, float minSliderPos,
                           float maxSliderPos, juce::Slider::SliderStyle style, juce::Slider& slider) override;
 
+    /// Liquid Glass chrome for stock JUCE widgets (ComboBox, PopupMenu,
+    /// ScrollBar, ToggleButton, TextEditor) so no stock LookAndFeel_V4 seams
+    /// appear beside frosted panels.
+    void drawComboBox(juce::Graphics& g, int width, int height, bool isButtonDown, int buttonX, int buttonY,
+                      int buttonW, int buttonH, juce::ComboBox& box) override;
+    juce::Font getComboBoxFont(juce::ComboBox& box) override;
+    void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;
+    void drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive,
+                           bool isHighlighted, bool isTicked, bool hasSubMenu, const juce::String& text,
+                           const juce::String& shortcutKeyText, const juce::Drawable* icon,
+                           const juce::Colour* textColourToUse) override;
+    juce::Font getPopupMenuFont() override;
+    void drawScrollbar(juce::Graphics& g, juce::ScrollBar& scrollbar, int x, int y, int width, int height,
+                       bool isScrollbarVertical, int thumbStartPosition, int thumbSize, bool isMouseOver,
+                       bool isMouseDown) override;
+    void drawToggleButton(juce::Graphics& g, juce::ToggleButton& button, bool shouldDrawButtonAsHighlighted,
+                          bool shouldDrawButtonAsDown) override;
+    void fillTextEditorBackground(juce::Graphics& g, int width, int height, juce::TextEditor& textEditor) override;
+    void drawTextEditorOutline(juce::Graphics& g, int width, int height, juce::TextEditor& textEditor) override;
+
     /// LG-15: frosted-glass tooltips. getTooltipBounds() sizes the tip for
     /// the theme's UI font (JUCE's default measured a different face);
     /// drawTooltip() is the stand-alone frosted plate (used by any tooltip

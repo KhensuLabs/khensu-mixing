@@ -9,7 +9,7 @@ endif()
 
 juce_add_gui_app(KhensuDesktop
     PRODUCT_NAME "Khensu Mixing"
-    VERSION      "1.0.8"
+    VERSION      "1.0.9"
     BUNDLE_ID    "com.khensu.mixing.desktop"
     COMPANY_NAME "Khensu"
     # The app icon from its 4K master (Explorer, taskbar, window; the macOS .icns);
@@ -33,6 +33,7 @@ target_sources(KhensuDesktop PRIVATE
     Source/Main.cpp
     Source/MainWindow.cpp
     Source/AppController.cpp
+    Source/AppController_Navigation.cpp
     Source/AppController_Session.cpp
     Source/AppController_Render.cpp
     Source/AppController_Bounce.cpp  # ENH-1
@@ -43,9 +44,12 @@ target_sources(KhensuDesktop PRIVATE
     Source/AppController_Onboarding.cpp
     Source/AppController_Reasoning.cpp
     Source/diagnostics/AppDiagnostics.cpp
+    Source/diagnostics/RunProfile.cpp  # AUD-DB-001 data folder, AUD-CODE-001 app log
     Source/AppController_Collab.cpp  # CE-COL-1 bundles + revision report
     Source/CrashReporter.cpp
     Source/UpdateInstaller.cpp
+    Source/FilesInUse.cpp  # AUD-SEC-002: is a DAW holding the plug-in open?
+    Source/ui/shared/UpdatePanel.cpp  # the update drop-down notice
     Source/diagnostics/DiagnosticsBundle.cpp  # CE-ENG-4
     Source/session/PlaybackEngine.cpp
     Source/session/LivePreviewStage.cpp  # STU-9
@@ -80,6 +84,7 @@ target_sources(KhensuDesktop PRIVATE
     Source/midi/MacroControlRouter.cpp
     Source/midi/MidiCiResponder.cpp  # STU-13
     Source/ui/Settings/SettingsScreen.cpp
+    Source/ui/Settings/SettingsScreen_Layout.cpp
     Source/ui/Settings/MacroMappingPanel.cpp
     Source/ui/Settings/LlmProviderPanel.cpp  # CE-AG-2
     Source/ui/ProvenanceSource/AiDetectionScreen.cpp
@@ -157,7 +162,6 @@ target_sources(KhensuDesktop PRIVATE
     Source/ui/SessionIntake/IntakeQueueList.cpp
     Source/ui/SessionIntake/IntakeBatchReport.cpp
     Source/ui/SessionIntake/DropZoneComponent.cpp
-    Source/ui/SessionIntake/FileLoadingPanel.cpp
     Source/ui/SessionIntake/TargetSetupPanel.cpp
     Source/ui/SessionIntake/RecentSessionsPanel.cpp
     Source/ui/SessionIntake/TrendLinePanel.cpp
@@ -167,6 +171,7 @@ target_sources(KhensuDesktop PRIVATE
     Source/ui/SessionIntake/MaskingMatrixComponent.cpp
     Source/ui/SessionIntake/MultitrackSessionView.cpp
     Source/ui/Dashboard/DashboardScreen.cpp
+    Source/ui/Dashboard/DashboardScreen_Layout.cpp
     Source/ui/Dashboard/SummaryPanel.cpp
     Source/ui/Dashboard/LoudnessPanel.cpp
     Source/ui/Dashboard/DynamicsPanel.cpp
@@ -239,6 +244,7 @@ target_sources(KhensuDesktop PRIVATE
     Source/ui/VocalWorkspace/VocalQuickStatsPanel.cpp
     Source/ui/VocalWorkspace/LyricIntelligibilityPanel.cpp
     Source/ui/VocalWorkspace/GainRiderPanel.cpp
+    Source/ui/VocalWorkspace/DereverbPanel.cpp
     Source/ui/VocalWorkspace/PreflightPanel.cpp
     Source/ui/VocalWorkspace/CompingPanel.cpp
     Source/ui/VocalWorkspace/PitchAccuracyPanel.cpp
@@ -265,6 +271,7 @@ target_sources(KhensuDesktop PRIVATE
     Source/ui/Copilot/TasteProfilePanel.cpp
     Source/ui/Copilot/FeedbackDecoderPanel.cpp
     Source/ui/Copilot/AutoMixPanel.cpp  # CE-AG-1
+    Source/ui/Copilot/AutopilotPanel.cpp
     Source/export/AudioExporter.cpp
     Source/ui/ExportDelivery/FormatPanel.cpp
     Source/ui/ExportDelivery/AlbumAssemblyPanel.cpp

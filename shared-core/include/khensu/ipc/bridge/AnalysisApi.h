@@ -216,6 +216,18 @@ class AnalysisApi : public virtual BridgeTransport {
     /// writes <file>_gainride.wav and returns rendered_path. Raw JSON
     /// ({phrases:[{start_sec,end_sec,rms_db,gain_db}], envelope_db[],
     /// window_sec, noise_floor_db, rendered_path}).
+    struct DereverbJobStatus {
+        juce::String status; ///< api::job_status values
+        double progress = 0.0;
+        juce::String error;
+        juce::var result; ///< DereverbResult when completed
+    };
+    /// POST /dereverb/start -> job id; `amount` 0..1 of the reverb is removed.
+    khensu::Result<juce::String, BridgeError> startDereverbJob(const juce::String& filePath,
+                                                               const juce::String& outputPath, double amount);
+    khensu::Result<DereverbJobStatus, BridgeError> getDereverbJobStatus(const juce::String& jobId);
+    void cancelDereverbJob(const juce::String& jobId);
+
     khensu::Result<juce::var, BridgeError> analyzeGainRider(const std::string& file_path, float target_rms_db,
                                                             bool render);
 

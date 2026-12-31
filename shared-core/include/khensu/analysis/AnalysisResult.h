@@ -31,6 +31,12 @@ struct AnalysisResult {
     std::string session_id;
     std::string file_id;
     std::string computed_at; // ISO 8601 UTC
+    /// AUD-FALSE-002: the file the MEASUREMENTS below describe when it is not
+    /// the session's own file - the accepted render (version) the fix check
+    /// analysed. Empty for an analysis of the original. The findings
+    /// (recommendations) are always the original's; the queue shows what the
+    /// check found for each. Never stored: saved analyses are the original's.
+    std::string measured_version_path;
     bool is_partial = false; // True while Python deep analysis is still in flight.
 
     // Set when the analysis job could not produce a result at all (an
@@ -53,6 +59,10 @@ struct AnalysisResult {
     // (e.g. HeatSpectrumComponent) do so correctly instead of assuming 44100
     // (kimi audit P1 #36 / UI-13). 0.0 means "not yet measured".
     double sample_rate = 0.0;
+    /// Length of the audio the native pass measured, in seconds. 0 means
+    /// "not measured" (a hand-built result, or one stored before the field
+    /// existed). MeasurabilityRecommender reads it (AUD-FALSE-003).
+    double duration_seconds = 0.0;
 
     // --- Measurement trust map (pipeline #5) ---
     /// Per-measurement reliability from the service's
@@ -127,6 +137,12 @@ struct AnalysisResult {
         float width = 0.0f;       // 2*S^2/(M^2+S^2) clamped: 0 = mono, 1 = uncorrelated L/R
         float correlation = 0.0f; // -1 = anti-phase, 0 = uncorrelated, 1 = identical
         float ms_balance = 0.0f;  // Mid/Side energy ratio; 0 = balanced
+        /// AUD-FALSE-005: one channel of a stereo pair carries no signal
+        /// (its RMS is more than 60 dB under the other's, which is itself
+        /// above -60 dBFS). Width then reads 1.0 by construction, and what
+        /// is wrong is the missing channel, not the width.
+        enum SilentChannel : int { kNoSilentChannel = 0, kLeftSilent = 1, kRightSilent = 2 };
+        int silent_channel = kNoSilentChannel;
     } stereo;
 
     // --- Phase ---

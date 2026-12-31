@@ -294,7 +294,7 @@ void MultiLaneHeatmap::paintMarkerRow(juce::Graphics& g, juce::Rectangle<float> 
         p.addTriangle(mx, my - 6.0f, mx - 5.0f, my + 4.0f, mx + 5.0f, my + 4.0f);
         g.setColour(col);
         g.fillPath(p);
-        g.setColour(juce::Colours::black); // theme-exempt(glyph on a saturated accent marker - black reads in every theme)
+        g.setColour(KhensuTheme::overlayInk());
         g.setFont(KhensuTheme::uiFont(type::caption, juce::Font::bold));
         g.drawText("!", juce::Rectangle<float>(mx - 4.0f, my - 4.0f, 8.0f, 8.0f), juce::Justification::centred, false);
     }

@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Copilot/AutoMixPanel.cpp
 #include "AutoMixPanel.h"
+#include "../../JsonSchemaKeys.h"
 #include <khensu/ipc/generated/ApiJobStatus.h>
 #include <khensu/ipc/generated/ApiSchema.h>
 #include <khensu/session/Session.h>
@@ -74,9 +75,9 @@ juce::String AutoMixPanel::formatStepLog(const juce::var& status)
         out << result[apif::AgentMixResult::summary].toString() << "\n";
         const auto before = result[apif::AgentMixResult::before];
         const auto after = result[apif::AgentMixResult::after];
-        out << TRANS("Loudness:") << " " << num(before["lufs"], 1) << " -> " << num(after["lufs"], 1) << " LUFS, "
-            << TRANS("true peak") << " " << num(before["true_peak_dbtp"], 1) << " -> "
-            << num(after["true_peak_dbtp"], 1) << " dBTP\n";
+        out << TRANS("Loudness:") << " " << num(before[khensu::json_keys::api_dyn::lufs], 1) << " -> " << num(after[khensu::json_keys::api_dyn::lufs], 1) << " LUFS, "
+            << TRANS("true peak") << " " << num(before[khensu::json_keys::api_dyn::true_peak_dbtp], 1) << " -> "
+            << num(after[khensu::json_keys::api_dyn::true_peak_dbtp], 1) << " dBTP\n";
         if (auto* rem = result[apif::AgentMixResult::remaining_out_of_range].getArray(); rem && !rem->isEmpty()) {
             juce::StringArray names;
             for (const auto& r : *rem) names.add(r.toString());

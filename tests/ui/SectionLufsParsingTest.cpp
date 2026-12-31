@@ -24,7 +24,7 @@ using khensu::ipc::HttpServiceBridge;
 
 TEST_CASE("analyzeSections parses null and missing optional fields as not-computed", "[ipc][sections]")
 {
-    khensu::test::FakeApplyChainServer server(19731);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("POST /analyze/sections", {200, R"({
         "section_analysis": [
             {"label": "intro", "start_sec": 0.0, "duration_sec": 1.2, "lufs": null},

@@ -199,30 +199,37 @@ TEST_CASE("setNonRealtime + processBlock never wait on the hosted-chain control 
     auto* raw = slow.get();
     proc.addPluginInstanceToChain(std::move(slow), "SlowState");
 
-    std::thread saver([&proc] {
-        juce::MemoryBlock state;
-        proc.getStateInformation(state); // holds the control lock ~800 ms
+    // Run getStateInformation on the message thread (Audit L-1: off-thread
+    // saves return cached state without calling hosted getStateInformation)
+    // while the simulated audio thread drives setNonRealtime + processBlock.
+    long long elapsedMs = 0;
+    bool lockStillHeld = false;
+    std::thread audioWorker([&proc, raw, &elapsedMs, &lockStillHeld] {
+        while (!raw->insideState.load()) std::this_thread::yield();
+        juce::AudioBuffer<float> buffer(2, kBlock);
+        juce::MidiBuffer midi;
+        const auto start = std::chrono::steady_clock::now();
+        for (int block = 0; block < 64; ++block) {
+            buffer.clear();
+            proc.setNonRealtime((block / 8) % 2 == 1); // toggles, as an offline bounce starts/stops
+            proc.processBlock(buffer, midi);
+        }
+        elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        lockStillHeld = raw->insideState.load();
     });
-    while (!raw->insideState.load()) std::this_thread::yield();
-
-    juce::AudioBuffer<float> buffer(2, kBlock);
-    juce::MidiBuffer midi;
-    const auto start = std::chrono::steady_clock::now();
-    for (int block = 0; block < 64; ++block) {
-        buffer.clear();
-        proc.setNonRealtime((block / 8) % 2 == 1); // toggles, as an offline bounce starts/stops
-        proc.processBlock(buffer, midi);
-    }
-    const auto elapsedMs =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-    const bool lockStillHeld = raw->insideState.load();
-    saver.join();
+    juce::MemoryBlock state;
+    proc.getStateInformation(state); // runs SlowStateInstance (~800 ms) on message thread
+    audioWorker.join();
 
     INFO("64 blocks took " << elapsedMs << " ms");
-    REQUIRE(lockStillHeld); // the loop really ran while the lock was held
+    REQUIRE(lockStillHeld); // the loop really ran while getStateInformation was active
     CHECK(elapsedMs < 400);
 
     // The flag still reaches the hosted instance, from the audio path.
+    juce::AudioBuffer<float> buffer(2, kBlock);
+    juce::MidiBuffer midi;
+    buffer.clear();
     proc.setNonRealtime(true);
     proc.processBlock(buffer, midi);
     CHECK(raw->isNonRealtime());

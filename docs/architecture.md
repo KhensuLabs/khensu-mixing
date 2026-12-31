@@ -19,8 +19,8 @@ all under one numbered migration chain in `storage/schema/`. The legacy
 per-store files (`feedback.db`, `service_feedback.db`, `provenance_events.db`)
 are one-time imported on upgrade (backup-first, then retired to `*.migrated`,
 never deleted) — the 2026-07-23 DB unification (ARCH-03). Nothing talks to the network except
-the optional, individually-toggleable features named in the README's
-Philosophy section.
+the optional, individually-toggleable online features listed in the README
+("Keeps core audio work local") and in [`backend.md`](backend.md).
 
 ```mermaid
 graph TD
@@ -49,7 +49,7 @@ graph TD
 | **Shared Core** | `shared-core/` | C++17 (JUCE) | Static lib: fast in-process DSP analyzers + rule-based recommendation engine. Shared by the app and the plugin. Zero ML dependencies by design. |
 | **Desktop App** | `desktop-app/` | C++17 (JUCE GUI) | The main product — 11 screens, 90+ analysis panels. Owns sessions, playback, render orchestration, and the Python service lifecycle. |
 | **VST3 Copilot Plugin** | `plugin-copilot/` | C++17 (JUCE plugin) | Runs inside a DAW; surfaces live meters + current recommendations, a level-matched A/B, its own correction chain (six EQ bands with mid/side and dynamic modes, dynamics, transient, saturation, bass mono, width; state v5) and a hosted third-party VST3 chain. Links `KhensuSharedCore`. |
-| **Python Analysis Service** | `local-services/` | Python 3.11+ (FastAPI) | Heavy feature extraction + audio rendering. ~82 analyzer modules, 39 routers. |
+| **Python Analysis Service** | `local-services/` | Python 3.11+ (FastAPI) | Heavy feature extraction + audio rendering. ~85 analyzer modules, 40 routers. |
 
 ## Why a split C++/Python architecture
 
@@ -78,6 +78,11 @@ having started it (see "Service lifecycle" below).
   in an installed app, so setup never writes into a signed bundle - and
   rebuilds it when the Python or the lock changes. You normally never start
   the service by hand.
+- **Where the service is.** The app looks for `local-services/launch_service.py`
+  in `KHENSU_SERVICE_DIR` when that names a folder holding it, then in up to
+  eight folders above its executable (a packaged Mac app also checks
+  `Contents/Resources`). `verify_all` sets the variable, because the
+  self-hosted runner's build tree (`D:\khensu-ci\build`) is outside the checkout.
 - **Which Python.** The app reads each candidate's version and uses the newest
   of 3.13, 3.12 and 3.11 (final releases); the launcher refuses anything else.
   Intel Macs stop at 3.13 because numba ships no Intel build for 3.14; the
@@ -100,10 +105,21 @@ having started it (see "Service lifecycle" below).
   a platform config dir (Windows `%APPDATA%\KhensuMixing\token.txt`; see
   `khensu_services/auth.py`).
 - The C++ side talks to it via `shared-core/src/ipc/HttpServiceBridge.cpp`.
+- **One data folder.** App and service keep their state in one folder
+  (`AppPaths::dataDirectory()` / `config.data_dir()`); `KHENSU_DATA_DIR`
+  moves it, which is how tests, the verify script, the self-hosted job and
+  the screenshot harness stay out of the real profile.
+- **Logs.** Each run writes `<data>/logs/app-<stamp>.log` (the newest 10 are
+  kept) and the engine's output to `<data>/logs/engine-<stamp>.log` (4 MB
+  cap, newest 4 kept). Notices and errors shown to the user, session opens,
+  analysis start/finish with its duration, fix checks and new renders are
+  logged; the service report names the folder.
 - **Health and readiness.** `ServiceLifecycle` probes `/health` (an HMAC proof
   of the token, plus the version) about every 1.6 s with a 2.5 s timeout;
   three misses close the bridge's identity gate and the sidebar shows the
-  engine stopped. Analysis does not trust a single probe either: the deep pass
+  engine stopped. An engine that is busy with a job gets a grace period
+  first (`ServiceHealthMonitor`): it is shown as "busy", not "starting", and
+  cards keep working. Analysis does not trust a single probe either: the deep pass
   waits up to 8 s for a busy engine (`analysis/ServiceReadyWait.h`) before it
   falls back to fast results, and logs why. While the engine starts (after
   3 s) or is down, one app-wide notice says so and offers a restart.
@@ -134,6 +150,11 @@ having started it (see "Service lifecycle" below).
   `Connected`, or `Lost` (it was there and went away mid-session) - surfaced
   in the plugin editor's service-health label
   (`PluginProcessor::serviceHealthStatus()` / `PluginEditor::timerCallback()`).
+- **Restart identity and parameter resync.** Each service process reports a
+  unique instance UUID. The plugin pairs its transport generations with that
+  identity; when the service restarts, it re-baselines parameter and seek
+  polling and sends the current parameter state again. Late replies from the
+  previous process cannot be mistaken for current state.
 
 ## Data flow: intake to render
 
@@ -158,7 +179,7 @@ having started it (see "Service lifecycle" below).
    The Python immersive check (`/delivery/immersive_check`) does read the
    `WAVE_FORMAT_EXTENSIBLE` channel mask and ADM metadata, so use it to
    confirm the layout of a surround master (`shared-core/.../ChannelLayout.h`).
-2. **Analysis** — the Python service extracts ~76 analyzer modules' worth of
+2. **Analysis** — the Python service extracts ~84 analyzer modules' worth of
    features (loudness, spectral, stereo, musical/structural, music-theory,
    forensic) and returns them. Every Python loudness/true-peak/LRA/crest
    number comes from one shared module (`analysis/loudness.py`) and every
@@ -233,7 +254,8 @@ having started it (see "Service lifecycle" below).
 5. **Check** — every accepted version is re-analysed and compared with the
    original's findings: resolved, improved, unchanged, worse or new, with the
    metric deltas (FEAT-1, `desktop-app/Source/analysis/FixVerification.h`).
-   The issue queue shows the outcome per finding.
+   The issue queue shows the outcome per finding, and a result card for each
+   fix; a finding the check still raises stays open (AUD-UX-002).
    Without the service the check grades the render with the native pass
    alone; a finding built on an engine input reads "could not check", never
    "resolved" (FIX-1).
@@ -245,7 +267,11 @@ bounded pools live in `khensu_services/common/executors.py` (imported by the
 routers directly; `server.py` only re-exports them): `dsp_executor` (4 workers,
 `run_blocking`) for analysis/render DSP, `separation_executor` (1 worker) for
 Demucs/HPSS, and `llm_executor` (4 workers, `run_llm_blocking`) for LLM
-provider calls, so a slow model can't starve analysis. Long jobs follow the
+provider calls, so a slow model can't starve analysis. The heavy half of a
+separation or a render runs in a **worker process**
+(`common/worker_process.py`): the pool thread only waits for it, so the
+service keeps answering, and a crash there fails one job instead of the
+engine. Long jobs follow the
 start/poll/cancel pattern via the shared helpers in `common/jobs.py`
 (admission caps → 429, dedup keyed on a fingerprint of every output-affecting
 request parameter). Status codes follow one convention (`common/errors.py`) —
@@ -294,7 +320,7 @@ the audio thread never reads it (STU-6).
 See `ml-models.md` for the full model inventory. The short version, enforced
 architecturally:
 
-1. **Rule-based DSP is the default** (the large majority of the 76 analyzer
+1. **Rule-based DSP is the default** (the large majority of the ~82 analyzer
    modules) — named, documented formulas, no training data. This is the entire
    `shared-core/` C++ engine and most of the Python analyzers.
 2. **Trained models are opt-in**, used only where DSP genuinely can't do the
@@ -307,6 +333,19 @@ architecturally:
    explanations) has a deterministic offline fallback that runs with no API
    key and no network call.
 
+## Planned: models, album sets and lyric files
+
+**Not built.** This is how the plans in [`TODO.md`](../TODO.md) (ML, SK and LIVE
+items) fit the existing parts, so that none of them starts a second system.
+
+| Plan | Builds on | New part |
+|---|---|---|
+| RoFormer default, FCPE/RMVPE | `analysis/separator.py`, `roformer.py`, `vocal_pitch.track` | Measurements and a changed default; routes stay the same |
+| MuQ, CLAP and fadtk | `analysis/embeddings.py` and the cached vectors | A model id on every stored vector, so two models are never compared |
+| Set scores and song order | `Project`, `ProjectTracks`, `album_assembly.py`, `album_consistency`, hooks, mood | One analyzer that reads cached per-song results and returns scores, orders and reasons. It never re-analyses audio, moves a song or raises a finding about the order |
+| Lyric files | `lyric_analyzer.py`, the session database | An optional lyric file per session (path and content hash). Results that used it include that hash in their cache key |
+| ViSQOL, auraloss | Codec preview; the render parity tests | An optional score; a test-only dependency |
+
 ## Directory layout
 
 ```text
@@ -317,18 +356,22 @@ desktop-app/Source/   # JUCE app; ui/ holds one dir per screen + ui/shared/ widg
 plugin-copilot/Source/ # VST3 plugin
 local-services/
   khensu_services/     # analysis/ (analyzers + routers), recommendations/, report/,
-                       #   copilot/ (LLM agent), feedback/, events/, common/, util/
+                       #   copilot/ (LLM agent + optional Gemini second listener),
+                       #   daw/ (FL Studio SysEx bridge, Reaper Web bridge, Autopilot levels 1-4,
+                       #   mixer clean-up plans, Windows screen-control fallback), mcp_server.py (khensu-mcp),
+                       #   feedback/, events/, common/, util/
   tests/               # pytest suite + tests/golden/ (DSP-regression fingerprint)
   launch_service.py    # entry point the desktop app spawns
-  pyproject.toml       # deps + optional extras (pitch/asr/copilot/onnx/ai_detect/dev)
+  pyproject.toml       # deps + optional extras (pitch/asr/copilot/onnx/ai_detect/midi/mcp/dev)
+packaging/             # Inno Setup, signing scripts, macOS packaging, fl/device_KhensuBridge.py
 cmake/                 # FetchJUCE / FetchSQLiteCpp / FetchCatch2 / CompilerFlags
 tests/                 # C++ Catch2 tests: shared-core/ (KhensuCoreTests), ui/ (KhensuTests),
                        #   plugin/ (KhensuPluginTests)
 storage/schema/        # Numbered SQLite migrations (001_… 017_…)
 resources/             # genre_norms/, system_brain/ JSON data, fonts/, models/ (gitignored)
 corpus_data/           # local-only training corpora (gitignored, see corpus_data/README.md)
-docs/                  # this file + frontend.md/backend.md/ml-models.md, plus
-                       #   architecture, DSP and math, ML models, the user manual
+docs/                  # this file, frontend.md, backend.md, dsp-and-math.md,
+                       #   ml-models.md and manual.md (the user manual)
 ```
 
 ## Build system
@@ -349,10 +392,76 @@ docs/                  # this file + frontend.md/backend.md/ml-models.md, plus
 - **Parallelism**: cap C++ builds at `--parallel 3`-`4`; unbounded parallel
   builds have run the machine out of memory (MSVC `C1060`, Win32 `1455`).
 
+## macOS universal packaging (Intel + Apple Silicon)
+
+Khensu already ships the macOS packaging script
+(`packaging/macos/build_and_package.sh`), hardened-runtime entitlements
+(`packaging/macos/entitlements.plist`), and GitHub Actions workflow
+(`.github/workflows/release-macos.yml`). Because no Apple signing certificate
+or physical Intel + Apple Silicon Macs have been run against it yet, the
+end-to-end release plan is:
+
+1. **Universal C++ binaries (`arm64` + `x86_64`):**
+   - Run `packaging/macos/build_and_package.sh` on macOS 15 (Xcode command-line
+     tools + CMake ≥ 3.24). It configures with `-G Xcode`,
+     `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`, and
+     `-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0`, builds `KhensuDesktop`,
+     `KhensuCopilot_VST3`, and `KhensuCopilot_AU` (plus `KhensuCopilot_CLAP`
+     when enabled), and verifies every Mach-O binary contains both slices via
+     `lipo -archs`.
+2. **Python analysis service across both architectures:**
+   - **Recommended default (per-arch first-run venv):** `build_and_package.sh`
+     bundles the allowlisted `local-services/` source and
+     `requirements-runtime-hashed.txt` inside
+     `Khensu Mixing.app/Contents/Resources/local-services/`. On first launch,
+     `launch_service.py` creates `~/Library/KhensuMixing/service-venv` outside
+     the signed bundle using Python 3.11–3.13 and installs native `arm64` or
+     `x86_64` wheels automatically (`scripts/check_platform_wheels.py` enforces
+     wheel availability for both `macos-arm64` and `macos-x86_64` in CI).
+   - **Bundled runtime caveat:** if embedding a self-contained Python via
+     `KHENSU_PYTHON_RUNTIME_DIR`, note that scientific wheels (`numpy`,
+     `scipy`, `numba`, `llvmlite`) ship single-architecture `.so` binaries rather
+     than `universal2` fat wheels. Either keep the default first-run venv
+     bootstrap (so one universal `.pkg` works on both Intel and Apple Silicon)
+     or produce separate `arm64` and `x86_64` installers if an offline embedded
+     venv is required.
+3. **Hardened-runtime code signing:**
+   - Obtain an Apple Developer Program membership and create both a
+     **Developer ID Application** certificate (signs `.app`, `.vst3`,
+     `.component`, and any nested binaries with `--options runtime --timestamp`
+     and `packaging/macos/entitlements.plist`) and a **Developer ID Installer**
+     certificate (signs `khensu-setup-<v>-macos.pkg`).
+   - `entitlements.plist` enables only `disable-library-validation` (required
+     to host third-party VST3/AU plug-ins signed by other teams) and
+     `device.audio-input` (for push-to-talk voice commands).
+4. **Notarization, stapling, and distribution artifacts:**
+   - Submit the signed `.pkg` and `.dmg` to Apple's notary service via
+     `xcrun notarytool submit --wait` (using `KHENSU_NOTARY_PROFILE` or
+     `KHENSU_APPLE_ID` + `KHENSU_TEAM_ID` + `KHENSU_APP_PASSWORD`), then run
+     `xcrun stapler staple` so Gatekeeper passes offline.
+   - Outputs in `dist/macos/`: `khensu-setup-<v>-macos.pkg` (App →
+     `/Applications`, VST3 → `/Library/Audio/Plug-Ins/VST3`, AU →
+     `/Library/Audio/Plug-Ins/Components`, with per-user `~/` fallback),
+     drag-and-drop `.dmg`, plug-in `.zip`, and SHA-256 checksums.
+5. **CI automation (`.github/workflows/release-macos.yml`):**
+   - Configure the seven repository secrets (`MACOS_CODESIGN_IDENTITY`,
+     `MACOS_INSTALLER_IDENTITY`, `MACOS_CERTS_P12`, `MACOS_CERTS_PASSWORD`,
+     `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`) and trigger on a
+     `v*.*.*` tag or `workflow_dispatch` on `macos-15`.
+6. **Verification matrix (Intel + Apple Silicon):**
+   - Verify slices and signatures: `lipo -archs`, `codesign --verify --deep --strict`,
+     `spctl --assess --type execute` (app) and `--type install` (`.pkg`).
+   - Run `auval` on `Khensu Copilot.component` and `pluginval --strictness-level 10`
+     on VST3/AU.
+   - Install from the signed `.pkg` on both an Apple Silicon Mac and an Intel
+     Mac (using `arch -x86_64` under Rosetta 2 as an initial smoke check), then
+     verify first-run venv creation, analysis, fix rendering, export, and DAW
+     plug-in loading.
+
 ## Testing gates
 
 C++ (Catch2), Python (pytest), the DSP golden-regression fingerprint, and CI
-are run as the README's "Test it" section describes - the short version:
+are run as the README's "Verify changes" section describes - the short version:
 every change should leave all three Catch2 targets (`KhensuCoreTests`,
 `KhensuTests`, `KhensuPluginTests`) and the pytest suite green, and the golden fingerprint should only move when a change
 *intentionally* alters analyzer output.

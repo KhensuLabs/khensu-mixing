@@ -42,6 +42,7 @@ inline constexpr IssueCodeInfo kIssueCodes[] = {
     {"dc_offset",                    false, IssueOrigin::Engine},
     {"ai_artifacts",                 false, IssueOrigin::Legacy},  // FIX-13: AI detection is the service's
     {"silent_track",                 false, IssueOrigin::Service},
+    {"nothing_to_analyse",           false, IssueOrigin::Engine},  // AUD-FALSE-003: silent or too short
     // Tone
     {"centroid_too_bright",          false, IssueOrigin::Engine},
     {"centroid_too_dark",            false, IssueOrigin::Engine},
@@ -56,6 +57,7 @@ inline constexpr IssueCodeInfo kIssueCodes[] = {
     {"stereo_too_wide",              false, IssueOrigin::Engine},
     {"stereo_too_narrow",            false, IssueOrigin::Engine},
     {"phase_issue",                  false, IssueOrigin::Engine},
+    {"channel_silent",               false, IssueOrigin::Engine},  // AUD-FALSE-005
     {"mono_compat_warning",          false, IssueOrigin::Engine},
     {"sub_bass_too_wide",            false, IssueOrigin::Engine},
     {"translation_risk_high",        false, IssueOrigin::Engine},

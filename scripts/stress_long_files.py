@@ -107,7 +107,7 @@ def build(kind: str, folder: Path) -> Path:
 
 def run_route(route: str, path: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="khensu_long_") as appdata:
-        env = dict(os.environ, APPDATA=appdata)
+        env = dict(os.environ, APPDATA=appdata, KHENSU_DATA_DIR=appdata)
         t0 = time.time()
         try:
             p = subprocess.run([str(PY), "-c", CHILD, route, str(path)], cwd=ROOT / "local-services", env=env,

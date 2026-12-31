@@ -2,8 +2,7 @@
 // Fast-analysis throughput budgets for AudioAnalyzer (loudness + spectral +
 // dynamics + stereo + artifacts in one file pass). Hidden tag: run with
 //   KhensuCoreTests.exe "[.bench]"
-// Budgets are ~3-4x the 2026-10-17 baseline on an i7-11700K; see
-// docs/archive/2026-10-17-performance-baseline.md. Each case writes a fresh WAV of
+// Budgets are ~3-4x the 2026-10-17 baseline on an i7-11700K. Each case writes a fresh WAV of
 // a synthetic mix (chords, kick/snare, noise) so analyzers can't exit early.
 #include <catch2/catch_test_macros.hpp>
 #include <khensu/analysis/AudioAnalyzer.h>

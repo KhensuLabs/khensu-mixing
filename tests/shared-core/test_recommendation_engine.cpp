@@ -427,3 +427,124 @@ TEST_CASE("Unvalidated song-level findings are capped at a minor note (FULL-3)",
         }
     CHECK(sawHeaviness);
 }
+
+// AUD-FALSE-006: a finding whose own score says "not a problem" was listed
+// with the real ones and could be counted as resolved by the fix check.
+TEST_CASE("No finding under the severity floor leaves the engine (AUD-FALSE-006)", "[recengine][false006]")
+{
+    GenreEntry genre;
+    genre.id = "trap";
+    genre.lufs_range_max = -8.0f;
+    genre.lufs_range_min = -16.0f;
+    genre.true_peak_max = -1.0f;
+    genre.crest_factor_target_db = 9.0f;
+    CreativeTarget target;
+    RecommendationEngine engine;
+
+    // Sweep the crest factor across its ceiling in hundredths of a dB: just
+    // over the line the finding scores under the floor and must not appear.
+    bool sawCrestFinding = false;
+    for (int step = 0; step <= 600; ++step) {
+        AnalysisResult r;
+        r.file_id = "floor";
+        r.loudness.lufs_integrated = -12.0f;
+        r.loudness.true_peak_dbtp = -1.5f;
+        r.loudness.lra = 7.0f;
+        r.dynamics.crest_factor_db = 9.0f + 0.01f * static_cast<float>(step);
+        for (const auto& rec : engine.generate(r, genre, target)) {
+            INFO(rec.id << " severity " << rec.severity << " at crest " << r.dynamics.crest_factor_db);
+            if (rec.type == RecommendationType::Strength) {
+                CHECK(rec.severity == 0.0f);
+                continue;
+            }
+            CHECK(rec.severity >= RecommendationEngine::kMinFindingSeverity);
+            if (rec.id.find("crest_above_genre_target") != std::string::npos) sawCrestFinding = true;
+        }
+    }
+    CHECK(sawCrestFinding); // the finding still fires once it amounts to something
+}
+
+TEST_CASE("A silent or sub-block file gets one finding and no fix (AUD-FALSE-003)", "[recengine][false003]")
+{
+    GenreEntry genre;
+    genre.id = "pop";
+    CreativeTarget target;
+    RecommendationEngine engine;
+
+    // What the native pass reports for 10 s of digital silence: every tone,
+    // dynamics and low-end rule used to fire on these numbers.
+    AnalysisResult silent;
+    silent.file_id = "f";
+    silent.duration_seconds = 10.0;
+    silent.loudness.lufs_integrated = -70.0f;
+    silent.spectral.centroid_hz = 0.0f;
+    silent.spectral.balance_low = 0.0f;
+    silent.dynamics.crest_factor_db = 0.0f;
+
+    // A 50 ms tone: it "measures" -12 LUFS, under one 400 ms loudness block.
+    AnalysisResult tooShort = silent;
+    tooShort.duration_seconds = 0.05;
+    tooShort.loudness.lufs_integrated = -12.0f;
+    tooShort.loudness.true_peak_dbtp = 0.5f;
+
+    for (const auto* r : {&silent, &tooShort}) {
+        const auto recs = engine.generate(*r, genre, target);
+        REQUIRE(recs.size() == 1);
+        CHECK(recs[0].id == "nothing_to_analyse_f");
+        CHECK(recs[0].type != RecommendationType::Strength);
+        CHECK(recs[0].severity >= RecommendationEngine::kMinFindingSeverity);
+        CHECK(recs[0].suggested_parameters.empty()); // nothing a fix could render
+    }
+    CHECK(engine.generate(silent, genre, target)[0].what.find("silent") != std::string::npos);
+    CHECK(engine.generate(tooShort, genre, target)[0].what.find("too short") != std::string::npos);
+
+    // The same numbers on a result the native pass did not measure (no
+    // duration) are judged as before, and a normal file is not gated.
+    AnalysisResult unmeasured = silent;
+    unmeasured.duration_seconds = 0.0;
+    for (const auto& rec : engine.generate(unmeasured, genre, target))
+        CHECK(rec.id.find("nothing_to_analyse") == std::string::npos);
+    AnalysisResult normal = silent;
+    normal.duration_seconds = 180.0;
+    normal.loudness.lufs_integrated = -14.0f;
+    for (const auto& rec : engine.generate(normal, genre, target))
+        CHECK(rec.id.find("nothing_to_analyse") == std::string::npos);
+}
+
+TEST_CASE("A stereo file with one dead channel says so instead of 'too wide' (AUD-FALSE-005)",
+          "[recengine][false005]")
+{
+    GenreEntry genre;
+    genre.id = "pop";
+    genre.stereo_width_max = 0.7f;
+    CreativeTarget target;
+    RecommendationEngine engine;
+
+    AnalysisResult r;
+    r.file_id = "f";
+    r.channel_layout.channel_count = 2;
+    r.loudness.lufs_integrated = -14.0f;
+    r.loudness.true_peak_dbtp = -1.5f;
+    r.stereo.width = 1.0f; // what a single channel reads, by construction
+    r.stereo.correlation = 0.0f;
+
+    auto has = [](const std::vector<Recommendation>& recs, const char* code) {
+        for (const auto& rec : recs)
+            if (rec.id.rfind(code, 0) == 0) return true;
+        return false;
+    };
+    // Without the flag (an older stored result) the width rule still fires.
+    CHECK(has(engine.generate(r, genre, target), "stereo_too_wide"));
+
+    r.stereo.silent_channel = AnalysisResult::StereoData::kRightSilent;
+    const auto recs = engine.generate(r, genre, target);
+    CHECK(has(recs, "channel_silent"));
+    CHECK_FALSE(has(recs, "stereo_too_wide"));
+    CHECK_FALSE(has(recs, "stereo_too_narrow"));
+    CHECK_FALSE(has(recs, "strength_phase_clean"));
+    for (const auto& rec : recs)
+        if (rec.id.rfind("channel_silent", 0) == 0) {
+            CHECK(rec.what.find("right channel is silent") != std::string::npos);
+            CHECK(rec.suggested_parameters.empty());
+        }
+}

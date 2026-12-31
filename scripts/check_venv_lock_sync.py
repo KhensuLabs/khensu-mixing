@@ -71,9 +71,9 @@ def installed_versions() -> dict[str, str]:
 
 def _same(locked: str, installed: str) -> bool:
     try:
-        from packaging.version import Version
+        from packaging.version import InvalidVersion, Version
         return Version(locked) == Version(installed)
-    except Exception:
+    except (ImportError, InvalidVersion):
         return locked == installed
 
 

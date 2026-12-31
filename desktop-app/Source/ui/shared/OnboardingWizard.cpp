@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/shared/OnboardingWizard.cpp
 #include "OnboardingWizard.h"
+#include "ButtonRole.h"
 #include "KhensuTheme.h"
 
 namespace khensu {
@@ -18,11 +19,13 @@ const OnboardingPlan::Platform kPlatforms[] = {OnboardingPlan::Platform::Streami
 
 void OnboardingWizard::Card::paint(juce::Graphics& g)
 {
+    g.setColour(KhensuTheme::bgSurface);
     g.fillRoundedRectangle(getLocalBounds().toFloat(), 10.0f);
+    g.setColour(KhensuTheme::borderSubtle);
     g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 10.0f, 1.0f);
 }
 
-OnboardingWizard::OnboardingWizard(const GenreDatabase& genres) : genres_(genres)
+OnboardingWizard::OnboardingWizard(const GenreDatabase& genres, const OnlineSettings& online) : genres_(genres)
 {
     drawCardBackground_ = false; // Card paints itself
     setTitle(TRANS("Welcome to Khensu - setup"));
@@ -48,6 +51,31 @@ OnboardingWizard::OnboardingWizard(const GenreDatabase& genres) : genres_(genres
         card_.addChildComponent(b);
     }
     goalButtons_[0]->setToggleState(true, juce::dontSendNotification);
+
+    const struct {
+        juce::String text;
+        bool on;
+    } onlineRows[] = {
+        {TRANS("Use online features"), online.enabled},
+        {TRANS("Check GitHub for a new version when Khensu opens (sends nothing about you)"), online.updateCheck},
+        {TRANS("Download analysis models when a feature first needs them"), online.modelDownloads},
+        {TRANS("Look up songs by audio fingerprint (AcoustID, needs your own key)"), online.acoustidLookup},
+        {TRANS("Cloud chat with a provider you set up (needs your own key)"), online.llmCopilot},
+    };
+    for (const auto& row : onlineRows) {
+        auto* t = onlineToggles_.add(new juce::ToggleButton(row.text));
+        t->setToggleState(row.on, juce::dontSendNotification);
+        t->setTitle(row.text);
+        t->onClick = [this] { syncOnlineToggles(); };
+        card_.addChildComponent(t);
+    }
+    onlineNote_.setText(TRANS("Updates are never installed on their own. Change any of this later in Settings > "
+                              "Privacy & online."),
+                        juce::dontSendNotification);
+    onlineNote_.setFont(KhensuTheme::labelFont(type::caption));
+    onlineNote_.setMinimumHorizontalScale(0.9f);
+    card_.addChildComponent(onlineNote_);
+    syncOnlineToggles();
 
     int id = 1;
     for (const auto& g : genres_.listAll())
@@ -86,6 +114,7 @@ OnboardingWizard::OnboardingWizard(const GenreDatabase& genres) : genres_(genres
     nextButton_.onClick = [this] { next(); };
     for (auto* b : {&skipButton_, &backButton_, &nextButton_})
         card_.addAndMakeVisible(b);
+    button_role::markPrimary(nextButton_); // the one filled button
     nextButton_.addShortcut(juce::KeyPress(juce::KeyPress::returnKey));
 
     card_.addKeyListener(&goalKeys_);
@@ -96,7 +125,7 @@ OnboardingWizard::OnboardingWizard(const GenreDatabase& genres) : genres_(genres
 
 bool OnboardingWizard::GoalKeys::keyPressed(const juce::KeyPress& key, juce::Component*)
 {
-    if (wizard.step_ != 0) return false;
+    if (wizard.step_ != kGoalStep) return false;
     const int dir = key == juce::KeyPress::downKey ? 1 : key == juce::KeyPress::upKey ? -1 : 0;
     if (dir == 0) return false;
     int current = 0;
@@ -122,14 +151,16 @@ void OnboardingWizard::applyThemeColours()
         b->setColour(juce::ToggleButton::textColourId, KhensuTheme::textPrimary);
         b->setColour(juce::ToggleButton::tickColourId, KhensuTheme::accentTeal);
     }
+    for (auto* t : onlineToggles_)
+        t->setColour(juce::ToggleButton::textColourId, KhensuTheme::textPrimary);
+    onlineNote_.setColour(juce::Label::textColourId, KhensuTheme::textTertiary);
     pushToggle_.setColour(juce::ToggleButton::textColourId, KhensuTheme::textPrimary);
     chainText_.setColour(juce::TextEditor::backgroundColourId, KhensuTheme::bgRaised);
     chainText_.setColour(juce::TextEditor::textColourId, KhensuTheme::textPrimary);
     chainText_.setColour(juce::TextEditor::outlineColourId, KhensuTheme::borderSubtle);
-    for (auto* b : {&skipButton_, &backButton_, &nextButton_}) {
-        b->setColour(juce::TextButton::buttonColourId, KhensuTheme::accentTeal.withAlpha(0.15f));
-        b->setColour(juce::TextButton::textColourOffId, KhensuTheme::accentTeal);
-    }
+    // Skip is a way out, not an action of the step: text only.
+    skipButton_.setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
+    skipButton_.setColour(juce::TextButton::textColourOffId, KhensuTheme::textSecondary);
 }
 
 OnboardingPlan OnboardingWizard::currentPlan() const
@@ -166,7 +197,8 @@ void OnboardingWizard::choosePlatform(OnboardingPlan::Platform p)
 
 void OnboardingWizard::next()
 {
-    if (step_ < 2) {
+    if (step_ == kOnlineStep && onOnlineChoices) onOnlineChoices(onlineChoices());
+    if (step_ < kNumSteps - 1) {
         showStep(step_ + 1);
         return;
     }
@@ -176,6 +208,18 @@ void OnboardingWizard::next()
 void OnboardingWizard::back()
 {
     if (step_ > 0) showStep(step_ - 1);
+}
+
+OnboardingWizard::OnlineChoices OnboardingWizard::onlineChoices() const
+{
+    const auto on = [this](int i) { return onlineToggles_[i]->getToggleState(); };
+    return {on(0), on(1), on(2), on(3), on(4)};
+}
+
+void OnboardingWizard::syncOnlineToggles()
+{
+    for (int i = 1; i < onlineToggles_.size(); ++i)
+        onlineToggles_[i]->setEnabled(onlineToggles_[0]->getToggleState());
 }
 
 void OnboardingWizard::refreshPlanText()
@@ -197,32 +241,40 @@ void OnboardingWizard::refreshPlanText()
 
 void OnboardingWizard::showStep(int step)
 {
-    step_ = juce::jlimit(0, 2, step);
-    stepLabel_.setText(TRANS("STEP ") + juce::String(step_ + 1) + " OF 3", juce::dontSendNotification);
-    static const char* headings[] = {"What do you want to do?", "What are you aiming for?",
+    step_ = juce::jlimit(0, kNumSteps - 1, step);
+    stepLabel_.setText(TRANS("STEP ") + juce::String(step_ + 1) + " OF " + juce::String(static_cast<int>(kNumSteps)), juce::dontSendNotification);
+    static const char* headings[] = {"What do you want to do?", "What may leave this computer?",
+                                     "What are you aiming for?",
                                      "Your suggested starting chain"};
     static const char* bodies[] = {"Pick a goal - the rest of setup adapts to it.",
+                                   "Your audio is analyzed here and is never uploaded by these.",
                                    "Your genre and platform set loudness, tone and dynamics targets.",
                                    "A starting point, not a preset to keep - every stage explains why."};
     headingLabel_.setText(headings[step_], juce::dontSendNotification);
     bodyLabel_.setText(bodies[step_], juce::dontSendNotification);
 
     for (auto* b : goalButtons_)
-        b->setVisible(step_ == 0);
+        b->setVisible(step_ == kGoalStep);
+    for (auto* t : onlineToggles_)
+        t->setVisible(step_ == kOnlineStep);
+    onlineNote_.setVisible(step_ == kOnlineStep);
     for (juce::Component* c : std::initializer_list<juce::Component*>{&genreLabel_, &genreBox_, &platformLabel_,
                                                                       &platformBox_, &targetLabel_})
-        c->setVisible(step_ == 1);
-    chainText_.setVisible(step_ == 2);
-    pushToggle_.setVisible(step_ == 2);
-    backButton_.setEnabled(step_ > 0);
-    nextButton_.setButtonText(step_ == 2 ? TRANS("Finish") : TRANS("Next"));
+        c->setVisible(step_ == kTargetStep);
+    chainText_.setVisible(step_ == kChainStep);
+    pushToggle_.setVisible(step_ == kChainStep);
+    backButton_.setVisible(step_ > 0);
+    nextButton_.setButtonText(step_ == kNumSteps - 1 ? TRANS("Finish") : TRANS("Next"));
     refreshPlanText();
     resized();
 
     // Move keyboard focus to the step's first control.
-    juce::Component* first = step_ == 0   ? static_cast<juce::Component*>(goalButtons_[0])
-                             : step_ == 1 ? static_cast<juce::Component*>(&genreBox_)
-                                          : static_cast<juce::Component*>(&nextButton_);
+    juce::Component* first = &nextButton_;
+    if (step_ == kGoalStep)
+        for (auto* b : goalButtons_)
+            if (b->getToggleState()) first = b;
+    if (step_ == kOnlineStep) first = onlineToggles_[0];
+    if (step_ == kTargetStep) first = &genreBox_;
     if (first != nullptr && first->isShowing()) first->grabKeyboardFocus();
 }
 
@@ -243,10 +295,16 @@ void OnboardingWizard::resized()
     backButton_.setBounds(buttons.removeFromRight(80));
     b.removeFromBottom(10);
 
-    if (step_ == 0) {
+    if (step_ == kGoalStep) {
         for (auto* g : goalButtons_)
             g->setBounds(b.removeFromTop(36));
-    } else if (step_ == 1) {
+    } else if (step_ == kOnlineStep) {
+        for (int i = 0; i < onlineToggles_.size(); ++i) {
+            onlineToggles_[i]->setBounds(b.removeFromTop(36).withTrimmedLeft(i == 0 ? 0 : 24));
+        }
+        b.removeFromTop(8);
+        onlineNote_.setBounds(b.removeFromTop(20));
+    } else if (step_ == kTargetStep) {
         genreLabel_.setBounds(b.removeFromTop(18));
         genreBox_.setBounds(b.removeFromTop(28).removeFromLeft(320));
         b.removeFromTop(12);

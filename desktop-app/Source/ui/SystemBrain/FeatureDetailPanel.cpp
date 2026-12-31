@@ -242,7 +242,7 @@ void FeatureDetailPanel::paint(juce::Graphics& g)
 
     if (!hasFeature_) {
         KhensuEmptyState::paintInto(g, getLocalBounds().reduced(KhensuTheme::panelPadding),
-                                    TRANS("Select a feature to learn how Khensu analyses your mix"), {}); // UXR-6
+                                    TRANS("Select a feature to learn how Khensu analyzes your mix"), {}); // UXR-6
         return;
     }
 

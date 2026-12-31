@@ -7,7 +7,7 @@ using khensu::ipc::ILocalServiceBridge;
 
 TEST_CASE("HttpServiceBridge builds dynamic analysis, separation, and intake job routes", "[ipc][integration]")
 {
-    khensu::test::FakeApplyChainServer server(19724);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("POST /analyze/start", {200, R"({"job_id":"analysis-1"})"});
     server.setResponse("GET /analyze/status/analysis-1", {200, R"({"status":"completed","stage":"done","stage_index":1,"total_stages":1,"result":{}})"});
     server.setResponse("POST /analyze/analysis-1/cancel", {200, R"({"ok":true})"});
@@ -46,7 +46,7 @@ TEST_CASE("HttpServiceBridge builds dynamic analysis, separation, and intake job
 TEST_CASE("HttpServiceBridge sends a fix check as an advanced job with purpose fix_check (FEAT-1)",
           "[ipc][integration][feat1]")
 {
-    khensu::test::FakeApplyChainServer server(19725);
+    khensu::test::FakeApplyChainServer server;
     server.setResponse("POST /analyze/start", {200, R"({"job_id":"analysis-1"})"});
     HttpServiceBridge bridge(server.baseUrl().toStdString(), 1000, 0);
 

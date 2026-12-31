@@ -1,4 +1,5 @@
 #include "HostedLoadQuarantine.h"
+#include <khensu/common/AppPaths.h>
 
 #include "ProcessAlive.h"
 
@@ -61,12 +62,7 @@ juce::File HostedLoadQuarantine::defaultMarkerFile()
     // paths in the user's real marker file.
     const auto overridePath = juce::SystemStats::getEnvironmentVariable("KHENSU_HOSTED_LOAD_MARKERS", {});
     if (overridePath.isNotEmpty() && juce::File::isAbsolutePath(overridePath)) return juce::File(overridePath);
-#if JUCE_WINDOWS
-    const auto base = juce::File::getSpecialLocation(juce::File::windowsLocalAppData);
-#else
-    const auto base = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
-#endif
-    return base.getChildFile("KhensuMixing").getChildFile("copilot-hosted-load-markers.txt");
+    return juce::File(juce::String(khensu::AppPaths::localDataDirectory())).getChildFile("copilot-hosted-load-markers.txt");
 }
 
 HostedLoadQuarantine& HostedLoadQuarantine::shared()

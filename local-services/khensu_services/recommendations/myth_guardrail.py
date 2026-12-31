@@ -47,6 +47,8 @@ MYTHS: dict[str, tuple[bool, str]] = {
     "under_compressed": (False, ""),
     "stereo_too_narrow": (False, ""),
     "phase_issue": (False, ""),
+    "channel_silent": (False, ""),
+    "nothing_to_analyse": (False, ""),
     "clipping_detected": (False, ""),
     "noise_floor_high": (False, ""),
     "dc_offset": (False, ""),

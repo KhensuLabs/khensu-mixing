@@ -322,8 +322,8 @@ def _load_track(path: str) -> np.ndarray:
     try:
         y, sr = sf.read(path, dtype="float32", always_2d=True)
     except Exception:
-        import librosa
-        mono_or_multi, sr = librosa.load(path, sr=None, mono=False)
+        from khensu_services.analysis.context import load_audio
+        mono_or_multi, sr = load_audio(path, sr=None, mono=False)
         y = np.atleast_2d(mono_or_multi).T.astype(np.float32)
     sr = int(sr)
     if y.shape[1] == 1:
@@ -524,8 +524,8 @@ def _measure_for_consistency(path: str) -> dict[str, Any]:
     try:
         y, sr = sf.read(path, dtype="float32", always_2d=True)
     except Exception:
-        import librosa
-        raw, sr = librosa.load(path, sr=None, mono=False)
+        from khensu_services.analysis.context import load_audio
+        raw, sr = load_audio(path, sr=None, mono=False)
         y = np.atleast_2d(raw).T
     x = y.T
     lufs = integrated_lufs(x, int(sr))

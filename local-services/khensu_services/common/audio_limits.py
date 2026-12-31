@@ -38,6 +38,16 @@ class AudioInputProbeError(ValueError):
     """The service cannot safely obtain a usable audio header."""
 
 
+class AudioTooShortError(AudioInputProbeError):
+    """The file decodes, but holds less than one analysis block (AUD-FEAT-003)."""
+
+
+# One analysis block. Below this no spectrum, loudness gate or beat can be
+# measured, and the constant-Q transform raises (a one-sample file was a 500
+# on /analyze). ~46 ms at 44.1 kHz.
+MIN_ANALYSIS_FRAMES = 2048
+
+
 # Un-probeable fallback (AUDIT-075): when neither libsndfile nor mutagen can
 # read a header (an unusual container that audioread/ffmpeg would still decode),
 # bound the decode by file size instead of skipping the budget. 32x is a
@@ -95,6 +105,10 @@ def validate_audio_decode_budget(file_path: str) -> None:
         # A header with no sample data (an aborted export, a placeholder file):
         # nothing to analyse, and every downstream divide-by-length would fail.
         raise AudioInputProbeError("Audio file contains no samples")
+    if frames < MIN_ANALYSIS_FRAMES:
+        raise AudioTooShortError(
+            f"Audio is too short to analyse: {frames} sample{'s' if frames != 1 else ''} "
+            f"({1000.0 * frames / samplerate:.0f} ms). At least {MIN_ANALYSIS_FRAMES} samples are needed.")
 
     duration_seconds = frames / samplerate
     decoded_bytes = frames * channels * 4

@@ -28,7 +28,7 @@ screen and feature. For how the measurements work, see
   defaults are the folders DAWs scan), and the parts you want (app, VST3,
   CLAP, ARA). It installs for your account without administrator rights, or
   for everyone when run as administrator.
-- 🍎 **macOS 11+ (v1.1), Intel and Apple Silicon:** open the `.pkg`, choose
+- 🍎 **macOS 12+ (v1.1), Intel and Apple Silicon:** open the `.pkg`, choose
   *Install for me only* or *for all users*, and untick parts you don't need;
   or drag the bundles from the `.dmg` wherever you like. Unless the package
   carries its own Python, the analysis engine needs **Python 3.11, 3.12 or
@@ -89,7 +89,10 @@ track...** until one is open.
   session per track in album order).
 - Khensu shows what it detected: genre (a suggestion, never applied for you),
   key and tempo. **Confirm genre**, or **Change target...** to pick a genre
-  and a playback intent (streaming, club, broadcast, headphone).
+  and a playback intent (streaming, club, broadcast, headphone). The
+  platform you chose in first-run setup is the starting intent (club and
+  broadcast set their own; the streaming services share "streaming") and
+  the starting export target.
 - **Create Session**. Pipeline options (skip deep analysis, stems) are under
   **Advanced**.
 - Before a file is dropped, Intake shows your recent sessions, the trend of
@@ -103,18 +106,28 @@ track...** until one is open.
 - **Fix only in...** (a finding's ... menu) renders its fix in one section -
   "fix the chorus only" - crossfaded in and out; the rest of the track is left
   as it is.
-- While a fixed version is current, **What the current version changed**
-  shows it measured: the difference spectrum and the difference in loudness
-  over time. Toggling A/B glides the spectrum between the two versions.
+- **Show curves** on a fix's result shows what it changed, measured: the
+  difference spectrum and the difference in loudness over time. Toggling A/B
+  glides the spectrum between the two versions.
 - Findings sorted by severity (red severe, amber moderate, blue minor).
+- A file that is silent, or shorter than 0.4 s, gets one finding - **Nothing
+  to analyse** - and no fix. A stereo file with one dead channel gets
+  **Channel silent** (which side) instead of "stereo too wide".
+- A fix's file is named after the finding: `song_fix_true_peak_above_<time>.wav`.
 - **Fix** renders the finding's fix from the current version, through the
   safety gates; fixes stack. **Mark done** if you fixed it yourself;
   **Dismiss** with a reason (Khensu learns your taste from it); **Reopen**
   undoes either; **Why?** opens the full reasoning.
-- After a fix, each row shows the **fix check**: resolved, improved,
-  unchanged, worse or new, with the measured change. **Hear what changed**
-  loops each region the fix altered; an improved finding offers **Stronger**
-  or **Gentler**.
+- A "too quiet" finding on a master whose true peak is already at the
+  ceiling has no **Fix**: a boost would clip. Its text says to control the
+  peaks first.
+- After a fix, its row opens as a **result card**: the measurement before and
+  after, the target, what else moved, the processing and the file. The card
+  has **Hear A/B**, **Hear the change** (loops each region the fix altered),
+  **Show file** and **Undo**. An issue is done only when the new version no
+  longer shows it. A fix that changed nothing says **No change**, and one that
+  only helped says **Better, not fixed yet** and offers **Stronger** or
+  **Gentler**; both leave the issue open.
 - **Fix top issue** (`F`) fixes the first fixable finding.
 - **Fix all safe** (`Shift+F`) renders every *safe* fix as one version: a
   finding qualifies when its fix is not advice-only, is not a denoise, and
@@ -236,6 +249,10 @@ track...** until one is open.
   against the whole track and the genre norm.
 - **Snapshots ->** opens Mix / Master > Versions, where snapshots and
   version comparison live; the **Timeline** shows findings over time.
+- **Tuning Reference** and the tempo say when there is nothing to read: noise or
+  percussion shows "No stable pitch found" (A=440 is assumed) instead of an
+  A= number, a tempo with no beat behind it has confidence 0, and no genre is
+  suggested for audio with no beat.
 
 ### 🎚️ Mix / Master - *audition and apply fixes, compare with the original*
 Six views along the top: **Loudness**, **EQ editor**, **Versions**,
@@ -285,9 +302,20 @@ Six views along the top: **Loudness**, **EQ editor**, **Versions**,
 - Recommendations show their whole text, wrapped.
 
 ### 🎤 Vocal - *pitch, timing, gain rides and takes*
-- **Stems**: separate vocals, drums, bass and other (Demucs, or RoFormer when
-  installed); a multitrack session uses its own tracks instead.
+- **Stems**: separate vocals, drums, bass and other (Demucs, or RoFormer,
+  whose 913 MB model is downloaded the first time); a multitrack session uses its own tracks instead. When a song
+  opens, a notice offers **Separate stems**; Settings > Files can make that
+  always or never happen instead.
+- **Where the files go**: stems, renders and previews are written to one
+  Khensu folder - `Documents\Khensu Mixing\<song>_<id>\` (stems in its
+  `stems` folder) - never into the folder your song is in. **Files** in the
+  top strip opens the open song's folder. Settings > Files changes the
+  folder, or puts files beside the source as older versions did. Deleting a
+  session removes what Khensu generated for it and leaves your own files.
 - **Takes**: one bin for comping, take alignment and preflight.
+- **Remove Reverb** (Edit tab): takes the room or printed reverb out of the
+  current vocal, by the amount you set. Its 205 MB model is downloaded the
+  first time; mono and stereo files.
 - **Edits that stack** on one current vocal: vocal macros with live
   audition, gain riding, de-essing, pitch editing with snap-to-key, harmony
   MIDI and lyric intelligibility.
@@ -355,7 +383,8 @@ Four steps:
 
 ### 🤖 Copilot - *ask the mix assistant and run its agents*
 One row of views: **Chat**, **Client feedback**, **Taste profile**,
-**Mastering**, **Auto-mix**, **Generated chain** and **Hosted plugins**.
+**Mastering**, **Autopilot**, **Auto-mix**, **Generated chain** and **Hosted
+plugins**.
 
 - **Chat** about your mix; answers use the session's findings (you can turn
   that context off for cloud models). The sidebar's **Gain staging** line
@@ -365,6 +394,17 @@ One row of views: **Chat**, **Client feedback**, **Taste profile**,
   intensity control.
 - **Agentic mixing loop**: renders a step, re-measures it at matched loudness,
   keeps or reverts it - every step is in the render tree.
+- **Autopilot** works at the level chosen in **Settings**: 1 lists what it
+  would fix, 2 runs the auto-mix, 3 plans gain staging for the open FL Studio
+  project and 4 plans a full clean-up (track names, colors, group buses, gain
+  staging). Play the loudest part while it plans. Nothing is written until
+  **Apply to FL Studio**, and one Undo in FL takes it all back. Levels 3 and 4
+  need FL Studio open with the Khensu Bridge script.
+- The level in Settings is a limit the analysis engine enforces: nothing -
+  the app, the `khensu-mcp` tools or a script - runs a higher one, and only
+  the Settings screen raises it. Changing the DAW from outside the app also
+  needs **Allow agents to write to the DAW until Khensu closes** (Settings,
+  off at every start); without it those tools can only preview.
 - Typed or spoken instructions ("make the chorus 1 dB louder than the
   verse"). Everything works offline; a language model is optional (local
   llama.cpp / Ollama / LM Studio are detected; Anthropic, Google,
@@ -404,7 +444,8 @@ One row of views: **Chat**, **Client feedback**, **Taste profile**,
   chart (click a bar to pick that genre).
 - Build a library of your own references: tag them, give each a genre, filter
   by either.
-- **Similar references** finds the ones nearest your mix; search by
+- **Similar references** finds the ones nearest your mix and, with five or
+  more, says whether the mix sits inside or outside the set; search by
   description ("warm, wide, slow").
 - Make one the session's reference: the comparison updates at once. **Fit a
   chain** toward a reference or your genre, with an amount control and the
@@ -454,11 +495,11 @@ Six sections in one segmented row (`Ctrl+1` ... `Ctrl+6`):
   asks the other instance to cut the band (a bell, 1-4 dB by how close the
   two levels are, on a free EQ band); **Remove cut** puts the band back, and
   the other instance's own Undo takes it out too. Works between instances
-  of the same plugin format in the same DAW process: the VST3, the CLAP and
-  the ARA2 VST3 are separate plugin files, each with its own hub, so a VST3
-  instance and a CLAP instance in one project do not see each other. Use
-  one format on every track you want in the Mix Hub. Hosts that sandbox or
-  bridge plugins into separate processes show each instance only itself.
+  across VST3, CLAP and ARA2 instances in the same DAW process. The formats
+  exchange recent track frames and Unmask requests through a bounded,
+  process-scoped file in Khensu's user data folder. Hosts that sandbox or
+  bridge plugins into separate processes show only instances in the same
+  process.
 - **Chat** - the copilot assistant.
 - **Reference** - load a reference track (or drop one on this tab). It plays
   loudness-matched to your track (integrated or short-term), with a 15 ms
@@ -473,7 +514,10 @@ Six sections in one segmented row (`Ctrl+1` ... `Ctrl+6`):
   (saved per instance).
 - **Issue timeline** that seeks the host; fixes written back as plugin
   automation, or exported as MIDI CC / REAPER envelopes.
+  Fix automation follows the host audio timeline, including seeks and loops;
+  it is disabled for offline renders.
 - **ARA**: analysis reads the audio straight from the host, no bounce.
+  Removing a source cancels its in-flight analysis between read blocks.
 - **Capture...**: record the next 4, 8 or 16 bars (or the loop) and the desktop
   app opens it as a new session.
 - **Meters**: loudness (momentary, short-term and integrated LUFS against a
@@ -501,6 +545,8 @@ Six sections in one segmented row (`Ctrl+1` ... `Ctrl+6`):
 - **Knobs**: the value is written under each knob with its unit. Drag (Shift
   for fine) or scroll to change it, double-click it (or press Enter) to type a
   value - "1.2k", "-3 dB", "70%" - and Alt/Option-click to reset it.
+  A burst of scroll changes counts as one parameter gesture and one Undo
+  step after 250 ms without wheel input.
 - **Undo**: every change you make - a knob move, a preset, Apply top fix, an
   A / B switch - is one step. **Ctrl+Z** undoes, **Ctrl+Shift+Z** / **Ctrl+Y**
   redoes (Cmd on macOS), or use the arrows beside the preset bar; **History**
@@ -513,9 +559,8 @@ Six sections in one segmented row (`Ctrl+1` ... `Ctrl+6`):
 
 - 🔒 **Privacy & online** - a master switch and a switch per online feature:
   AcoustID song identification, the cloud chat model, ML model downloads,
-  Hugging Face access, **Check for new versions** (with **Check now** and
-  **Download updates automatically**), the opt-in LAN listening room, and the
-  shared reference-profile index. With the master switch off, nothing leaves
+  Hugging Face access, **Check for new versions** (with **Check now**), the
+  opt-in LAN listening room, and the shared reference-profile index. With the master switch off, nothing leaves
   your computer.
 - 🤖 **AI providers** - model choice and API keys (stored in the OS credential
   store), and whether the session's analysis is shared with a cloud model.
@@ -535,23 +580,48 @@ components, Audio and MIDI / OSC, Content credentials, Data and diagnostics.
   smoke behind the glass panels, which follows the music's loudness while it
   plays; it holds still when the app isn't the active window, with Reduce
   motion, or when you turn it off), GPU rendering.
+- 🗂 **Files** - where generated audio goes (the Khensu folder, a folder you
+  choose, or beside the source) and whether stems are separated when a song
+  opens (ask, always, never).
 - 🧯 **Data and diagnostics** - export a diagnostics bundle (logs, crash
   reports, your genre examples); it stays on your computer until you share
-  it. **Clear analysis cache** shows the cache's size and the model registry;
+  it. Every run keeps a log: `logs\app-<time>.log` (the app) and
+  `logs\engine-<time>.log` (the analysis engine) in the data folder, the
+  newest ten and five kept. **Diagnose analysis service** names the folder. **Clear analysis cache** shows the cache's size and the model registry;
   **Forget** shows how many genre examples you have per genre. **Service
   diagnostics** (Refresh) shows the engine's memory, job queues, cloud-model
-  spend and security events. Back up the database.
+  spend and security events.
+- **Data:** Khensu backs its database up once a day (on for a new install) and
+  keeps the newest seven copies. **Back up now...** saves a copy where you
+  choose. **Restore...** checks a backup, shows when it was made and how many
+  sessions it holds, and puts it in place the next time Khensu opens; close any
+  DAW with the Khensu plug-in first. The database it replaces stays in the
+  backups folder as `khensu-replaced-<date>.db`.
 
 ---
 
 ## 6. Updates
 
-- Khensu checks for a newer release when it opens and when you press
-  **Check now** (Settings) or **Check for updates** (`Ctrl+K`).
-- With **Download updates automatically** on, the new installer downloads in
-  the background and is kept only if it matches the checksum GitHub publishes.
-- The notice then says it is ready: closing Khensu installs it into the same
-  folders; **Restart now** installs it and reopens the new version.
+- Khensu checks the public repository on GitHub for a newer release when it
+  opens and when you press **Check now** (Settings) or **Check for updates**
+  (`Ctrl+K`). The check downloads nothing.
+- A newer release opens the update notice at the top right: the version
+  you have and the new one, and what changed in every release since yours, in
+  a scrolling list grouped by kind of work.
+- **Skip this version** never offers that release again (a later one is
+  offered as usual). **Later** closes the notice until the next start.
+- **Install now** downloads the installer and shows how much has arrived, the
+  download speed and the time left (**Cancel** stops it). The file is kept only if it matches the SHA-256
+  GitHub publishes; a release without one is not downloaded - the notice
+  links to the release page instead.
+- **Install and restart** closes Khensu, installs into the same folders and
+  opens the new version. Nothing installs unless you choose this: closing
+  Khensu with an update downloaded leaves it for next time. If a DAW has the
+  Khensu Copilot plug-in loaded, the notice asks you to close it first, and
+  the installer refuses to run over it, so the app and the plug-in stay on
+  the same version.
+- A copy not installed by the Khensu installer (a build from source) is
+  shown the release page instead.
 - With update checks off, Khensu never contacts GitHub.
 
 ---
@@ -628,6 +698,55 @@ separate stems.
 
 ---
 
+### Hosting a shared reference-profile index
+
+The app can import a reference profile from a hosted HTTPS index. The index
+contains profile names, genre IDs, a count, and a SHA-256 digest for each
+download. Profile bundles carry only the approved numeric metrics; they do not
+contain audio or file paths. Downloads are rejected if the URL is not HTTPS,
+the digest is wrong, the profile schema is invalid, or a metric is outside its
+plausible range. The feature also follows the Online features master switch and
+the Shared reference-profile index setting.
+
+#### Prepare static files
+
+Export one or more profiles from References > Reference profiles or the
+POST /references/profiles/export service route. Put those JSON exports in an
+input folder, then build a static site directory. For example:
+
+    python scripts/build_reference_profile_index.py .\profile-exports .\public-profiles --base-url https://profiles.example.org/khensu/
+
+Upload the contents of public-profiles to that HTTPS directory. The app's
+index URL is https://profiles.example.org/khensu/index.json. The helper
+validates every input using the same profile parser as the service, strips
+free-text notes and timestamps, writes content-addressed profile bundles, and
+includes each bundle's digest in index.json.
+
+The hosting service must serve the JSON files over HTTPS. It needs no write API,
+account, or audio upload: publishing is a maintainer-controlled static-file
+deployment. Review profile names and genres for attribution and sharing rights
+before publishing.
+
+#### Verify a deployment
+
+1. Open Settings > Online features and enable Shared reference-profile index.
+2. In References > Reference profiles, browse to the index.json HTTPS URL.
+3. Fetch a listed bundle and confirm it appears in the local profile library.
+4. Disable the index setting and confirm browsing is refused. The shared profile
+   index is a read-only download; imports remain in the user's local library.
+
+The helper and the client parser are covered by local tests. The hosted index is
+not considered complete until maintainers deploy a real index and verify it
+through the app.
+
+#### Deployment status
+
+The repository has no configured GitHub Pages site (the Pages API returned
+404 during the 2026-12-02 validation), and no alternate HTTPS host is configured
+in this checkout. Do not count the local builder tests as a hosted deployment.
+Publishing remains a maintainer operation after selecting a host and reviewing
+the profiles and their sharing rights.
+
 ## 9. Experimental features
 
 An experimental feature works and is tested on synthetic input, but its
@@ -637,9 +756,12 @@ the Analysis screen's default Essentials view. Findings from the
 experimental song-level models (hooks, memorability, heaviness, structure,
 the loudness arc) are shown as minor notes until they are checked.
 The check for hooks, memorability and heaviness is a pairwise listening
-study (`scripts/listener_study.py prepare-pairs` / `score-pairs`): 40
-Creative Commons clips, 120 pairs, "which clip ...?", with a keep /
-recalibrate / cut rule fixed before any answer is read.
+study (`scripts/listener_study.py prepare-pairs` / `score-pairs`): the
+prepared study contains 40 Creative Commons clips and 120 pairs, with a
+"which clip ...?" question and a keep / recalibrate / cut rule fixed before
+any answer is read. All 40 clips in the prepared set are licensed for
+sharing with attribution. No listener ratings have been collected yet, so
+this is a prepared study rather than a model quality result.
 
 | Feature (id) | What still needs checking |
 |---|---|
@@ -657,7 +779,7 @@ recalibrate / cut rule fixed before any answer is read.
 | Similar references (`similar_references`) | Partly checked on 209 released tracks: with CLAP the nearest track shares the genre family 59% of the time (chance 23%); the hand-built fallback, used when CLAP is not installed, is near chance (30%). Still open: a user's own library |
 | Local LLM (`local_llm`) | Partly checked with Ollama and a 7B GGUF model (qwen2.5-coder): every structured reply valid, 0.8 s median, 85% of mixing commands read as the rule parser reads them. Still open: the in-process GGUF path (llama-cpp-python) |
 | Voice commands (`voice_commands`) | Partly checked with synthetic voices: 95% of spoken commands parse as typed (94% with room noise); "de-ess" is the usual miss. Still open: real voices in a control room |
-| Reference profiles (`reference_profiles`) | A hosted shared index |
+| Reference profiles (`reference_profiles`) | A deployed hosted index and in-app browse/fetch check; see [Hosting a shared reference-profile index](#hosting-a-shared-reference-profile-index) |
 | Stem Rebalance toward a reference (`stem_rebalance_reference`) | The suggested stem gains on real mix and reference pairs (checked so far with stand-in separations only) |
 
 ---

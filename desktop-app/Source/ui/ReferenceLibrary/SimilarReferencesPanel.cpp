@@ -23,6 +23,22 @@ juce::String backendNote(const juce::var& response)
 }
 } // namespace
 
+juce::String SimilarReferencesPanel::closenessText(const juce::var& closeness)
+{
+    namespace Field = af::ReferenceCloseness;
+    const int total = (int)closeness[Field::references];
+    if (total <= 0) return {};
+    const int beaten = (int)closeness[Field::closer_than];
+    if (beaten <= 0)
+        return TRANS("Outside your references: each of the %n is closer to the rest than this mix is.")
+            .replace("%n", juce::String(total));
+    if (beaten >= total)
+        return TRANS("Right at the centre of your %n references.").replace("%n", juce::String(total));
+    return TRANS("Inside your references: closer to the set than %k of the %n are.")
+        .replace("%k", juce::String(beaten))
+        .replace("%n", juce::String(total));
+}
+
 void SimilarReferencesPanel::applyThemeColours()
 {
     titleLabel_.setColour(juce::Label::textColourId, KhensuTheme::textPrimary);
@@ -300,9 +316,11 @@ void SimilarReferencesPanel::findSimilar()
         self.list_.updateContent();
         self.list_.deselectAllRows();
         const int indexed = (int)v[af::EmbeddingSimilarResponse::index_size];
+        const auto closeness = closenessText(v[af::EmbeddingSimilarResponse::closeness]);
         self.statusLabel_.setText(indexed == 0 ? TRANS("No references indexed yet - add some first.")
-                                                : backendNote(v),
-                                   juce::dontSendNotification);
+                                  : closeness.isEmpty() ? backendNote(v)
+                                                        : closeness + " (" + backendNote(v) + ")",
+                                  juce::dontSendNotification);
         self.repaint();
     }, [](SimilarReferencesPanel& self) { self.setBusy(false, {}); });
 }

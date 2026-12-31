@@ -795,6 +795,50 @@ def _upward_gain_db(over_db: np.ndarray, ratio: float, knee_db: float) -> np.nda
     return gain
 
 
+#: TD-13: the ratio grid crest_gain_db searches (1 + k x step, k >= 1, up to
+#: the ``ratio`` parameter). The native stage (UpwardExpanderCore.h,
+#: kCrestSolveRatioStep) walks the same grid.
+CREST_SOLVE_RATIO_STEP = 0.05
+
+
+def _crest_db(y: np.ndarray) -> float:
+    """The crest factor DynamicsAnalyzer reports: per channel the sample peak
+    over the RMS, in dB, the largest over the channels (silent ones skipped)."""
+    best = None
+    for ch in y:
+        rms = float(np.sqrt(np.mean(ch * ch)))
+        if rms > 0.0:
+            c = 20.0 * np.log10(float(np.max(np.abs(ch))) / rms)
+            best = c if best is None else max(best, c)
+    return 0.0 if best is None else best
+
+
+def upward_expander_solve_ratio(x: np.ndarray, shape_db: np.ndarray, max_ratio: float,
+                                max_gain_db: float, crest_gain_db: float) -> float:
+    """TD-13: the smallest ratio on the CREST_SOLVE_RATIO_STEP grid (up to
+    ``max_ratio``) whose expansion raises the crest factor of ``x`` by
+    ``crest_gain_db``, or, when none does, the grid ratio that raises it most.
+
+    ``shape_db`` is the static curve at slope 1 (ratio 2) for every frame:
+    the curve is linear in the slope (knee included), so the gain at ratio R
+    is min((R - 1) x shape, max_gain_db) and the detector runs once. The
+    crest factor is scale-free, so the level match does not change it.
+    Crest can fall again at high ratios (the max_gain_db cap stops the
+    peaks while the body keeps rising), hence a scan, not a bisection."""
+    base = _crest_db(x)
+    steps = int(np.floor((max_ratio - 1.0) / CREST_SOLVE_RATIO_STEP + 1e-9))
+    best_ratio, best_gain = 1.0, 0.0
+    for k in range(1, steps + 1):
+        r = 1.0 + k * CREST_SOLVE_RATIO_STEP
+        g = 10.0 ** (np.minimum((r - 1.0) * shape_db, max_gain_db) / 20.0)
+        gain = _crest_db(x * g[np.newaxis, :]) - base
+        if gain >= crest_gain_db:
+            return r
+        if gain > best_gain:
+            best_ratio, best_gain = r, gain
+    return best_ratio
+
+
 def _apply_upward_expander(audio: np.ndarray, sr: int,
                            threshold_db: float = -24.0,
                            ratio: float = 1.3,
@@ -803,7 +847,12 @@ def _apply_upward_expander(audio: np.ndarray, sr: int,
                            release_ms: float = 100.0,
                            max_gain_db: float = 6.0,
                            detector_highpass_frequency_hz: float = 0.0,
-                           auto_gain: float = 1.0) -> np.ndarray:
+                           auto_gain: float = 1.0,
+                           crest_gain_db: float = 0.0) -> np.ndarray:
+    """crest_gain_db > 0 (TD-13): ``ratio`` is the most the stage may use, and
+    the ratio actually applied is solved on the whole signal
+    (upward_expander_solve_ratio) to raise its crest factor by that much -
+    the over_compressed finding asks for the gap to its genre floor."""
     if ratio <= 1.0 or max_gain_db <= 0.0:
         return audio
     was_1d = audio.ndim == 1
@@ -819,7 +868,14 @@ def _apply_upward_expander(audio: np.ndarray, sr: int,
     rel = float(np.exp(-1.0 / (max(0.01, release_ms) * 0.001 * sr)))
     env = _ar_follower(detector, atk, rel)
     level_db = 20.0 * np.log10(np.maximum(env, 1e-10))
-    gain_db = np.minimum(_upward_gain_db(level_db - threshold_db, ratio, knee_db), max_gain_db)
+    if crest_gain_db > 0.0:
+        shape_db = _upward_gain_db(level_db - threshold_db, 2.0, knee_db)
+        ratio = upward_expander_solve_ratio(x, shape_db, ratio, max_gain_db, crest_gain_db)
+        if ratio <= 1.0:
+            return audio
+        gain_db = np.minimum((ratio - 1.0) * shape_db, max_gain_db)
+    else:
+        gain_db = np.minimum(_upward_gain_db(level_db - threshold_db, ratio, knee_db), max_gain_db)
     out = x * (10.0 ** (gain_db / 20.0))[np.newaxis, :]
     if auto_gain >= 0.5:
         in_sq = float(np.sum(x * x))

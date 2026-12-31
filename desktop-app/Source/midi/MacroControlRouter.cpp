@@ -1,5 +1,6 @@
 // desktop-app/Source/midi/MacroControlRouter.cpp
 #include "MacroControlRouter.h"
+#include "../JsonSchemaKeys.h"
 #include "../IAppController.h"
 
 namespace khensu {
@@ -123,10 +124,10 @@ void MacroControlRouter::load()
     auto pref = controller_.sessions().sessionManager().getUserPreference(kPrefKey);
     if (!pref.is_ok() || pref.value().empty()) return;
     const auto v = juce::JSON::parse(juce::String(pref.value()));
-    engine_.fromVar(v["mappings"]);
-    const int port = static_cast<int>(v["osc_port"]);
-    if (port > 0) enableOsc(port, static_cast<bool>(v["osc_allow_network"]));
-    ci_.setEnabled(static_cast<bool>(v["midi_ci"]));
+    engine_.fromVar(v[khensu::json_keys::midi::mappings]);
+    const int port = static_cast<int>(v[khensu::json_keys::midi::osc_port]);
+    if (port > 0) enableOsc(port, static_cast<bool>(v[khensu::json_keys::midi::osc_allow_network]));
+    ci_.setEnabled(static_cast<bool>(v[khensu::json_keys::midi::midi_ci]));
     if (onChange) onChange();
 }
 

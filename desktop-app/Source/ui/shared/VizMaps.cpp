@@ -104,7 +104,7 @@ juce::Colour stoppedTint(juce::Colour c)
     return c.interpolatedWith(grey.withAlpha(c.getFloatAlpha()), 0.65f).withMultipliedAlpha(0.8f);
 }
 
-juce::String stoppedCaptionText() { return TRANS("Stopped - analysed values"); }
+juce::String stoppedCaptionText() { return TRANS("Stopped - analyzed values"); }
 
 void paintStoppedCaption(juce::Graphics& g, juce::Rectangle<float> area)
 {

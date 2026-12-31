@@ -168,6 +168,7 @@ std::string SessionManager::sessionToJson(const Session& s) const
     tgt->setProperty("heaviness_target", s.target.heaviness_target);
     tgt->setProperty("memorability_target", s.target.memorability_target);
     tgt->setProperty("vision_statement", juce::String(s.target.vision_statement));
+    tgt->setProperty("material", juce::String(s.target.material)); // AUD-WIRE-001
     tgt->setProperty("run_deep_analysis", s.target.run_deep_analysis);
     tgt->setProperty("use_genre_targets", s.target.use_genre_targets);
     tgt->setProperty("genre_confirmed_source", juce::String(s.target.genre_confirmed_source));
@@ -225,6 +226,8 @@ Session SessionManager::sessionFromJson(const std::string& jsonStr) const
     s.target.heaviness_target = static_cast<float>(static_cast<double>(t["heaviness_target"]));
     s.target.memorability_target = static_cast<float>(static_cast<double>(t["memorability_target"]));
     s.target.vision_statement = t["vision_statement"].toString().toStdString();
+    if (const auto material = t["material"].toString(); material == "mix" || material == "master")
+        s.target.material = material.toStdString(); // absent in older sessions: decided from the files
     s.target.run_deep_analysis = t.hasProperty("run_deep_analysis") ? static_cast<bool>(t["run_deep_analysis"]) : true;
     // Sessions saved before P0-1 have neither key: targets on, unconfirmed.
     s.target.use_genre_targets = t.hasProperty("use_genre_targets") ? static_cast<bool>(t["use_genre_targets"]) : true;
@@ -408,15 +411,19 @@ Result<void> SessionManager::deleteSession(const std::string& id)
     const std::lock_guard<std::recursive_mutex> dbLock(*m_dbMutex);
     if (!m_db) return Result<void>::err("Database not open");
     try {
-        // The session's source paths, for its annotation prefs.
+        // The session's source paths, for its annotation prefs, and its file
+        // ids, for its fix records.
         std::vector<std::string> sourcePaths;
+        std::vector<std::string> fileIds;
         {
             SQLite::Statement q(*m_db, "SELECT data_json FROM sessions WHERE id = ?");
             q.bind(1, id);
             if (q.executeStep()) {
                 const auto stored = sessionFromJson(q.getColumn(0).getString());
-                for (const auto& f : stored.files)
+                for (const auto& f : stored.files) {
                     sourcePaths.push_back(f.path);
+                    if (!f.id.empty()) fileIds.push_back(f.id);
+                }
             }
         }
 
@@ -460,6 +467,18 @@ Result<void> SessionManager::deleteSession(const std::string& id)
             SQLite::Statement ann(*m_db, "DELETE FROM user_preferences WHERE key = ?");
             ann.bind(1, annotationKeyFor(path));
             ann.exec();
+        }
+        // AUD-DB-003: fix records are keyed "<code>_<file id>" and carry no
+        // session column, so they outlived their session for ever. They go
+        // with the file, unless another session still holds that file id.
+        for (const auto& fileId : fileIds) {
+            SQLite::Statement held(*m_db, "SELECT 1 FROM sessions WHERE instr(data_json, ?) > 0 LIMIT 1");
+            held.bind(1, "\"" + fileId + "\"");
+            if (held.executeStep()) continue;
+            SQLite::Statement feedback(*m_db,
+                                       "DELETE FROM recommendation_feedback WHERE recommendation_id LIKE ? ESCAPE '\\'");
+            feedback.bind(1, "%\\_" + escapeLike(fileId));
+            feedback.exec();
         }
         tx.commit();
         return Result<void>::ok();

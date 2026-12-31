@@ -30,6 +30,13 @@ struct CreativeTarget {
     float heaviness_target = 50.0f;    // 0-100: overall perceptual heaviness goal
     float memorability_target = 50.0f; // 0-100: earworm/salience priority
 
+    // --- Material (AUD-WIRE-001) ---
+    /// What the audio is: "mix" (still being mixed - fixes may move far) or
+    /// "master" (finished stereo - EQ fixes keep the master guard rails).
+    /// Empty = decided from the session: one stereo file is a master, a
+    /// multitrack session a mix (Session::is_master_material()).
+    std::string material;
+
     // --- Creative Notes ---
     /// Free text: "sounds like a bedroom at 3am in summer". Shared with the
     /// copilot as part of the session target (WF-11).

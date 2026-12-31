@@ -170,6 +170,16 @@ class CopilotAnalysisController final {
     /// Bounded wait the destructor allows a cancelled worker to finish.
     static constexpr int kShutdownWaitMs = 2500;
 
+    /// HIGH-03: cancels every load (no wait). An owner tearing several
+    /// workers down signals them all first, then waits against one deadline.
+    void beginShutdown() noexcept;
+    /// HIGH-03: cancels (if not yet), then waits at most `waitMs` for the
+    /// worker to leave plugin code; the destructor then waits no more. The
+    /// worker runs on PluginWorkerPool (the module is pinned and the State
+    /// block it uses is shared), so returning early is safe. True when no
+    /// worker was still running.
+    bool finishShutdown(int waitMs);
+
   private:
     struct State {
         juce::SpinLock mutex;
@@ -197,6 +207,7 @@ class CopilotAnalysisController final {
 
     std::shared_ptr<State> state_{std::make_shared<State>()};
     Loader loader_;
+    bool shutdownWaited_ = false; ///< finishShutdown() already ran (owner thread)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CopilotAnalysisController)
 };

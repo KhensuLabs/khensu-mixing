@@ -5,7 +5,6 @@
 #   pwsh scripts/bench/run_all.ps1 -SkipApp   # no whole-app --ui-bench pass
 # Needs a Release build (build/) and the service venv (local-services/.venv).
 # Exit code: 0 = everything within budget, 1 = something over budget or failed.
-# Budgets and the 2026-10-17 baseline: docs/archive/2026-10-17-performance-baseline.md.
 param(
     [switch]$Quick,
     [switch]$SkipApp,

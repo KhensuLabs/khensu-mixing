@@ -34,6 +34,7 @@ def run_command(command: list[str], *, input_text: str) -> str:
         input=input_text,
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.returncode:
         detail = "\n".join(part for part in (result.stdout.strip(), result.stderr.strip()) if part)
@@ -102,7 +103,7 @@ def main() -> int:
         lock = load_lock()
         expected = expected_manifest(lock)
         manifest = LOCAL_SERVICES / str(lock["requirements_manifest"])
-    except Exception as exc:  # pragma: no cover - surfaced directly to CLI/CI
+    except Exception as exc:  # noqa: BLE001 - pragma: no cover - surfaced directly to CLI/CI
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

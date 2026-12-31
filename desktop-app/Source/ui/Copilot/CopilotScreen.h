@@ -12,6 +12,7 @@
 #include "FeedbackDecoderPanel.h"
 #include "HostedChainPanel.h"
 #include "AutoMixPanel.h"
+#include "AutopilotPanel.h"
 
 namespace khensu {
 
@@ -53,7 +54,7 @@ class CopilotGroup final : public juce::Component {
     {
         auto b = getLocalBounds();
         if (views_.size() > 1) {
-            // About 110 px a view, so seven labels fit without ellipsis.
+            // About 110 px a view, so the labels fit without ellipsis.
             auto row = b.removeFromTop(KhensuTheme::buttonHLarge).reduced(KhensuTheme::panelPadding, 4);
             switcher_.setBounds(row.withWidth(juce::jmin(row.getWidth(), 110 * (int)views_.size())));
             b.removeFromTop(4);
@@ -121,6 +122,10 @@ class CopilotScreen final : public juce::Component {
     FeatureHomeLink masteringLink_;
     SectionIntensityPanel sectionIntensityPanel_;
     AutoMixPanel autoMixPanel_;
+    // The autopilot at the level chosen in Settings; level 2 runs the
+    // auto-mix above.
+    AutopilotPanel autopilotPanel_;
+    static constexpr int kAutoMixView = 5;
 
     // The generated chain and the hosted third-party chain.
     MixerChainPanel mixerChainPanel_;

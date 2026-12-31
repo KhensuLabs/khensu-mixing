@@ -53,7 +53,7 @@ class PlaybackTransportBar final : public juce::Component, private juce::Timer {
     TransportWaveform waveform_{controller_};
     juce::Label timeLabel_;
     juce::Slider volumeSlider_;
-    juce::Label volumeLabel_;
+    juce::Rectangle<int> volumeIconArea_; ///< live vector speaker icon bounds
     KhensuComparisonStrip comparisonStrip_; // ritualized A/B/Δ/Blind control
     juce::TextButton undoButton_{TRANS("Undo")};   // undo applied render
     juce::TextButton redoButton_{TRANS("Redo")};   // redo applied render

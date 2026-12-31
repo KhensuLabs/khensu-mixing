@@ -25,7 +25,10 @@ bool measuredFromVar(const juce::var& v, AnalysisResult& out);
 /// analysing the file again - only for the same file bytes (size and
 /// modification time) and the same native analysers. Bump kNativeVersion
 /// whenever AudioAnalyzer's output changes for the same input.
-inline constexpr int kNativeVersion = 1;
+/// 2: duration_seconds and stereo.silent_channel are measured (AUD-FALSE-003,
+/// AUD-FALSE-005), and the tilt of a file above 50 kHz is read from a finer
+/// spectrum (AUD-DSP-001).
+inline constexpr int kNativeVersion = 2;
 /// {size, mtime_ms, native_version} of `file`; void when it does not exist.
 juce::var sourceStamp(const juce::File& file);
 /// True when `measured` carries a stamp that still matches `file`.

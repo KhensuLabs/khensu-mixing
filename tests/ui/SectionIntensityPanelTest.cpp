@@ -122,7 +122,7 @@ TEST_CASE("SectionIntensityPanel: apply() abstains when genre-relative action is
 TEST_CASE("SectionIntensityPanel: a completed job registers the render on the controller",
           "[sectionintensitypanel]")
 {
-    FakeApplyChainServer server(19718);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_section_chain/start", {200, R"({"job_id":"job-sect"})"});
     server.setResponse("GET /copilot/apply_section_chain/status/job-sect",
                        {200, R"({"status":"completed","result":{
@@ -151,7 +151,7 @@ TEST_CASE("SectionIntensityPanel: a completed job registers the render on the co
 TEST_CASE("SectionIntensityPanel: a 409 block from /start surfaces as an error status, not a crash",
           "[sectionintensitypanel]")
 {
-    FakeApplyChainServer server(19719);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_section_chain/start", {409, R"({"detail":"blocked"})"});
 
     FakeAppController fake(server.baseUrl());

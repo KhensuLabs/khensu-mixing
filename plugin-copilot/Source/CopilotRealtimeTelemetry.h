@@ -132,7 +132,7 @@ class CopilotRealtimeTelemetry {
     /// meters and returns them at full precision for the block. Falls back to
     /// getTimeInSamples() / sampleRate when the host gives no seconds.
     HostTransport captureHostTransport(juce::AudioProcessor& processor);
-    void process(const juce::AudioBuffer<float>& buffer);
+    void process(const juce::AudioBuffer<float>& buffer, bool accumulatePeak = false);
 
     Snapshot snapshot() const noexcept;
     float getBpm() const noexcept { return bpm_.load(std::memory_order_relaxed); }

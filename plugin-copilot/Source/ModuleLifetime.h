@@ -9,4 +9,8 @@ namespace khensu {
 /// executing unmapped code is a host crash. Idempotent; never throws.
 void pinPluginModuleForProcessLifetime() noexcept;
 
+/// True once pinPluginModuleForProcessLifetime() has run in this process:
+/// process-lifetime workers may then simply be left running (HIGH-03).
+bool isPluginModulePinned() noexcept;
+
 } // namespace khensu

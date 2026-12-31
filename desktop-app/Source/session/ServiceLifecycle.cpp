@@ -127,6 +127,13 @@ void ServiceLifecycle::applyHealthResult(bool running, bool processRunning, bool
                                  + juce::String((int)svc.adoptedService()) + " restart="
                                  + juce::String((int)d.attemptRestart) + " wedged=" + juce::String((int)d.restartWedged));
     }
+    if (d.busy != busy_) { // AUD-CONC-001: late, not gone
+        busy_ = d.busy;
+        juce::Logger::writeToLog(d.busy ? "ServiceLifecycle: engine busy - a health probe went unanswered while it works"
+                                        : "ServiceLifecycle: engine answering again");
+        if (onBusyChanged) onBusyChanged(busy_);
+    }
+    if (d.busy) return; // still Running; nothing to push to an engine that is occupied
     switch (d.status) {
     case HS::Running:
         setStatus(PythonStatus::Running);
@@ -339,6 +346,10 @@ void ServiceLifecycle::diagnoseServiceStatus()
         for (int i = logLines.size() - tail; i < logLines.size(); ++i)
             report << "  " << logLines[i] << "\n";
         if (logLines.isEmpty()) report << "  (no service output captured this session)\n";
+        // AUD-CODE-001: the whole of both logs is on disk.
+        report << "\nLOG FILES\n  "
+               << juce::File(juce::String(AppPaths::dataDirectory())).getChildFile("logs").getFullPathName()
+               << "\n  app-<time>.log is the app's log, engine-<time>.log the analysis engine's output.\n";
 
         juce::MessageManager::callAsync([self, report]() {
             if (self == nullptr) return;

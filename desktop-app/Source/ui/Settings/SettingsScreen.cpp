@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Settings/SettingsScreen.cpp
 #include "SettingsScreen.h"
+#include "../../settings/GeneratedFilesSettings.h"
 #include "../shared/ScreenHeader.h"
 #include "../../IAppController.h"
 #include "../../midi/MacroControlRouter.h"
@@ -21,48 +22,6 @@
 #include <khensu/ipc/generated/ApiSchema.h>
 
 namespace khensu {
-namespace {
-
-const char* midiEventKindName(midi::EventKind kind) noexcept
-{
-    switch (kind) {
-    case midi::EventKind::NoteOff:
-        return "Note off";
-    case midi::EventKind::NoteOn:
-        return "Note on";
-    case midi::EventKind::PolyPressure:
-        return "Poly pressure";
-    case midi::EventKind::ControlChange:
-        return "Control change";
-    case midi::EventKind::RegisteredPerNoteController:
-        return "Registered per-note controller";
-    case midi::EventKind::AssignablePerNoteController:
-        return "Assignable per-note controller";
-    case midi::EventKind::RegisteredController:
-        return "Registered controller";
-    case midi::EventKind::AssignableController:
-        return "Assignable controller";
-    case midi::EventKind::RelativeRegisteredController:
-        return "Relative registered controller";
-    case midi::EventKind::RelativeAssignableController:
-        return "Relative assignable controller";
-    case midi::EventKind::PerNotePitchBend:
-        return "Per-note pitch bend";
-    case midi::EventKind::ProgramChange:
-        return "Program change";
-    case midi::EventKind::ChannelPressure:
-        return "Channel pressure";
-    case midi::EventKind::PitchBend:
-        return "Pitch bend";
-    case midi::EventKind::PerNoteManagement:
-        return "Per-note management";
-    case midi::EventKind::Unknown:
-        return "UMP message";
-    }
-    return "UMP message";
-}
-
-} // namespace
 
 // Every cached palette colour on this screen, in one place. Called from the
 // constructor AND on every theme change - this is the screen that hosts the
@@ -70,7 +29,8 @@ const char* midiEventKindName(midi::EventKind kind) noexcept
 // (kimi audit P1 #19 / UI-01).
 void SettingsScreen::applyThemeColours()
 {
-    for (auto* t : {&master_, &acoustid_, &llm_, &downloads_, &hub_, &updateCheck_, &lanListening_, &referenceIndex_})
+    for (auto* t : {&master_, &acoustid_, &llm_, &downloads_, &hub_, &updateCheck_, &lanListening_,
+                    &audioSecondListener_, &referenceIndex_})
         t->setColour(juce::ToggleButton::textColourId, KhensuTheme::textPrimary);
 
     keyLabel_.setColour(juce::Label::textColourId, KhensuTheme::textSecondary);
@@ -274,7 +234,8 @@ SettingsScreen::SettingsScreen(IAppController& c, std::string baseUrl, juce::Fil
                          juce::dontSendNotification);
     content_.addAndMakeVisible(displayNote_);
 
-    for (auto* t : {&master_, &acoustid_, &llm_, &downloads_, &hub_, &updateCheck_, &lanListening_, &referenceIndex_}) {
+    for (auto* t : {&master_, &acoustid_, &llm_, &downloads_, &hub_, &updateCheck_, &lanListening_,
+                    &audioSecondListener_, &referenceIndex_}) {
         t->onClick = [this] {
             writeToDisk();
             syncEnabledState();
@@ -293,6 +254,21 @@ SettingsScreen::SettingsScreen(IAppController& c, std::string baseUrl, juce::Fil
     restartButton_.onClick = [this] { controller_.lifecycle().restartPythonService(); };
     content_.addAndMakeVisible(restartButton_);
     content_.addAndMakeVisible(providerLabel_);
+    // DAW Phase 4: Autopilot level selector (1..4).
+    autopilotLabel_.setFont(KhensuTheme::labelFont(type::caption));
+    content_.addAndMakeVisible(autopilotLabel_);
+    autopilotCombo_.addItem(TRANS("1 - Suggest (findings & proposals only)"), 1);
+    autopilotCombo_.addItem(TRANS("2 - Auto-render in Khensu (guardrail-checked)"), 2);
+    autopilotCombo_.addItem(TRANS("3 - Write to DAW (confirm plan per run)"), 3);
+    autopilotCombo_.addItem(TRANS("4 - Full DAW clean-up (dry-run & confirm)"), 4);
+    autopilotCombo_.onChange = [this] {
+        settings_.autopilotLevel = juce::jlimit(1, 4, autopilotCombo_.getSelectedId());
+        writeToDisk();
+    };
+    autopilotCombo_.setTooltip(TRANS("The highest level anything may run - Copilot > Autopilot and the khensu-mcp "
+                                     "tools. At level 3 or 4 those tools can write to the DAW too. The analysis engine "
+                                     "refuses a higher level; it can only be raised here."));
+    content_.addAndMakeVisible(autopilotCombo_);
     // "local" = a detected local model only; "auto" = local first, then a
     // cloud key saved here; the named local servers pin one (CE-AG-2).
     providerCombo_.addItemList({"local", "auto", "ollama", "lmstudio", "llamacpp_server", "llamacpp", "anthropic",
@@ -347,14 +323,6 @@ SettingsScreen::SettingsScreen(IAppController& c, std::string baseUrl, juce::Fil
     checkUpdatesNowButton_.setTooltip(TRANS("Ask GitHub now whether a newer Khensu Mixing has been released"));
     checkUpdatesNowButton_.onClick = [this] { controller_.shell().checkForAppUpdates(); };
     content_.addAndMakeVisible(checkUpdatesNowButton_);
-    autoUpdate_.setTooltip(TRANS("The new version's installer is downloaded and checked in the background; "
-                                 "closing or restarting Khensu installs it"));
-    autoUpdate_.onClick = [this] {
-        settings_.autoDownloadUpdates = autoUpdate_.getToggleState();
-        const bool on = settings_.autoDownloadUpdates;
-        OnlineSettings::update(configDir_, [on](OnlineSettings& s) { s.autoDownloadUpdates = on; });
-    };
-    content_.addAndMakeVisible(autoUpdate_);
 
     settingsFallbackNote_.setFont(KhensuTheme::labelFont(type::caption));
     settingsFallbackNote_.setJustificationType(juce::Justification::centredLeft);
@@ -523,10 +491,79 @@ SettingsScreen::SettingsScreen(IAppController& c, std::string baseUrl, juce::Fil
         if (settings_.scheduledBackup) controller_.sessions().runScheduledBackupIfDue();
     };
     content_.addAndMakeVisible(scheduledBackupToggle_);
+    const auto showBackupResult = [safe = juce::Component::SafePointer<SettingsScreen>(this)](const juce::String& text) {
+        if (safe != nullptr) safe->backupNote_.setText(text, juce::dontSendNotification);
+    };
+    backupNowButton_.setTooltip(TRANS("Saves a copy of every session, setting and fix record to a file you choose."));
+    backupNowButton_.onClick = [this, showBackupResult] {
+        controller_.sessions().backupDatabaseToFile([showBackupResult](bool ok, juce::String message) {
+            showBackupResult(ok ? TRANS("Backed up to") + " " + message : TRANS("Backup failed:") + " " + message);
+        });
+    };
+    restoreButton_.setTooltip(TRANS("Replaces Khensu's data with a backup the next time Khensu opens. The data you "
+                                    "have now is kept in the backups folder."));
+    restoreButton_.onClick = [this, showBackupResult] {
+        controller_.sessions().restoreDatabaseFromFile(
+            [showBackupResult](bool, juce::String message) { showBackupResult(message); });
+    };
+    content_.addAndMakeVisible(backupNowButton_);
+    content_.addAndMakeVisible(restoreButton_);
+    backupNote_.setMinimumHorizontalScale(0.8f);
     backupNote_.setFont(KhensuTheme::labelFont(type::caption));
     backupNote_.setText(TRANS("Keeps the newest 7 daily copies in the app data folder's backups directory."),
                         juce::dontSendNotification);
     content_.addAndMakeVisible(backupNote_);
+
+    // AUD-UI-001: generated audio has one home, and separation is a choice.
+    filesLabel_.setFont(KhensuTheme::uiFont(type::body));
+    content_.addAndMakeVisible(filesLabel_);
+    filesWhereCombo_.addItem(TRANS("In one Khensu Mixing folder"), 1);
+    filesWhereCombo_.addItem(TRANS("Next to each song"), 2);
+    filesWhereCombo_.setTitle(TRANS("Where generated files are saved"));
+    filesWhereCombo_.setTooltip(TRANS("Stems, fix renders and previews. One folder keeps them out of your song and "
+                                      "project folders; each song gets its own sub-folder."));
+    filesWhereCombo_.onChange = [this] {
+        settings_.generatedFilesBesideSource = filesWhereCombo_.getSelectedId() == 2;
+        writeToDisk();
+        refreshFilesRow();
+    };
+    content_.addAndMakeVisible(filesWhereCombo_);
+    filesChooseButton_.onClick = [this] {
+        filesChooser_ = std::make_unique<juce::FileChooser>(TRANS("Folder for stems, renders and previews"),
+                                                            generated_files::root());
+        juce::Component::SafePointer<SettingsScreen> self(this);
+        filesChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                                   [self](const juce::FileChooser& chooser) {
+                                       if (self == nullptr) return;
+                                       const auto dir = chooser.getResult();
+                                       if (dir == juce::File()) return;
+                                       self->settings_.generatedFilesDir = dir.getFullPathName();
+                                       self->writeToDisk();
+                                       self->refreshFilesRow();
+                                   });
+    };
+    content_.addAndMakeVisible(filesChooseButton_);
+    filesShowButton_.onClick = [] {
+        const auto dir = generated_files::root();
+        dir.createDirectory();
+        dir.revealToUser();
+    };
+    content_.addAndMakeVisible(filesShowButton_);
+    filesPathLabel_.setFont(KhensuTheme::labelFont(type::caption));
+    content_.addAndMakeVisible(filesPathLabel_);
+    stemsPolicyLabel_.setFont(KhensuTheme::uiFont(type::body));
+    content_.addAndMakeVisible(stemsPolicyLabel_);
+    stemsPolicyCombo_.addItem(TRANS("Ask before separating stems"), 1);
+    stemsPolicyCombo_.addItem(TRANS("Separate stems for every song"), 2);
+    stemsPolicyCombo_.addItem(TRANS("Separate only when I ask"), 3);
+    stemsPolicyCombo_.setTitle(TRANS("Stem separation when a song opens"));
+    stemsPolicyCombo_.setTooltip(TRANS("Separating takes a few minutes and about five times the song's size on disk."));
+    stemsPolicyCombo_.onChange = [this] {
+        const int id = stemsPolicyCombo_.getSelectedId();
+        settings_.autoSeparateStems = id == 2 ? "always" : (id == 3 ? "never" : "ask");
+        writeToDisk();
+    };
+    content_.addAndMakeVisible(stemsPolicyCombo_);
 
     // CE-ENG-4: opt-in Chrome-trace spans in the service, and the local zip.
     perfTracesToggle_.setTooltip(TRANS("Write timing traces of each analysis stage to the local traces folder "
@@ -618,9 +655,10 @@ void SettingsScreen::loadFromDisk()
     downloads_.setToggleState(settings_.modelDownloads, juce::dontSendNotification);
     hub_.setToggleState(settings_.hfHub, juce::dontSendNotification);
     updateCheck_.setToggleState(settings_.updateCheck, juce::dontSendNotification);
-    autoUpdate_.setToggleState(settings_.autoDownloadUpdates, juce::dontSendNotification);
     lanListening_.setToggleState(settings_.lanListening, juce::dontSendNotification);
+    audioSecondListener_.setToggleState(settings_.audioSecondListener, juce::dontSendNotification);
     referenceIndex_.setToggleState(settings_.referenceIndex, juce::dontSendNotification);
+    autopilotCombo_.setSelectedId(juce::jlimit(1, 4, settings_.autopilotLevel), juce::dontSendNotification);
     keyField_.setText(settings_.acoustidApiKey, juce::dontSendNotification);
     providerCombo_.setText(settings_.llmProvider, juce::dontSendNotification);
     modelField_.setText(settings_.llmModel, juce::dontSendNotification);
@@ -631,6 +669,11 @@ void SettingsScreen::loadFromDisk()
 #endif
     scheduledBackupToggle_.setToggleState(settings_.scheduledBackup, juce::dontSendNotification);
     perfTracesToggle_.setToggleState(settings_.perfTraces, juce::dontSendNotification);
+    filesWhereCombo_.setSelectedId(settings_.generatedFilesBesideSource ? 2 : 1, juce::dontSendNotification);
+    stemsPolicyCombo_.setSelectedId(settings_.autoSeparateStems == "always" ? 2
+                                                                              : (settings_.autoSeparateStems == "never" ? 3 : 1),
+                                    juce::dontSendNotification);
+    refreshFilesRow();
     ambientBackdropToggle_.setToggleState(settings_.ambientBackdrop, juce::dontSendNotification);
     LiquidSmokeBackdrop::setAmbientMotionEnabled(settings_.ambientBackdrop);
     accelCombo_.setSelectedId(settings_.accelMode == "cpu" ? 2 : (settings_.accelMode == "gpu" ? 3 : 1),
@@ -768,720 +811,18 @@ void SettingsScreen::updateModelRegistryLabel()
     });
 }
 
-void SettingsScreen::refreshMidiControls()
+
+} // namespace khensu
+
+namespace khensu {
+
+void SettingsScreen::refreshFilesRow()
 {
-    const auto& manager = controller_.shell().midi2DeviceManager();
-    const auto selectedIdentifier = settings_.midiInputIdentifier;
-    midiInputCombo_.clear(juce::dontSendNotification);
-
-    int selectedId = 0;
-    int itemId = 1;
-    for (const auto& endpoint : manager.endpoints()) {
-        juce::String label = endpoint.name;
-        if (endpoint.sourceProtocol == midi::SourceProtocol::Midi2)
-            label += " (MIDI 2.0)";
-        else if (endpoint.sourceProtocol == midi::SourceProtocol::Midi1)
-            label += " (MIDI 1.0)";
-        midiInputCombo_.addItem(label, itemId);
-        if (endpoint.sourceIdentifier == selectedIdentifier) selectedId = itemId;
-        ++itemId;
-    }
-    midiInputCombo_.setSelectedId(selectedId, juce::dontSendNotification);
-    midiBackendLabel_.setText(TRANS("Backend:") + " " + manager.backendName() + " - " +
-                                  (manager.nativeMidi2BackendAvailable()
-                                       ? TRANS("native UMP available")
-                                       : TRANS("MIDI 1.0 devices are converted into the UMP pipeline")),
-                              juce::dontSendNotification);
-    updateMidiConnectionState();
-}
-
-void SettingsScreen::updateMidiConnectionState()
-{
-    const auto& manager = controller_.shell().midi2DeviceManager();
-    const bool connected = manager.isInputConnected();
-    midiConnectButton_.setButtonText(connected ? TRANS("Disconnect") : TRANS("Connect"));
-    midiConnectButton_.setEnabled(connected || settings_.midiInputIdentifier.isNotEmpty());
-}
-
-void SettingsScreen::midiEndpointsChanged() { refreshMidiControls(); }
-
-void SettingsScreen::midiConnectionChanged() { updateMidiConnectionState(); }
-
-void SettingsScreen::midiEventReceived(const midi::MidiUmpEvent& event)
-{
-    const juce::String source = event.sourceProtocol == midi::SourceProtocol::Midi2   ? TRANS("native MIDI 2.0")
-                                : event.sourceProtocol == midi::SourceProtocol::Midi1 ? TRANS("MIDI 1.0 converted to UMP")
-                                                                                      : TRANS("UMP source protocol unknown");
-    midiEventLabel_.setText(juce::String(midiEventKindName(event.kind)) + " - group " + juce::String(event.group + 1) +
-                                ", channel " + juce::String(event.channel + 1) + ", index " +
-                                juce::String(event.index) + ", value " +
-                                juce::String(static_cast<juce::int64>(event.value)) + " (" +
-                                juce::String(event.valueBits) + "-bit, " + source + ")",
+    const bool beside = settings_.generatedFilesBesideSource;
+    filesChooseButton_.setEnabled(!beside);
+    filesShowButton_.setEnabled(!beside);
+    filesPathLabel_.setText(beside ? TRANS("Each song's own folder") : generated_files::root().getFullPathName(),
                             juce::dontSendNotification);
-}
-
-void SettingsScreen::writeToDisk()
-{
-    settings_.enabled = master_.getToggleState();
-    settings_.acoustidLookup = acoustid_.getToggleState();
-    settings_.llmCopilot = llm_.getToggleState();
-    settings_.modelDownloads = downloads_.getToggleState();
-    settings_.hfHub = hub_.getToggleState();
-    settings_.updateCheck = updateCheck_.getToggleState();
-    settings_.lanListening = lanListening_.getToggleState();
-    settings_.referenceIndex = referenceIndex_.getToggleState();
-    settings_.acoustidApiKey = keyField_.getText().trim();
-    settings_.llmProvider = providerCombo_.getText();
-    settings_.llmModel = modelField_.getText().trim();
-    stashLlmKeyInto(shownKeyProvider_); // capture any pending edit in the key field
-    settings_.provenanceCertPath = provenanceCertField_.getText().trim(); // CE-DEL-2
-    settings_.provenanceKeyPath = provenanceKeyField_.getText().trim();
-
-    // DSK-11: read-modify-write ONLY the fields this screen owns. Saving the
-    // whole struct loaded at construction overwrote what other writers had
-    // changed since - the scheduled backup's timestamp (extra same-day
-    // backups, "keep newest 7" shrinking to hours) and the dismissed-update
-    // version among them.
-    const juce::File configDir = configDir_;
-    const OnlineSettings mine = settings_;
-    const auto saved = OnlineSettings::update(configDir, [&mine](OnlineSettings& s) {
-        s.enabled = mine.enabled;
-        s.acoustidLookup = mine.acoustidLookup;
-        s.llmCopilot = mine.llmCopilot;
-        s.modelDownloads = mine.modelDownloads;
-        s.hfHub = mine.hfHub;
-        s.updateCheck = mine.updateCheck;
-        s.autoDownloadUpdates = mine.autoDownloadUpdates;
-        s.lanListening = mine.lanListening;
-        s.referenceIndex = mine.referenceIndex;
-        s.acoustidApiKey = mine.acoustidApiKey;
-        s.llmProvider = mine.llmProvider;
-        s.llmModel = mine.llmModel;
-        s.llmShareSessionContext = mine.llmShareSessionContext;
-        s.anthropicApiKey = mine.anthropicApiKey;
-        s.geminiApiKey = mine.geminiApiKey;
-        s.openaiApiKey = mine.openaiApiKey;
-        s.deepseekApiKey = mine.deepseekApiKey;
-        s.moonshotApiKey = mine.moonshotApiKey;
-        s.midiInputIdentifier = mine.midiInputIdentifier;
-        s.useGpuRendering = mine.useGpuRendering;
-        s.ambientBackdrop = mine.ambientBackdrop;
-        s.scheduledBackup = mine.scheduledBackup;
-        s.perfTraces = mine.perfTraces;
-        s.accelMode = mine.accelMode;
-        s.monitoring = mine.monitoring; // NEW-10
-        s.provenanceCertPath = mine.provenanceCertPath; // CE-DEL-2
-        s.provenanceKeyPath = mine.provenanceKeyPath;
-    });
-    // Keep the screen's copy in step with disk (fields it does not own included).
-    settings_.dismissedUpdateVersion = saved.dismissedUpdateVersion;
-    settings_.lastScheduledBackupIso = saved.lastScheduledBackupIso;
-    settings_.releasesUrl = saved.releasesUrl;
-}
-
-#if JUCE_WINDOWS
-void SettingsScreen::applyRenderingEnginePreference()
-{
-    // Index 0 = GDIRenderContext, 1 = D2DRenderContext (juce_Windowing_windows.cpp's
-    // contextDescriptors list) - JUCE 8 already defaults every peer to index 1
-    // unless running under Wine, so this only needs to act when the user opts
-    // OUT to the software fallback (or back in after doing so).
-    if (auto* top = getTopLevelComponent())
-        if (auto* peer = top->getPeer()) peer->setCurrentRenderingEngine(settings_.useGpuRendering ? 1 : 0);
-}
-#endif
-
-void SettingsScreen::syncEnabledState()
-{
-    const bool on = master_.getToggleState();
-    for (auto* t : {&acoustid_, &llm_, &downloads_, &hub_, &updateCheck_, &lanListening_, &referenceIndex_})
-        t->setEnabled(on);
-    autoUpdate_.setEnabled(on && updateCheck_.getToggleState());
-    checkUpdatesNowButton_.setEnabled(on && updateCheck_.getToggleState());
-    keyField_.setEnabled(on && acoustid_.getToggleState());
-    llmKeyField_.setEnabled(on && llm_.getToggleState() && shownKeyProvider_ != "local");
-}
-
-void SettingsScreen::refreshWatermarkStatus()
-{
-    if (watermarkRequestInFlight_) return;
-    watermarkRequestInFlight_ = true;
-    juce::Component::SafePointer<SettingsScreen> self(this);
-    controller_.runInBackground([self, baseUrl = baseUrl_] {
-        ipc::HttpServiceBridge bridge(baseUrl);
-        auto res = bridge.getWatermarkModelStatus();
-        juce::MessageManager::callAsync([self, res] {
-            if (self == nullptr) return;
-            self->watermarkRequestInFlight_ = false;
-            if (res.is_ok()) {
-                self->applyWatermarkStatus(res.value());
-            } else {
-                self->stopTimer();
-                self->watermarkButton_.setEnabled(false);
-                self->watermarkStatus_.setText(TRANS("Watermark models: ") + serviceErrorLine(res.error()),
-                                               juce::dontSendNotification);
-            }
-        });
-    });
-}
-
-void SettingsScreen::applyWatermarkStatus(const ipc::HttpServiceBridge::WatermarkModelStatus& s)
-{
-    const bool packages = s.audioseal_available && s.wavmark_available;
-    const bool bothCached = s.audioseal_cached && s.wavmark_cached;
-
-    if (s.status == "downloading") {
-        startTimer(1500); // poll until the background job finishes
-        watermarkButton_.setEnabled(false);
-        watermarkButton_.setButtonText(TRANS("Downloading..."));
-        juce::String t =
-            "Downloading watermark models (" + juce::String(s.done) + "/" + juce::String(juce::jmax(1, s.total)) + ")";
-        if (s.current_model.isNotEmpty()) t += " - " + s.current_model;
-        watermarkStatus_.setText(t + "...", juce::dontSendNotification);
-        return;
-    }
-
-    stopTimer(); // terminal state (idle/completed/failed)
-    watermarkButton_.setButtonText(TRANS("Download watermark models"));
-
-    if (!packages) {
-        watermarkButton_.setEnabled(false);
-        watermarkStatus_.setText(TRANS("Watermark detection needs the ai_detect extra "
-                                 "(pip install -e \".[ai_detect]\" in local-services)."),
-                                 juce::dontSendNotification);
-        return;
-    }
-    if (s.status == "failed") {
-        watermarkButton_.setEnabled(true);
-        watermarkButton_.setButtonText(TRANS("Retry download"));
-        watermarkStatus_.setText(TRANS("Download failed:") + " " + s.error_message, juce::dontSendNotification);
-        return;
-    }
-    if (bothCached) {
-        watermarkButton_.setEnabled(true);
-        watermarkButton_.setButtonText(TRANS("Re-download"));
-        watermarkStatus_.setText(TRANS("Watermark models installed - AI-watermark detection "
-                                 "auto-enabled, no scan hang."),
-                                 juce::dontSendNotification);
-        return;
-    }
-    // Partially or not cached.
-    watermarkButton_.setEnabled(true);
-    juce::String miss;
-    if (!s.audioseal_cached) miss += "AudioSeal";
-    if (!s.wavmark_cached) miss += (miss.isEmpty() ? "" : " + ") + juce::String("WavMark");
-    watermarkStatus_.setText(TRANS("Not downloaded") + " (" + miss + ") - " +
-                                 TRANS("fetches the AudioSeal/WavMark weights so detection runs without hanging a scan."),
-                             juce::dontSendNotification);
-}
-
-void SettingsScreen::startWatermarkPrecache()
-{
-    watermarkButton_.setEnabled(false);
-    watermarkButton_.setButtonText(TRANS("Starting..."));
-    watermarkStatus_.setText(TRANS("Starting watermark model download..."), juce::dontSendNotification);
-    juce::Component::SafePointer<SettingsScreen> self(this);
-    controller_.runInBackground([self, baseUrl = baseUrl_] {
-        ipc::HttpServiceBridge bridge(baseUrl);
-        const auto started = bridge.startWatermarkModelPrecache();
-        juce::MessageManager::callAsync([self, started] {
-            if (self == nullptr) return;
-            if (started.is_ok()) {
-                self->startTimer(1500); // begin polling for progress
-                self->refreshWatermarkStatus();
-            } else {
-                // A 403 here means model downloads are off in Settings, not
-                // that the service is down - say which (ServiceErrorHint.h).
-                self->watermarkButton_.setEnabled(true);
-                self->watermarkButton_.setButtonText(TRANS("Download watermark models"));
-                self->watermarkStatus_.setText(TRANS("Could not start download: ")
-                                                   + serviceErrorLine(started.error()),
-                                               juce::dontSendNotification);
-            }
-        });
-    });
-}
-
-void SettingsScreen::clearAnalysisCache()
-{
-    clearCacheButton_.setEnabled(false);
-    clearCacheButton_.setButtonText(TRANS("Clearing..."));
-    juce::Component::SafePointer<SettingsScreen> self(this);
-    controller_.runInBackground([self, baseUrl = baseUrl_] {
-        const auto removed = ipc::HttpServiceBridge(baseUrl).clearAnalysisCache();
-        juce::MessageManager::callAsync([self, removed] {
-            if (self == nullptr) return;
-            auto& button = self->clearCacheButton_;
-            button.setEnabled(true);
-            if (removed.is_ok()) {
-                button.setButtonText(TRANS("Cache cleared") + " (" + juce::String(removed.value()) + ")");
-                button.setTooltip(juce::String(removed.value()) + " " + TRANS("cached results deleted. Click to clear again."));
-                self->refreshServiceDiagnostics(); // the size beside it
-            } else {
-                button.setButtonText(TRANS("Clear failed - retry"));
-                button.setTooltip(serviceErrorLine(removed.error()));
-            }
-        });
-    });
-}
-
-void SettingsScreen::forgetGenreExamples()
-{
-    forgetGenreExamplesButton_.setEnabled(false);
-    juce::Component::SafePointer<SettingsScreen> self(this);
-    controller_.runInBackground([self, baseUrl = baseUrl_] {
-        const auto removed = ipc::HttpServiceBridge(baseUrl).clearGenreExamples();
-        juce::MessageManager::callAsync([self, removed] {
-            if (self == nullptr) return;
-            auto& button = self->forgetGenreExamplesButton_;
-            button.setEnabled(true);
-            if (removed.is_ok()) {
-                button.setButtonText(TRANS("Genre examples forgotten") + " (" + juce::String(removed.value()) + ")");
-                self->refreshServiceDiagnostics(); // the counts beside it
-            } else {
-                button.setButtonText(TRANS("Forget failed - retry"));
-                button.setTooltip(serviceErrorLine(removed.error()));
-            }
-        });
-    });
-}
-
-void SettingsScreen::loadDisplayPrefs()
-{
-    const auto prefs = display_prefs::load(configDir_);
-    reduceMotionToggle_.setToggleState(ui::motion::reduced(), juce::dontSendNotification);
-    if (prefs.theme.has_value() && *prefs.theme != KhensuTheme::currentTheme())
-        KhensuTheme::setTheme(*prefs.theme); // the listener re-syncs the combo
-    themeCombo_.setSelectedId(static_cast<int>(KhensuTheme::currentTheme()) + 1, juce::dontSendNotification);
-}
-
-void SettingsScreen::saveDisplayPrefs() const
-{
-    display_prefs::Prefs prefs;
-    prefs.theme = KhensuTheme::currentTheme();
-    display_prefs::save(configDir_, prefs);
-}
-
-void SettingsScreen::themeChanged()
-{
-    // Whatever changed the theme (this combo, Ctrl+K's cycle), it is the user's choice: keep it.
-    themeCombo_.setSelectedId(static_cast<int>(KhensuTheme::currentTheme()) + 1, juce::dontSendNotification);
-    saveDisplayPrefs();
-}
-
-void SettingsScreen::visibilityChanged()
-{
-    if (isShowing()) refreshServiceDiagnostics(); // AUTO-4: current numbers each time it opens
-}
-
-void SettingsScreen::refreshServiceDiagnostics()
-{
-    if (serviceDiagInFlight_) return;
-    serviceDiagInFlight_ = true;
-    serviceDiagRefreshButton_.setEnabled(false);
-    juce::Component::SafePointer<SettingsScreen> self(this);
-    controller_.runInBackground([self, baseUrl = baseUrl_] {
-        ipc::HttpServiceBridge bridge(baseUrl);
-        auto memory = bridge.diagnosticsMemory();
-        auto queues = bridge.diagnosticsQueues();
-        auto security = bridge.diagnosticsSecurityEvents();
-        auto cache = bridge.analysisCacheStats();
-        auto registry = bridge.modelRegistry();
-        auto genres = bridge.genreExamplesSummary();
-        juce::MessageManager::callAsync([self, memory, queues, security, cache, registry, genres] {
-            if (self == nullptr) return;
-            namespace sd = service_diagnostics;
-            self->serviceDiagInFlight_ = false;
-            self->serviceDiagRefreshButton_.setEnabled(true);
-            const auto unreachable = [](const ipc::BridgeError& e) { return serviceErrorLine(e); };
-
-            self->cacheStatusLabel_.setText(cache.is_ok() ? sd::cacheLine(cache.value())
-                                                          : TRANS("Analysis cache:") + " " + unreachable(cache.error()),
-                                            juce::dontSendNotification);
-            self->registryStatusLabel_.setText(registry.is_ok()
-                                                   ? sd::registryLine(registry.value())
-                                                   : TRANS("Model registry:") + " " + unreachable(registry.error()),
-                                               juce::dontSendNotification);
-            self->registryStatusLabel_.setTooltip(registry.is_ok() ? sd::registryTooltip(registry.value())
-                                                                   : juce::String());
-            self->genreExamplesLabel_.setText(genres.is_ok()
-                                                  ? sd::genreExamplesLine(genres.value())
-                                                  : TRANS("Genre examples:") + " " + unreachable(genres.error()),
-                                              juce::dontSendNotification);
-
-            juce::StringArray lines;
-            if (memory.is_ok())
-                lines.addArray(sd::memoryLines(memory.value()));
-            else
-                lines.add(TRANS("Memory:") + " " + unreachable(memory.error()));
-            if (queues.is_ok())
-                lines.addArray(sd::queueLines(queues.value()));
-            else
-                lines.add(TRANS("Job queues:") + " " + unreachable(queues.error()));
-            if (security.is_ok())
-                lines.addArray(sd::securityLines(security.value()));
-            else
-                lines.add(TRANS("Security events:") + " " + unreachable(security.error()));
-            lines.add(TRANS("Checked at") + " " + juce::Time::getCurrentTime().formatted("%H:%M:%S"));
-            self->serviceDiagText_.setText(lines.joinIntoString("\n"), false);
-        });
-    });
-}
-
-void SettingsScreen::timerCallback() { refreshWatermarkStatus(); }
-
-void SettingsScreen::paint(juce::Graphics& g)
-{
-    g.fillAll(KhensuTheme::bgBase);
-    auto b = getLocalBounds().reduced(24);
-    screen_header::paint(g, b.removeFromTop(36), screen_header::title(ScreenType::Settings),
-                         screen_header::purpose(ScreenType::Settings)); // UX-3
-    b.removeFromTop(20); // the controls below were laid out under a second line
-}
-
-void SettingsScreen::setupProvenanceControls()
-{
-    provenanceSectionLabel_.setFont(KhensuTheme::uiFont(type::body, juce::Font::bold));
-    for (auto* l : {&provenanceCertLabel_, &provenanceKeyLabel_, &provenanceNote_})
-        l->setFont(KhensuTheme::labelFont(type::caption));
-    provenanceNote_.setText(TRANS("Used to sign delivered files with C2PA content credentials. The key never leaves "
-                                  "this machine; a self-signed certificate signs but shows as untrusted."),
-                            juce::dontSendNotification);
-    provenanceNote_.setJustificationType(juce::Justification::topLeft);
-    provenanceCertField_.setTitle(TRANS("Signing certificate chain"));
-    provenanceCertField_.setTooltip(TRANS("PEM file with the signing certificate followed by its issuing chain."));
-    provenanceKeyField_.setTitle(TRANS("Signing private key"));
-    provenanceKeyField_.setTooltip(TRANS("PEM file with the private key that matches the certificate."));
-    for (auto* f : {&provenanceCertField_, &provenanceKeyField_}) {
-        f->onFocusLost = [this] { writeToDisk(); };
-        f->onReturnKey = [this] { writeToDisk(); };
-    }
-    provenanceCertBrowse_.setTooltip(TRANS("Choose the certificate chain file."));
-    provenanceKeyBrowse_.setTooltip(TRANS("Choose the private key file."));
-    provenanceCertBrowse_.onClick = [this] { browseProvenanceFile(false); };
-    provenanceKeyBrowse_.onClick = [this] { browseProvenanceFile(true); };
-    for (auto* c : std::initializer_list<juce::Component*>{&provenanceSectionLabel_, &provenanceCertLabel_,
-                                                           &provenanceCertField_, &provenanceCertBrowse_,
-                                                           &provenanceKeyLabel_, &provenanceKeyField_,
-                                                           &provenanceKeyBrowse_, &provenanceNote_})
-        content_.addAndMakeVisible(c);
-}
-
-void SettingsScreen::browseProvenanceFile(bool key)
-{
-    provenanceChooser_ = std::make_unique<juce::FileChooser>(
-        key ? TRANS("Select the private key (PEM)") : TRANS("Select the certificate chain (PEM)"),
-        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.pem;*.crt;*.cer;*.key");
-    juce::Component::SafePointer<SettingsScreen> self(this);
-    provenanceChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                    [self, key](const juce::FileChooser& fc) {
-                                        if (self == nullptr) return;
-                                        const auto file = fc.getResult();
-                                        if (!file.existsAsFile()) return;
-                                        (key ? self->provenanceKeyField_ : self->provenanceCertField_)
-                                            .setText(file.getFullPathName(), juce::dontSendNotification);
-                                        self->writeToDisk();
-                                    });
-}
-
-void SettingsScreen::setupSection(Section& sec, const juce::String& title, const juce::String& description)
-{
-    sec.title.setText(title, juce::dontSendNotification);
-    sec.title.setFont(KhensuTheme::uiFont(type::subtitle, juce::Font::bold));
-    sec.description.setText(description, juce::dontSendNotification);
-    sec.description.setFont(KhensuTheme::labelFont(type::caption));
-    content_.addAndMakeVisible(sec.title);
-    content_.addAndMakeVisible(sec.description);
-}
-
-void SettingsScreen::layoutProvenance(juce::Rectangle<int> a)
-{
-    provenanceSectionLabel_.setBounds(a.removeFromTop(22));
-    auto field = [&a](juce::Label& label, juce::TextEditor& editor, juce::TextButton& browse) {
-        label.setBounds(a.removeFromTop(16));
-        a.removeFromTop(2);
-        auto r = a.removeFromTop(26);
-        browse.setBounds(r.removeFromRight(80));
-        r.removeFromRight(6);
-        editor.setBounds(r);
-        a.removeFromTop(6);
-    };
-    field(provenanceCertLabel_, provenanceCertField_, provenanceCertBrowse_);
-    field(provenanceKeyLabel_, provenanceKeyField_, provenanceKeyBrowse_);
-    provenanceNote_.setBounds(a.removeFromTop(32));
-}
-
-void SettingsScreen::resized()
-{
-    // The header is painted in the top 88 px; the rows scroll below it (UI-SET-1).
-    auto area = getLocalBounds().withTrimmedTop(88);
-    viewport_.setBounds(area);
-    const int width = juce::jmax(0, area.getWidth() - viewport_.getScrollBarThickness());
-    content_.setSize(width, juce::jmax(area.getHeight(), layoutContent(width)));
-}
-
-int SettingsScreen::layoutContent(int width)
-{
-    // Laid out as before the viewport (24 px margins, unbounded height); the
-    // content is then as tall as its lowest row.
-    auto b = juce::Rectangle<int>(24, 0, juce::jmax(0, width - 48), 100000);
-    // CE-DEL-2: content credentials in a right-hand column when the screen is
-    // wide enough (the left column's rows are at most ~660 px wide); otherwise
-    // they take the last rows below.
-    const bool provenanceRight = b.getWidth() >= 1100;
-    if (provenanceRight) layoutProvenance(b.withTrimmedLeft(b.getWidth() - 400).withHeight(140));
-    // CE-AG-2: local LLM detection in the right column under it when wide,
-    // otherwise inline after the cloud-consent row.
-    if (provenanceRight && llmProviderPanel_ != nullptr)
-        llmProviderPanel_->setBounds(b.withTrimmedLeft(b.getWidth() - 400)
-                                         .withTrimmedTop(156)
-                                         .withHeight(LlmProviderPanel::kPreferredHeight));
-    // F9: corrupt-settings warning banner (only reserves space when shown).
-    if (settingsFallbackNote_.isVisible()) {
-        settingsFallbackNote_.setBounds(b.removeFromTop(18));
-        b.removeFromTop(6);
-    }
-    auto row = [&](juce::Component& c, int h = 26) {
-        c.setBounds(b.removeFromTop(h));
-        b.removeFromTop(6);
-    };
-    // UX-15: a section title and its one-line description, at the left margin
-    // even where the rows under it are indented.
-    const int left = b.getX();
-    bool firstSection = true;
-    auto section = [&](Section& sec) {
-        if (!firstSection) b.removeFromTop(22);
-        firstSection = false;
-        const int w = b.getRight() - left;
-        sec.title.setBounds(juce::Rectangle<int>(left, b.getY(), w, 24));
-        b.removeFromTop(24);
-        sec.description.setBounds(juce::Rectangle<int>(left, b.getY(), w, 16));
-        b.removeFromTop(16 + 10);
-    };
-
-    section(displaySection_); // BUG-6
-    {
-        auto themeRow = b.removeFromTop(26);
-        themeLabel_.setBounds(themeRow.removeFromLeft(60));
-        themeCombo_.setBounds(themeRow.removeFromLeft(200));
-        b.removeFromTop(6);
-    }
-    row(reduceMotionToggle_);
-    row(ambientBackdropToggle_);
-    displayNote_.setBounds(b.removeFromTop(16));
-    b.removeFromTop(4);
-
-    section(privacySection_);
-    row(master_);
-    b.removeFromTop(6);
-    auto indent = b;
-    indent.removeFromLeft(20);
-    b = indent;
-    row(acoustid_);
-    keyLabel_.setBounds(b.removeFromTop(16));
-    b.removeFromTop(2);
-    keyField_.setBounds(b.removeFromTop(26).removeFromLeft(320));
-    b.removeFromTop(10);
-    row(llm_);
-    row(downloads_);
-    row(hub_);
-    {
-        // The toggle, with "Check now" after its text.
-        auto updateRow = b.removeFromTop(26);
-        b.removeFromTop(6);
-        updateCheck_.setBounds(updateRow.removeFromLeft(juce::jmin(updateRow.getWidth() - 110, 600)));
-        updateRow.removeFromLeft(8);
-        checkUpdatesNowButton_.setBounds(updateRow.removeFromLeft(100).withSizeKeepingCentre(100, KhensuTheme::buttonHSmall));
-        auto autoRow = b.removeFromTop(26);
-        b.removeFromTop(6);
-        autoUpdate_.setBounds(autoRow.withTrimmedLeft(20));
-    }
-    row(lanListening_);
-    row(referenceIndex_);
-
-    section(aiSection_);
-    providerLabel_.setBounds(b.removeFromTop(18));
-    b.removeFromTop(2);
-    auto llmRow = b.removeFromTop(26);
-    providerCombo_.setBounds(llmRow.removeFromLeft(140));
-    llmRow.removeFromLeft(8);
-    modelField_.setBounds(llmRow.removeFromLeft(240));
-    b.removeFromTop(8);
-    // F1: per-provider key field (only reserves space for a non-local provider).
-    if (llmKeyField_.isVisible()) {
-        llmKeyLabel_.setBounds(b.removeFromTop(16));
-        b.removeFromTop(2);
-        llmKeyField_.setBounds(b.removeFromTop(26).removeFromLeft(320));
-        b.removeFromTop(2);
-        llmKeyNote_.setBounds(b.removeFromTop(16));
-        b.removeFromTop(8);
-    }
-    row(shareContextToggle_);
-    auto consentRow = b.removeFromTop(22);
-    consentStatusLabel_.setBounds(consentRow.removeFromLeft(300));
-    consentRow.removeFromLeft(8);
-    revokeConsentButton_.setBounds(consentRow.removeFromLeft(110).reduced(0, 1));
-    b.removeFromTop(8);
-    if (!provenanceRight && llmProviderPanel_ != nullptr) {
-        llmProviderPanel_->setBounds(b.removeFromTop(LlmProviderPanel::kPreferredHeight).removeFromLeft(640));
-        b.removeFromTop(8);
-    }
-
-    section(modelsSection_);
-    auto modelRow = b.removeFromTop(22);
-    modelDetailsButton_.setBounds(modelRow.removeFromLeft(120).reduced(0, 1));
-    modelRow.removeFromLeft(8);
-    modelRegistryLabel_.setBounds(modelRow);
-    b.removeFromTop(8);
-    auto wmRow = b.removeFromTop(26);
-    watermarkButton_.setBounds(wmRow.removeFromLeft(200).reduced(0, 1));
-    b.removeFromTop(2);
-    watermarkStatus_.setBounds(b.removeFromTop(28));
-    b.removeFromTop(10);
-    if (componentsPanel_ != nullptr) { // FEAT-10, above the engine restart it needs
-        componentsPanel_->setBounds(b.removeFromTop(componentsPanel_->preferredHeight()).removeFromLeft(720));
-        b.removeFromTop(8);
-    }
-    auto noteRow = b.removeFromTop(24);
-    restartButton_.setBounds(noteRow.removeFromLeft(130).reduced(0, 1));
-    noteRow.removeFromLeft(8);
-    restartNote_.setBounds(noteRow);
-
-    section(audioSection_);
-    monitoringSectionLabel_.setBounds(b.removeFromTop(22));
-    monitoringCombo_.setBounds(b.removeFromTop(26).removeFromLeft(320));
-    b.removeFromTop(4);
-    monitoringNote_.setBounds(b.removeFromTop(16));
-    if (calibrationPanel_ != nullptr) {
-        b.removeFromTop(6);
-        calibrationPanel_->setBounds(b.removeFromTop(180).withWidth(juce::jmin(560, b.getWidth())));
-    }
-    b.removeFromTop(14);
-    midiSectionLabel_.setBounds(b.removeFromTop(22));
-    midiBackendLabel_.setBounds(b.removeFromTop(18));
-    b.removeFromTop(4);
-    auto midiRow = b.removeFromTop(28);
-    midiInputCombo_.setBounds(midiRow.removeFromLeft(360));
-    midiRow.removeFromLeft(8);
-    midiConnectButton_.setBounds(midiRow.removeFromLeft(110));
-    midiRow.removeFromLeft(8);
-    macroMappingButton_.setBounds(midiRow.removeFromLeft(170));
-    b.removeFromTop(4);
-    midiEventLabel_.setBounds(b.removeFromTop(22));
-    b.removeFromTop(4);
-    midiCiToggle_.setBounds(b.removeFromTop(24).removeFromLeft(juce::jmin(520, b.getWidth())));
-
-    section(dataSection_);
-    backupSectionLabel_.setBounds(b.removeFromTop(22));
-    row(scheduledBackupToggle_);
-    backupNote_.setBounds(b.removeFromTop(16));
-    b.removeFromTop(6);
-    auto outboxRow = b.removeFromTop(24);
-    outboxStatusLabel_.setBounds(outboxRow.removeFromLeft(260));
-    outboxRow.removeFromLeft(8);
-    outboxDetailsButton_.setBounds(outboxRow.removeFromLeft(80));
-    outboxRow.removeFromLeft(8);
-    outboxRetryButton_.setBounds(outboxRow.removeFromLeft(90));
-    b.removeFromTop(6);
-    auto diagRow = b.removeFromTop(24);
-    perfTracesToggle_.setBounds(diagRow.removeFromLeft(240));
-    diagRow.removeFromLeft(8);
-    diagnosticsBundleButton_.setBounds(diagRow.removeFromLeft(220));
-    b.removeFromTop(6);
-    // AUTO-4: the cache's size and the model registry beside Clear cache...
-    {
-        auto cacheRow = b.removeFromTop(24);
-        clearCacheButton_.setBounds(cacheRow.removeFromLeft(220));
-        cacheRow.removeFromLeft(10);
-        cacheStatusLabel_.setBounds(cacheRow);
-        auto registryRow = b.removeFromTop(18);
-        registryRow.removeFromLeft(230);
-        registryStatusLabel_.setBounds(registryRow);
-        b.removeFromTop(6);
-    }
-    // ...and the genre examples beside Forget.
-    {
-        auto forgetRow = b.removeFromTop(24);
-        forgetGenreExamplesButton_.setBounds(forgetRow.removeFromLeft(220));
-        forgetRow.removeFromLeft(10);
-        genreExamplesLabel_.setBounds(forgetRow);
-        b.removeFromTop(10);
-    }
-    {
-        auto titleRow = b.removeFromTop(24);
-        serviceDiagTitle_.setBounds(titleRow.removeFromLeft(180));
-        titleRow.removeFromLeft(8);
-        serviceDiagRefreshButton_.setBounds(
-            titleRow.removeFromLeft(90).withSizeKeepingCentre(90, KhensuTheme::buttonHSmall));
-        b.removeFromTop(4);
-        serviceDiagText_.setBounds(b.removeFromTop(150).withWidth(juce::jmin(900, b.getWidth())));
-    }
-
-    section(advancedSection_);
-#if JUCE_WINDOWS
-    renderingSectionLabel_.setBounds(b.removeFromTop(22));
-    row(gpuRenderingToggle_);
-    renderingNote_.setBounds(b.removeFromTop(16));
-    b.removeFromTop(14);
-#endif
-    accelSectionLabel_.setBounds(b.removeFromTop(22));
-    accelCombo_.setBounds(b.removeFromTop(26).removeFromLeft(240));
-    b.removeFromTop(4);
-    accelStatus_.setBounds(b.removeFromTop(16));
-    if (!provenanceRight) { // CE-DEL-2 on a narrow screen
-        b.removeFromTop(14);
-        layoutProvenance(b.removeFromTop(juce::jlimit(0, juce::jmax(0, b.getHeight()), 140)).withWidth(
-            juce::jmin(560, b.getWidth())));
-    }
-    int bottom = 0;
-    for (auto* child : content_.getChildren())
-        if (child->isVisible()) bottom = juce::jmax(bottom, child->getBottom());
-    return bottom + 24;
-}
-
-void SettingsScreen::exportDiagnosticsBundle()
-{
-    const auto stamp = juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S");
-    diagnosticsChooser_ = std::make_unique<juce::FileChooser>(
-        TRANS("Save diagnostics bundle"),
-        juce::File::getSpecialLocation(juce::File::userDesktopDirectory)
-            .getChildFile("khensu-diagnostics-" + stamp + ".zip"),
-        "*.zip");
-    juce::Component::SafePointer<SettingsScreen> self(this);
-    diagnosticsChooser_->launchAsync(
-        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
-            juce::FileBrowserComponent::warnAboutOverwriting,
-        [self](const juce::FileChooser& chooser) {
-            if (self == nullptr) return;
-            auto target = chooser.getResult();
-            if (target == juce::File()) return;
-            if (!target.hasFileExtension(".zip")) target = target.withFileExtension(".zip");
-
-            const auto configDir = self->configDir_;
-            diagnostics::BundleInputs in;
-            in.configDir = configDir;
-            in.crashesDir = crash::defaultCrashesDir();
-            in.tracesDir = crash::defaultCrashesDir().getSiblingFile("traces");
-            in.logsDir = configDir.getChildFile("logs");
-            in.redactedSettings = OnlineSettings::load(configDir).redactedJson();
-            in.versionsText = diagnostics::describeVersions(KHENSU_VERSION_STRING,
-                                                            PythonServiceManager::kExpectedServiceVersion);
-            self->diagnosticsBundleButton_.setEnabled(false);
-            self->controller_.runInBackground([self, in, target, baseUrl = self->baseUrl_]() mutable {
-                in.serviceSnapshots = ipc::HttpServiceBridge(baseUrl).diagnosticsSnapshots(); // REF-9
-                const auto result = diagnostics::writeBundle(in, target);
-                juce::MessageManager::callAsync([self, result] {
-                    if (self == nullptr) return;
-                    self->diagnosticsBundleButton_.setEnabled(true);
-                    if (!result.ok) {
-                        self->controller_.shell().showServiceError( // UX-10
-                            TRANS("The diagnostics bundle could not be written:") + " " + result.error);
-                        return;
-                    }
-                    result.file.revealToUser();
-                });
-            });
-        });
 }
 
 } // namespace khensu

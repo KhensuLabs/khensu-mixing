@@ -12,6 +12,45 @@ midi::SourceProtocol sourceProtocolFor(const juce::ump::Endpoint& endpoint) noex
     return *protocol == juce::ump::PacketProtocol::MIDI_2_0 ? midi::SourceProtocol::Midi2 : midi::SourceProtocol::Midi1;
 }
 
+// JUCE 8.0.14's juce::ump::Endpoints::removeListener() calls
+// impl->addListener() (juce_UMPEndpoints.cpp), so a listener can never be
+// removed: every destroyed Midi2DeviceManager stayed in JUCE's list and the
+// next MIDI device change called into freed memory (a full KhensuTests run
+// crashed 0xC0000409 in whichever test pumped the message loop next). One
+// process-lifetime forwarder is registered with JUCE instead, and managers
+// join and leave its list, which does remove. Message thread only, like
+// JUCE's own list. Drop this once the pinned JUCE fixes removeListener.
+class EndpointsForwarder final : public juce::ump::EndpointsListener {
+  public:
+    static EndpointsForwarder& attachTo(juce::ump::Endpoints& endpoints)
+    {
+        static EndpointsForwarder forwarder;
+        if (!forwarder.registered_) {
+            endpoints.addListener(forwarder);
+            forwarder.registered_ = true;
+        }
+        return forwarder;
+    }
+
+    void add(juce::ump::EndpointsListener& l) { targets_.add(&l); }
+    void remove(juce::ump::EndpointsListener& l) { targets_.remove(&l); }
+
+    void endpointsChanged() override
+    {
+        targets_.call([](juce::ump::EndpointsListener& l) { l.endpointsChanged(); });
+    }
+
+    void virtualMidiServiceActiveChanged() override
+    {
+        targets_.call([](juce::ump::EndpointsListener& l) { l.virtualMidiServiceActiveChanged(); });
+    }
+
+  private:
+    EndpointsForwarder() = default;
+    juce::ListenerList<juce::ump::EndpointsListener> targets_;
+    bool registered_ = false;
+};
+
 } // namespace
 
 Midi2DeviceManager::Midi2DeviceManager()
@@ -29,9 +68,12 @@ Midi2DeviceManager::Midi2DeviceManager()
         if (endpoints_ == nullptr) return;
 
         session_.emplace(endpoints_->makeSession("Khensu Mixing MIDI"));
-        endpoints_->addListener(*this);
+        EndpointsForwarder::attachTo(*endpoints_).add(*this);
         refreshEndpointCache();
     } catch (...) {
+        // Leave the forwarder before forgetting endpoints_: the destructor
+        // only does so while endpoints_ is set.
+        if (endpoints_ != nullptr) EndpointsForwarder::attachTo(*endpoints_).remove(*this);
         endpoints_ = nullptr;
         session_.reset();
     }
@@ -41,7 +83,7 @@ Midi2DeviceManager::~Midi2DeviceManager()
 {
     cancelPendingUpdate();
     disconnectInput();
-    if (endpoints_ != nullptr) endpoints_->removeListener(*this);
+    if (endpoints_ != nullptr) EndpointsForwarder::attachTo(*endpoints_).remove(*this);
 }
 
 juce::String Midi2DeviceManager::backendName() const

@@ -426,14 +426,17 @@ void EqCurveComponent::paint(juce::Graphics& g)
         fillPath.lineTo(p.getX(), yForDb(0.0f));
         fillPath.closeSubPath();
 
-        juce::ColourGradient grad(khensu::ui::Palette::accentTeal.withAlpha(0.24f), p.getX(), p.getY(),
-                                  khensu::ui::Palette::accentTeal.withAlpha(0.02f), p.getX(), p.getBottom(), false);
+        juce::ColourGradient grad(khensu::ui::Palette::accentTeal.withAlpha(0.28f), p.getX(), p.getY(),
+                                  khensu::ui::Palette::accentTeal.withAlpha(0.03f), p.getX(), p.getBottom(), false);
+        grad.addColour(0.5, khensu::ui::Palette::accentTeal.withAlpha(0.10f));
         g.setGradientFill(grad);
         g.fillPath(fillPath);
 
-        // Neon glowing outline curve (2.5f width)
+        // Two-pass luminous phosphor EQ curve (soft outer bloom + crisp core).
+        g.setColour(khensu::ui::Palette::accentTeal.withAlpha(0.24f));
+        g.strokePath(curvePath, juce::PathStrokeType(6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour(khensu::ui::Palette::accentTeal);
-        g.strokePath(curvePath, juce::PathStrokeType(2.5f));
+        g.strokePath(curvePath, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
     // --- Resonance hazard markers (amber downward arrows) ---
@@ -466,18 +469,41 @@ void EqCurveComponent::paint(juce::Graphics& g)
             suggested ? khensu::ui::Palette::textMuted.withAlpha(0.75f) : khensu::ui::Palette::accentTeal;
         if (hovered || dragging) handleCol = handleCol.brighter(0.35f);
 
-        g.setColour(khensu::ui::Palette::bgPanel.darker(0.2f));
+        // FabFilter-style radial halo on hovered/dragged band nodes.
+        if (hovered || dragging) {
+            const float haloR = kHandleRadius + (dragging ? 7.0f : 5.0f);
+            juce::ColourGradient halo(handleCol.withAlpha(dragging ? 0.36f : 0.24f), bx, by,
+                                      handleCol.withAlpha(0.0f), bx + haloR, by, true);
+            g.setGradientFill(halo);
+            g.fillEllipse(bx - haloR, by - haloR, haloR * 2.0f, haloR * 2.0f);
+        }
+
+        g.setColour(khensu::ui::Palette::bgPanel.darker(0.25f));
         g.fillEllipse(bx - kHandleRadius, by - kHandleRadius, kHandleRadius * 2.0f, kHandleRadius * 2.0f);
         g.setColour(handleCol);
-        g.drawEllipse(bx - kHandleRadius, by - kHandleRadius, kHandleRadius * 2.0f, kHandleRadius * 2.0f, 2.0f);
+        g.drawEllipse(bx - kHandleRadius, by - kHandleRadius, kHandleRadius * 2.0f, kHandleRadius * 2.0f,
+                      (hovered || dragging) ? 2.2f : 1.8f);
+        // Luminous center pip
+        g.fillEllipse(bx - 2.0f, by - 2.0f, 4.0f, 4.0f);
 
         if (hovered || dragging) {
-            g.setFont(khensu::ui::Palette::uiFont(khensu::type::caption));
-            g.setColour(khensu::ui::Palette::textPrimary.withAlpha(0.9f));
-            juce::String tip =
-                juce::String((int)b.hz) + "Hz  " + (b.gain_db >= 0.0f ? "+" : "") + juce::String(b.gain_db, 1) + "dB";
-            g.drawText(tip, (int)(bx - 30), (int)(by - kHandleRadius - 14), 60, 12, juce::Justification::centred,
-                       false);
+            const auto tipFont = khensu::ui::Palette::uiFont(khensu::type::caption, juce::Font::bold);
+            g.setFont(tipFont);
+            const juce::String freqStr = b.hz >= 1000.0f ? (juce::String(b.hz / 1000.0f, 2) + "k")
+                                                         : (juce::String(juce::roundToInt(b.hz)) + "Hz");
+            const juce::String tip = freqStr + "  " + (b.gain_db >= 0.0f ? "+" : "") + juce::String(b.gain_db, 1)
+                                   + "dB  Q " + juce::String(b.q, 2);
+            const float pillW = juce::GlyphArrangement::getStringWidth(tipFont, tip) + 14.0f;
+            const float pillH = 18.0f;
+            const float pillX = juce::jlimit(p.getX() + 2.0f, p.getRight() - pillW - 2.0f, bx - pillW * 0.5f);
+            const float pillY = juce::jmax(p.getY() + 2.0f, by - kHandleRadius - pillH - 6.0f);
+            const auto pill = juce::Rectangle<float>(pillX, pillY, pillW, pillH);
+            g.setColour(khensu::ui::Palette::bgPanel.withAlpha(0.94f));
+            g.fillRoundedRectangle(pill, 6.0f);
+            g.setColour(handleCol.withAlpha(0.65f));
+            g.drawRoundedRectangle(pill, 6.0f, 1.0f);
+            g.setColour(khensu::ui::Palette::textPrimary);
+            g.drawText(tip, pill.toNearestInt(), juce::Justification::centred, false);
         }
     }
 

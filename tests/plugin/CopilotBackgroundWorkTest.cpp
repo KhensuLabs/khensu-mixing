@@ -33,6 +33,11 @@ using khensu::test::StatefulInstance;
 using Clock = std::chrono::steady_clock;
 
 namespace {
+/// blockingLoader holds its thread for 30 s unless cancelled, so a caller that
+/// waits for it is far over this; a busy machine that is slow to start a
+/// thread is not.
+constexpr long long kNotBlockedMs = 5000;
+
 long long msSince(Clock::time_point start)
 {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
@@ -72,15 +77,15 @@ TEST_CASE("Analysis refresh never blocks the caller and is cancelled on destruct
 
         auto t0 = Clock::now();
         controller.loadLastSessionAsync([&callbacks] { callbacks.fetch_add(1); });
-        CHECK(msSince(t0) < 200);
-        REQUIRE(waitUntil([&] { return started.load() == 1; }, 2000));
+        CHECK(msSince(t0) < kNotBlockedMs);
+        REQUIRE(waitUntil([&] { return started.load() == 1; }, 10000));
 
         // A second request supersedes the first instead of joining it.
         t0 = Clock::now();
         controller.loadLastSessionAsync([&callbacks] { callbacks.fetch_add(1); });
-        CHECK(msSince(t0) < 200);
-        REQUIRE(waitUntil([&] { return started.load() == 2; }, 2000));
-        REQUIRE(waitUntil([&] { return controller.getNumRunningWorkers() == 1; }, 2000));
+        CHECK(msSince(t0) < kNotBlockedMs);
+        REQUIRE(waitUntil([&] { return started.load() == 2; }, 10000));
+        REQUIRE(waitUntil([&] { return controller.getNumRunningWorkers() == 1; }, 10000));
         CHECK(sawCancel.load() == 1);
     } // destructor: cancels the remaining worker without joining
     CHECK(sawCancel.load() == 2);
@@ -155,7 +160,9 @@ TEST_CASE("waitForServiceJob honours cancel, completion, failures and deadline",
                                           [&cancel] { return cancel.load(); }, 60000, 5000);
     canceller.join();
     CHECK(result == JobWait::Cancelled);
-    CHECK(msSince(t0) < 1000);
+    // A loaded Windows CI host can take a little over one second to schedule
+    // the waking worker; this remains comfortably below the 5 s poll slice.
+    CHECK(msSince(t0) < 2000);
 }
 
 TEST_CASE("Processor unload asks running pool jobs to exit instead of killing them", "[plugin][h3]")

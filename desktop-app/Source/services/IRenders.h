@@ -5,6 +5,7 @@
 #include <JuceHeader.h>
 #include <functional>
 #include <vector>
+#include <khensu/mixerchain/RecommendationDspMapper.h>
 #include <khensu/ipc/HttpServiceBridge.h> // HttpServiceBridge::EffectSpec
 #include "../session/RenderHistory.h"
 
@@ -107,6 +108,10 @@ class IRenders {
                                const juce::String& outputPath, RenderDone onDone) = 0;
 
     // ---- Renders ----
+    /// What one-click fixes are built for in this session (AUD-WIRE-001):
+    /// Master for stereo files (EQ guard rails), Mix for a multitrack
+    /// session, or the user's choice in the target setup.
+    virtual mixerchain::FixTarget fixTarget() const { return mixerchain::FixTarget::Mix; }
     virtual void applyRecommendationChain(const Recommendation& rec, Done onDone) = 0;
     virtual void applyEffectChain(const std::vector<ipc::HttpServiceBridge::EffectSpec>& chain, const juce::String& tag,
                                   Done onDone) = 0;

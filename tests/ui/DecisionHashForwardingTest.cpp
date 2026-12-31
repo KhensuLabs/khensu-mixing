@@ -44,7 +44,7 @@ std::vector<ipc::HttpServiceBridge::EffectSpec> oneStageChain()
 
 TEST_CASE("Decision hash: a chat-proposed chain render carries decision_hash in apply_chain/start", "[decisionhash]")
 {
-    FakeApplyChainServer server(19871);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-dh"})"});
     server.setResponse("GET /copilot/apply_chain/status/job-dh",
                        {200, R"({"status":"completed","result":{"output_path":"Z:/out.wav"}})"});
@@ -68,7 +68,7 @@ TEST_CASE("Decision hash: a chat-proposed chain render carries decision_hash in 
 TEST_CASE("Decision hash: a render no model proposed omits decision_hash and clears the last-chain hash",
           "[decisionhash]")
 {
-    FakeApplyChainServer server(19872);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-plain"})"});
     server.setResponse("GET /copilot/apply_chain/status/job-plain",
                        {200, R"({"status":"completed","result":{"output_path":"Z:/out.wav"}})"});
@@ -97,7 +97,7 @@ TEST_CASE("Decision hash: a render no model proposed omits decision_hash and cle
 
 TEST_CASE("Decision hash: batch and section-chain starts forward it only when set", "[decisionhash]")
 {
-    FakeApplyChainServer server(19873);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/batch/start", {200, R"({"job_id":"job-batch"})"});
     server.setResponse("POST /copilot/apply_section_chain/start", {200, R"({"job_id":"job-section"})"});
 
@@ -131,7 +131,7 @@ TEST_CASE("Decision hash: batch and section-chain starts forward it only when se
 
 TEST_CASE("Decision hash: a guardrail-rejected chat render keeps it for the expert override", "[decisionhash]")
 {
-    FakeApplyChainServer server(19874);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-rej"})"});
     server.setResponse("GET /copilot/apply_chain/status/job-rej",
                        {200, R"({"status":"failed","error":"rejected","result":{"status":"rejected",)"

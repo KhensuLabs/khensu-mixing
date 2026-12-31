@@ -115,20 +115,23 @@ ReportPanel::ReportPanel(IAppController& c) : PanelCard(c, "REPORT")
 
 void ReportPanel::resized()
 {
+    PanelCard::resized();
     auto b = bodyArea();
-    const int rowH = 32;
-    const int gap = 6;
+    const bool compact = b.getHeight() < 300;
+    const int rowH = compact ? 26 : 30;
+    const int labelH = compact ? 16 : 18;
+    const int gap = compact ? 4 : 6;
 
     // Quick Export button at the very top
     quickExportButton_.setBounds(b.removeFromTop(rowH));
     b.removeFromTop(gap);
 
-    modeLabel_.setBounds(b.removeFromTop(18));
+    modeLabel_.setBounds(b.removeFromTop(labelH));
     b.removeFromTop(2);
-    modeControl_.setBounds(b.removeFromTop(28));
+    modeControl_.setBounds(b.removeFromTop(compact ? 26 : 28));
     b.removeFromTop(gap);
 
-    outputDirLabel_.setBounds(b.removeFromTop(18));
+    outputDirLabel_.setBounds(b.removeFromTop(labelH));
     b.removeFromTop(2);
 
     auto pathRow = b.removeFromTop(rowH);
@@ -147,10 +150,11 @@ void ReportPanel::resized()
     statusLabel_.setBounds(b.removeFromTop(16));
     b.removeFromTop(gap);
 
-    openButton_.setBounds(b.removeFromTop(rowH));
-    b.removeFromTop(gap);
-
-    savePdfButton_.setBounds(b.removeFromTop(rowH));
+    {
+        auto actionRow = b.removeFromTop(rowH);
+        savePdfButton_.setBounds(actionRow.removeFromRight(actionRow.getWidth() / 2).withTrimmedLeft(gap / 2));
+        openButton_.setBounds(actionRow.withTrimmedRight(gap / 2));
+    }
     b.removeFromTop(gap);
     {
         auto row = b.removeFromTop(rowH);
@@ -188,7 +192,7 @@ void ReportPanel::onChooseOutput()
 void ReportPanel::onSaveVisual()
 {
     if (!controller_.hasActiveSession() || !controller_.hasAnalysis()) {
-        statusLabel_.setText(TRANS("Analyse a track first."), juce::dontSendNotification);
+        statusLabel_.setText(TRANS("Analyze a track first."), juce::dontSendNotification);
         return;
     }
     juce::String base = "khensu_visual_report";
@@ -269,7 +273,7 @@ void ReportPanel::writeVisual(const juce::File& file)
 void ReportPanel::onExportMarkers()
 {
     if (!controller_.hasActiveSession() || !controller_.hasAnalysis()) {
-        statusLabel_.setText(TRANS("Analyse a track first."), juce::dontSendNotification);
+        statusLabel_.setText(TRANS("Analyze a track first."), juce::dontSendNotification);
         return;
     }
     using daw_marker_export::Format;
@@ -446,7 +450,7 @@ void ReportPanel::onExportEvidence()
 {
     const auto* s = controller_.getActiveSession();
     if (s == nullptr || !controller_.hasAnalysis()) {
-        statusLabel_.setText(TRANS("Analyse a track first."), juce::dontSendNotification);
+        statusLabel_.setText(TRANS("Analyze a track first."), juce::dontSendNotification);
         return;
     }
     juce::String base = juce::File::createLegalFileName(juce::String(s->name).trim());

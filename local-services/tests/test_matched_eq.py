@@ -86,3 +86,17 @@ def test_vintage_matches_pedalboard():
             {"effect": shape, "parameters": {"cutoff_frequency_hz": 6000.0, "gain_db": 5.0, "q": 0.9,
                                              "vintage": 1.0}}])
         assert np.max(np.abs(ours - ref)) < 1e-4
+
+
+def test_vintage_eq_stable_above_nyquist_and_degenerate_q():
+    """Audit M-1: vintage peak/shelf filters clamp f below Nyquist and guard q."""
+    for sr in (16000.0, 22050.0, 32000.0, 44100.0):
+        for shape in ("peak", "low", "high"):
+            for f0 in (10000.0, 15000.0, 20000.0, 40000.0):
+                for q in (0.0, -1.0, 1e-5, 0.7071, 2.0):
+                    for gain_db in (-24.0, 6.0, 24.0):
+                        b0, b1, b2, a1, a2 = eq_band(shape, sr, f0, q, gain_db, vintage=True)
+                        assert all(np.isfinite(c) for c in (b0, b1, b2, a1, a2))
+                        poles = np.roots([1.0, a1, a2])
+                        assert np.all(np.abs(poles) < 1.0)
+    assert eq_band("peak", 0.0, 1000.0, 1.0, 6.0, vintage=True) == (1.0, 0.0, 0.0, 0.0, 0.0)

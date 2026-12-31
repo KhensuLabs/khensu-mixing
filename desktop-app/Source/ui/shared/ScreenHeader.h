@@ -114,6 +114,17 @@ class ScreenHeader final : public juce::Component {
         auto area = getLocalBounds();
         if (action_ != nullptr && action_->isVisible())
             area.removeFromRight(actionArea().getWidth() + KhensuTheme::sp4);
+        // Subtle recessed glass icon badge tying the screen header to the sidebar.
+        const auto icon = SidebarComponent::iconForVisualIndex(SidebarComponent::visualIndexForScreenType(screen_));
+        if (icon != nav_icons::Icon::None && area.getWidth() > 140) {
+            const auto badge = area.removeFromLeft(28).toFloat().withSizeKeepingCentre(26.0f, 26.0f);
+            g.setColour(KhensuTheme::accentTeal.withAlpha(0.14f));
+            g.fillRoundedRectangle(badge, 7.0f);
+            g.setColour(KhensuTheme::accentTeal.withAlpha(0.40f));
+            g.drawRoundedRectangle(badge.reduced(0.5f), 7.0f, 1.0f);
+            nav_icons::draw(g, icon, badge.reduced(5.0f), KhensuTheme::accentTeal, 1.5f);
+            area.removeFromLeft(KhensuTheme::sp2);
+        }
         screen_header::paint(g, area, heading_, purpose_);
     }
 

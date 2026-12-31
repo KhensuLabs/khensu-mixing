@@ -21,10 +21,23 @@ import os
 # Starlette's TestClient addresses the app as "testserver". Set before the
 # server module is imported, which is when the allowlist is read.
 os.environ.setdefault("KHENSU_TRUSTED_HOSTS", "testserver")
+# AUD-DB-001: the suite never runs in the user's profile. Every path the
+# service derives from its config dir (khensu.db, token, caches, updates,
+# taste model, multitrack renders) goes to a throwaway folder instead. Set
+# before the server module is imported; xdist workers inherit it from the
+# controller. A caller (verify_all.ps1, CI) may pass its own folder.
+if not os.environ.get("KHENSU_DATA_DIR", "").strip():
+    import tempfile as _tempfile
+
+    os.environ["KHENSU_DATA_DIR"] = _tempfile.mkdtemp(prefix="khensu-pytest-data-")
+    os.environ["KHENSU_DATA_DIR_AUTO"] = "1"
 # NEW-9: the CLAP genre probe runs only where CLAP and its checkpoint are
 # installed. Off for the suite so genre results don't depend on the machine;
 # tests/test_genre_probe.py turns it back on where it needs it.
 os.environ.setdefault("KHENSU_DISABLE_GENRE_PROBE", "1")
+# Separation and renders run in the test process, where a test can replace
+# their steps; tests/test_worker_process.py turns the worker process on.
+os.environ.setdefault("KHENSU_WORKER_PROCESS", "0")
 # numba caches librosa's compiled kernels beside librosa in site-packages, and
 # its cache is not safe for concurrent writers: four xdist workers compiling
 # peak_pick at once left four .nbc variants, and every later load of them
@@ -51,6 +64,79 @@ if "NUMBA_CACHE_DIR" not in os.environ or os.environ.get("KHENSU_NUMBA_CACHE_AUT
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0 or pid == os.getpid():
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        k32 = ctypes.windll.kernel32
+        handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
+        k32.CloseHandle(handle)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def pytest_configure(config):
+    """Refuse to share a --basetemp with a running pytest: pytest wipes the
+    basetemp when a run starts, deleting the other run's files mid-test."""
+    if hasattr(config, "workerinput"):  # xdist worker: the controller holds the lock
+        return
+    basetemp = config.getoption("basetemp", None)
+    if not basetemp:
+        return
+    lock = Path(str(basetemp)).resolve().with_name(Path(str(basetemp)).name + ".lock")
+    try:
+        other = int(lock.read_text(encoding="ascii").strip() or 0)
+    except (OSError, ValueError):
+        other = 0
+    if _pid_alive(other):
+        pytest.exit(f"--basetemp {basetemp} is in use by pytest pid {other}; give this run its "
+                    f"own, e.g. --basetemp=.pytest_tmp_{os.getpid()}", returncode=4)
+    try:
+        lock.write_text(str(os.getpid()), encoding="ascii")
+        config._khensu_basetemp_lock = lock
+    except OSError:
+        pass
+
+
+def pytest_sessionstart(session):
+    """AUD-DB-001: stop before the first test if the service would resolve its
+    data under the real per-user folder."""
+    from khensu_services.common import config as _config
+
+    resolved = _config.config_dir().resolve()
+    real = _config.default_config_dir().resolve()
+    if resolved == real or real in resolved.parents:
+        pytest.exit(f"the test suite would write to the real profile ({resolved}); "
+                    f"KHENSU_DATA_DIR must point somewhere else", returncode=4)
+
+
+def pytest_unconfigure(config):
+    # The throwaway data folder this run made for itself (never a caller's).
+    if os.environ.get("KHENSU_DATA_DIR_AUTO") == "1" and not hasattr(config, "workerinput"):
+        import shutil as _shutil
+
+        _shutil.rmtree(os.environ.get("KHENSU_DATA_DIR", ""), ignore_errors=True)
+    lock = getattr(config, "_khensu_basetemp_lock", None)
+    if lock is not None:
+        try:
+            if lock.read_text(encoding="ascii").strip() == str(os.getpid()):
+                lock.unlink()
+        except OSError:
+            pass
 from khensu_services.server import app  # noqa: E402
 from khensu_services.auth import verify_token
 from khensu_services.common import api_models as _api_models
@@ -109,6 +195,18 @@ def bypass_auth():
 
 
 @pytest.fixture(autouse=True)
+def no_model_downloads(monkeypatch):
+    """No test fetches a RoFormer checkpoint (200-900 MB): one that reaches the
+    download code by accident fails instead (2026-12-18)."""
+    from khensu_services.analysis import roformer
+
+    def refuse():
+        raise roformer.RoformerError("a test tried to download a model")
+
+    monkeypatch.setattr(roformer, "_http_client", refuse)
+
+
+@pytest.fixture(autouse=True)
 def isolated_analysis_cache(tmp_path_factory, monkeypatch):
     """CE-PLT-2: every test gets its own (lazily created) persistent analysis
     cache directory and empty in-memory analyze caches, so a result one test
@@ -125,6 +223,22 @@ def isolated_analysis_cache(tmp_path_factory, monkeypatch):
     except Exception:
         pass
     yield root
+
+
+@pytest.fixture(autouse=True)
+def no_release_feed(monkeypatch):
+    """AUD-DB-001: no test asks GitHub for the latest release or downloads an
+    installer by accident (one did: 139 MB into the config dir on every run).
+    A test of the update flow names its own feed and stubs the fetch."""
+    try:
+        from khensu_services.updates import checker, downloader
+        monkeypatch.setattr(checker, "DEFAULT_RELEASES_URL", None)
+
+        def no_socket():
+            raise RuntimeError("a test tried to download an installer without stubbing downloader._client")
+        monkeypatch.setattr(downloader, "_client", no_socket)
+    except Exception:
+        pass
 
 
 @pytest.fixture(autouse=True)

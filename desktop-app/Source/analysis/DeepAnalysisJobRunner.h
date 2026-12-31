@@ -53,7 +53,14 @@ struct DeepAnalysisPollConfig {
     /// Hard ceiling on the whole job, however it is progressing.
     int maxTotalMs = 600000;
     int maxConsecutiveErrors = 20;
+    /// The failed polls must also have lasted this long before the job is
+    /// given up: a poll refused at once (the engine's identity is being
+    /// re-proved after a missed health probe) is not 100 ms of waiting.
+    int minErrorWindowMs = 15000;
     int pollIntervalMs = 100;
+    /// Pause before asking the engine again for a start it did not answer in
+    /// time (AUD-FEAT-001); it is retried within startupDeadlineMs.
+    int startRetryDelayMs = 500;
 };
 
 struct DeepAnalysisJobResult {

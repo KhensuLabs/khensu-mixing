@@ -275,10 +275,26 @@ void TransportWaveform::paint(juce::Graphics& g)
         }
     }
 
-    // Hover cursor while scrubbing / pointing.
+    // Hover cursor while scrubbing / pointing + floating glass timecode pill.
     if (hoverX_ >= 0.0f && !dragging_ && duration_ > 0.0) {
-        g.setColour(KhensuTheme::textSecondary.withAlpha(0.5f));
+        g.setColour(KhensuTheme::textSecondary.withAlpha(0.55f));
         g.fillRect(hoverX_, wave.getY(), 1.0f, wave.getHeight());
+        const double hoverSec = juce::jlimit(0.0, duration_,
+                                             ((hoverX_ - wave.getX()) / juce::jmax(1.0f, wave.getWidth())) * duration_);
+        const int mins = static_cast<int>(hoverSec / 60.0);
+        const int secs = static_cast<int>(std::fmod(hoverSec, 60.0));
+        const juce::String tc = juce::String(mins).paddedLeft('0', 2) + ":" + juce::String(secs).paddedLeft('0', 2);
+        const float pillW = 38.0f;
+        const float pillH = 14.0f;
+        const float pillX = juce::jlimit(wave.getX() + 2.0f, wave.getRight() - pillW - 2.0f, hoverX_ - pillW * 0.5f);
+        const auto pill = juce::Rectangle<float>(pillX, wave.getY() + 2.0f, pillW, pillH);
+        g.setColour(KhensuTheme::bgVoid.withAlpha(0.88f));
+        g.fillRoundedRectangle(pill, 4.0f);
+        g.setColour(KhensuTheme::borderActive.withAlpha(0.75f));
+        g.drawRoundedRectangle(pill, 4.0f, 0.8f);
+        g.setColour(KhensuTheme::textPrimary);
+        g.setFont(KhensuTheme::monoFont(type::caption));
+        g.drawText(tc, pill.toNearestInt(), juce::Justification::centred, false);
     }
 
     // LG-15: glowing playhead (soft halo + crisp core).

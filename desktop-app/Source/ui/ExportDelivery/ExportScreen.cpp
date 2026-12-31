@@ -1,5 +1,7 @@
 // desktop-app/Source/ui/ExportDelivery/ExportScreen.cpp
 #include "ExportScreen.h"
+#include "../shared/AudioArtworkLoader.h"
+#include "../../JsonSchemaKeys.h"
 #include "../shared/PanelRunState.h"
 #include "../shared/ButtonRole.h"
 #include "../shared/ServiceStatusText.h"
@@ -30,6 +32,10 @@ ExportScreen::ExportScreen(IAppController& c)
       batchPanel_(c), platformMastersPanel_(c), deliveryQaPanel_(c), deliveryPackagePanel_(c)
 {
     applyThemeColours();
+    thumbnails_.onChange = [this] {
+        resized();
+        repaint();
+    };
     titleLabel_.setScreen(ScreenType::Export);
     addAndMakeVisible(titleLabel_);
 
@@ -281,7 +287,7 @@ void ExportScreen::loadExportTargets()
                 auto profile = self->controller_.sessions().sessionManager().getUserPreference("onboarding_profile");
                 if (profile.is_ok() && !profile.value().empty())
                     previousTargetId = OnboardingPlan::exportTargetIdForPlatformName(
-                                           juce::JSON::parse(juce::String(profile.value()))["platform"].toString())
+                                           juce::JSON::parse(juce::String(profile.value()))[khensu::json_keys::prefs::platform].toString())
                                            .toStdString();
             }
             for (int i = 0; i < (int)self->loadedTargets_.size(); ++i)
@@ -464,6 +470,8 @@ void ExportScreen::setRevealVisible(bool visible)
 
 void ExportScreen::paint(juce::Graphics& g)
 {
+    if (!thumbnailBounds_.isEmpty()) artwork::paintRoundedThumbnail(g, sourceThumbnail(), thumbnailBounds_, 6.0f);
+
     // The status line is painted whenever it says something: a rejected,
     // aborted or failed export used to leave it blank, because it was drawn
     // only while a write ran.
@@ -523,6 +531,7 @@ void ExportScreen::updateState()
 
 void ExportScreen::syncSession()
 {
+    thumbnails_.setFiles({controller_.activeSourcePath()});
     const auto* s = controller_.getActiveSession();
     const juce::String id = s != nullptr ? juce::String(s->id) : juce::String();
     if (id == lastSessionId_) return;
@@ -974,7 +983,15 @@ void ExportScreen::timerCallback()
 void ExportScreen::resized()
 {
     auto b = getLocalBounds().reduced(KhensuTheme::panelPadding, KhensuTheme::sp2);
-    titleLabel_.setBounds(b.removeFromTop(KhensuTheme::headerH));
+    auto headerRow = b.removeFromTop(KhensuTheme::headerH);
+    if (sourceThumbnail().isValid() && headerRow.getWidth() > 200) {
+        const int side = juce::jmin(KhensuTheme::headerH, 40);
+        thumbnailBounds_ = headerRow.removeFromLeft(side).withSizeKeepingCentre(side, side).toFloat();
+        headerRow.removeFromLeft(10);
+    } else {
+        thumbnailBounds_ = {};
+    }
+    titleLabel_.setBounds(headerRow);
     b.removeFromTop(KhensuTheme::sp2);
 
     // Progress strip (bottom 56px, always reserved)

@@ -465,6 +465,7 @@ FormatPanelState FormatPanel::getState() const noexcept
 
 void FormatPanel::resized()
 {
+    PanelCard::resized();
     auto b = bodyArea();
     const int rowH = 34;
     const int labelW = 90;

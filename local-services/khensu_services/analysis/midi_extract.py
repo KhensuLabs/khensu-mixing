@@ -13,10 +13,10 @@ fallback; basic-pitch runs out-of-process.
 from __future__ import annotations
 
 import logging
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
+from khensu_services.common.memory_gate import GatedThreadPoolExecutor
 from khensu_services.analysis import _lean_spectral as _lean
 from khensu_services.analysis.context import load_audio
 import numpy.typing as npt
@@ -361,7 +361,7 @@ _bp_server = _BasicPitchServer()
 
 # AUDIT-044: basic-pitch's own executor. One thread = one pipe owner, so
 # requests serialize here instead of parking DSP workers on the server lock.
-_bp_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="basic-pitch")
+_bp_executor = GatedThreadPoolExecutor(max_workers=1, thread_name_prefix="basic-pitch")
 
 
 def _shutdown_bridge() -> None:

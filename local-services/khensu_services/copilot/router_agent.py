@@ -210,12 +210,12 @@ def _default_out_dir(source_path: str) -> str:
 def _render_step_fn(job_id: str):
     """render_step for agent_loop: the shared pipeline, cancellable."""
     from khensu_services.copilot.dsp import apply_pedalboard_chain
-    from khensu_services.copilot.router_render import render_through_pipeline
+    from khensu_services.copilot.router_render import RenderCall, render_through_pipeline
 
     def render_step(source: str, output: str, effects: list[dict]) -> dict:
         _result, guardrail, _validation = render_through_pipeline(
             source, output,
-            lambda quarantine: apply_pedalboard_chain(source, quarantine, effects, normalize=False),
+            RenderCall(apply_pedalboard_chain, source, effects, normalize=False),
             effects=effects, graph=None,
             should_cancel=lambda: job_cancel_requested(_agent_jobs, job_id))
         return guardrail
@@ -330,10 +330,11 @@ def list_sessions(limit: int = 100) -> dict:
     path = _khensu_db_path()
     if not os.path.isfile(path):
         return {"sessions": [], "db_path": path}
-    uri = "file:" + path.replace("\\", "/") + "?mode=ro"
+    from pathlib import Path
     try:
+        uri = Path(path).resolve().as_uri() + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=5.0)
-    except sqlite3.Error:
+    except (OSError, ValueError, sqlite3.Error):
         return {"sessions": [], "db_path": path}
     try:
         try:

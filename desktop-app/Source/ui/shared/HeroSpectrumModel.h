@@ -179,12 +179,15 @@ inline float chainResponseDb(const std::vector<ipc::HttpServiceBridge::EffectSpe
 }
 
 /// `rec`'s fix at `amount`, as the level change per spectrum point.
+/// `target`: the session's (IRenders::fixTarget()), so the curve drawn is the
+/// fix that would be rendered.
 inline std::vector<float> fixResponse(const Recommendation& rec, float amount, const std::vector<Point>& at,
-                                      double sampleRate)
+                                      double sampleRate,
+                                      mixerchain::FixTarget target = mixerchain::FixTarget::Mix)
 {
     std::vector<float> out(at.size(), 0.0f);
     if (amount <= 0.0f) return out;
-    const auto chain = buildRecommendationChain(amount >= 1.0f ? rec : scaledRecommendation(rec, amount));
+    const auto chain = buildRecommendationChain(amount >= 1.0f ? rec : scaledRecommendation(rec, amount), target);
     for (size_t i = 0; i < at.size(); ++i)
         out[i] = chainResponseDb(chain, at[i].hz, sampleRate);
     return out;
@@ -258,6 +261,7 @@ inline juce::String chipLabelFor(const std::string& code)
         {"crest_", NEEDS_TRANS("Crest")},              {"over_compressed", NEEDS_TRANS("Over-compressed")},
         {"under_compressed", NEEDS_TRANS("Under-compressed")}, {"stereo_too_narrow", NEEDS_TRANS("Too narrow")},
         {"stereo_too_wide", NEEDS_TRANS("Too wide")},
+        {"channel_silent", NEEDS_TRANS("Silent channel")}, {"nothing_to_analyse", NEEDS_TRANS("Nothing to analyse")},
     };
     for (const auto& [prefix, label] : kLabels)
         if (code.rfind(prefix, 0) == 0) return juce::translate(label);

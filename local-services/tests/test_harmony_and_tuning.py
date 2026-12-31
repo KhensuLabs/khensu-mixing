@@ -257,9 +257,11 @@ def test_tuning_drift_is_circular_and_includes_final_window(tmp_path, monkeypatc
 
     from khensu_services.analysis.tuning_reference import analyze_tuning_reference
 
-    values = iter([0.0, 0.49, -0.49, 0.48])            # global, then 3 windows
+    values = iter([0.49, -0.49, 0.48])                 # the 3 windows
     monkeypatch.setattr(librosa, "estimate_tuning", lambda **_kw: next(values))
-    path = _write(tmp_path, "six.wav", np.zeros(SR * 6))
+    # Pitched audio: silence has no tuning to drift (AUD-FALSE-004).
+    tone = 0.3 * np.sin(2 * np.pi * 440.0 * np.arange(SR * 6) / SR)
+    path = _write(tmp_path, "six.wav", tone)
     out = analyze_tuning_reference(path, window_sec=2.0)
     assert len(out["drift"]) == 3                      # the final full window counts
     assert out["drift_range_cents"] <= 3.0             # not 98

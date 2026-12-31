@@ -93,7 +93,7 @@ class ProjectBoardPanel final : public PanelCard, private juce::Timer {
         std::string sessionId;
         juce::String inputPath, outputPath, summary;
     };
-    juce::TextButton analyseAllButton_{TRANS("Analyse all")};
+    juce::TextButton analyseAllButton_{TRANS("Analyze all")};
     juce::TextButton fixMasterAllButton_{TRANS("Fix all safe + master all")};
     juce::TextButton exportAllButton_{TRANS("Export all...")};
     juce::TextButton cancelBulkButton_{TRANS("Cancel")};

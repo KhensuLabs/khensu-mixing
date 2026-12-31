@@ -34,7 +34,13 @@ class IAnalysisHub {
     virtual void addAnalysisListener(void* key, std::function<void(const AnalysisResult&)> cb) = 0;
     virtual void removeAnalysisListener(void* key) = 0;
     virtual bool hasAnalysis() const noexcept = 0;
+    /// What the screens show: the session's analysis, with the measurements
+    /// of the current version once its fix check has run (AUD-FALSE-002;
+    /// AnalysisResult::measured_version_path says which).
     virtual const AnalysisResult& currentAnalysis() const noexcept = 0;
+    /// The analysis of the session's own file, whatever version is current:
+    /// the baseline a fix check compares with and A/B level matching needs.
+    virtual const AnalysisResult& sessionAnalysis() const noexcept { return currentAnalysis(); }
     /// PERF-5: the published result's version (AnalysisResultModel::version):
     /// equal versions mean the same result, so a screen need not re-push it.
     virtual uint64_t analysisVersion() const noexcept = 0;

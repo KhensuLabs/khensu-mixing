@@ -2,6 +2,7 @@
 #include "../../IAppController.h"
 #include "KhensuLookAndFeel.h"
 #include "MonitorStateText.h"
+#include "NavIcons.h"
 
 namespace khensu {
 
@@ -11,34 +12,49 @@ namespace khensu {
 
 void VectorIconButton::paintButton(juce::Graphics& g, bool isMouseOver, bool isButtonDown)
 {
+    const bool light = KhensuTheme::currentTheme() == KhensuTheme::Theme::Light;
+    const bool active = (type_ == IconType::Pause);
     auto b = getLocalBounds().toFloat().reduced(1.0f);
 
-    // Glassmorphic round button backplate
-    g.setColour(isButtonDown ? KhensuTheme::bgVoid.withAlpha(0.8f)
-                             : (isMouseOver ? KhensuTheme::bgSurface.brighter(0.08f).withAlpha(0.6f)
-                                            : KhensuTheme::bgSurface.withAlpha(0.4f)));
+    // Subtle ambient teal glow behind active/hovered transport buttons.
+    if (active || isMouseOver) {
+        g.setColour(KhensuTheme::accentTeal.withAlpha(active ? 0.24f : 0.14f));
+        g.fillEllipse(b.expanded(1.5f));
+    }
+
+    // Machined Liquid Glass round hardware button backplate.
+    const auto topCol = isButtonDown ? KhensuTheme::bgVoid
+                      : active       ? KhensuTheme::accentTeal.withAlpha(0.24f)
+                      : isMouseOver  ? KhensuTheme::bgRaised.brighter(0.08f).withAlpha(0.88f)
+                                     : KhensuTheme::bgSurface.withAlpha(0.75f);
+    const auto botCol = isButtonDown ? KhensuTheme::bgVoid
+                                     : KhensuTheme::bgVoid.withAlpha(active ? 0.72f : 0.85f);
+    juce::ColourGradient fill(topCol, b.getCentreX(), b.getY(), botCol, b.getCentreX(), b.getBottom(), false);
+    g.setGradientFill(fill);
     g.fillEllipse(b);
 
-    // Glowing border highlight
-    g.setColour(KhensuTheme::accentTeal.withAlpha(isMouseOver ? 0.7f : 0.3f));
-    g.drawEllipse(b, 1.2f);
+    // Top specular crescent glint.
+    const auto specCol = KhensuTheme::specularWhite().withAlpha(light ? 0.45f : (isMouseOver ? 0.18f : 0.10f));
+    juce::ColourGradient spec(specCol, b.getCentreX(), b.getY(), specCol.withAlpha(0.0f), b.getCentreX(),
+                              b.getCentreY(), false);
+    g.setGradientFill(spec);
+    g.fillEllipse(b.reduced(1.5f));
 
-    // Center icon geometry
-    auto iconArea = b.reduced(b.getWidth() * 0.30f);
-    g.setColour(KhensuTheme::accentTeal);
+    // Curved Fresnel rim.
+    juce::ColourGradient rim(
+        (active || isMouseOver) ? KhensuTheme::accentTeal.withAlpha(0.85f)
+                                : KhensuTheme::specularWhite().withAlpha(light ? 0.70f : 0.22f),
+        b.getTopLeft(), KhensuTheme::borderSubtle, b.getBottomRight(), false);
+    g.setGradientFill(rim);
+    g.drawEllipse(b, 1.15f);
 
-    if (type_ == IconType::Play) {
-        juce::Path p;
-        p.addTriangle(iconArea.getX() + 1.5f, iconArea.getY(), iconArea.getX() + 1.5f, iconArea.getBottom(),
-                      iconArea.getRight() + 1.0f, iconArea.getCentreY());
-        g.fillPath(p);
-    } else if (type_ == IconType::Pause) {
-        float barW = iconArea.getWidth() * 0.28f;
-        g.fillRect(iconArea.getX(), iconArea.getY(), barW, iconArea.getHeight());
-        g.fillRect(iconArea.getRight() - barW, iconArea.getY(), barW, iconArea.getHeight());
-    } else if (type_ == IconType::Stop) {
-        g.fillRect(iconArea.reduced(1.0f));
-    }
+    // Unified 24x24 vector icon geometry.
+    auto iconArea = b.reduced(b.getWidth() * 0.26f);
+    const auto iconCol = (active || isMouseOver) ? KhensuTheme::accentTeal : KhensuTheme::textPrimary;
+    const auto icon = type_ == IconType::Play  ? nav_icons::Icon::Play
+                    : type_ == IconType::Pause ? nav_icons::Icon::Pause
+                                               : nav_icons::Icon::Stop;
+    nav_icons::draw(g, icon, iconArea, iconCol, 1.6f);
 }
 
 // ---------------------------------------------------------------------------
@@ -50,7 +66,6 @@ void VectorIconButton::paintButton(juce::Graphics& g, bool isMouseOver, bool isB
 void PlaybackTransportBar::applyThemeColours()
 {
     timeLabel_.setColour(juce::Label::textColourId, KhensuTheme::textPrimary);
-    volumeLabel_.setColour(juce::Label::textColourId, KhensuTheme::textSecondary);
     volumeSlider_.setColour(juce::Slider::trackColourId, KhensuTheme::bgVoid);
     volumeSlider_.setColour(juce::Slider::thumbColourId, KhensuTheme::textSecondary);
     undoButton_.setColour(juce::TextButton::buttonColourId, KhensuTheme::bgVoid);
@@ -102,13 +117,7 @@ PlaybackTransportBar::PlaybackTransportBar(IAppController& controller) : control
     timeLabel_.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(timeLabel_);
 
-    // Volume label
-    volumeLabel_.setText(juce::CharPointer_UTF8("\xf0\x9f\x94\x8a"), juce::dontSendNotification); // Speaker icon
-    volumeLabel_.setAccessible(false);
-    volumeLabel_.setFont(khensu::KhensuTheme::uiFont(khensu::type::secondary, juce::Font::plain));
-    addAndMakeVisible(volumeLabel_);
-
-    // Volume slider
+    // Volume slider (speaker vector icon is painted live in paint() to reflect level)
     volumeSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
     volumeSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     volumeSlider_.setRange(0.0, 1.0, 0.01);
@@ -119,6 +128,7 @@ PlaybackTransportBar::PlaybackTransportBar(IAppController& controller) : control
     volumeSlider_.setExplicitFocusOrder(4);
     volumeSlider_.onValueChange = [this]() {
         controller_.playback().setPlaybackVolume(static_cast<float>(volumeSlider_.getValue()));
+        repaint(volumeIconArea_);
     };
     // The initial level (kDefaultVolume) is applied by AppController's
     // constructor body, NOT here: this bar is constructed in AppController's
@@ -226,6 +236,17 @@ void PlaybackTransportBar::paint(juce::Graphics& g)
         g.fillRect(bounds.withTrimmedTop(1));
     }
 
+    // Live vector speaker icon reflecting volume slider level (replaces OS emoji).
+    if (!volumeIconArea_.isEmpty()) {
+        const double vol = volumeSlider_.getValue();
+        const auto volIcon = vol <= 0.005 ? nav_icons::Icon::VolumeMute
+                           : vol < 0.35   ? nav_icons::Icon::VolumeLow
+                           : vol < 0.72   ? nav_icons::Icon::VolumeMid
+                                          : nav_icons::Icon::VolumeHigh;
+        const auto col = vol <= 0.005 ? KhensuTheme::textTertiary : KhensuTheme::textSecondary;
+        nav_icons::draw(g, volIcon, volumeIconArea_.toFloat().reduced(3.5f), col, 1.45f);
+    }
+
     // STU-5: the monitoring badge - amber, so a forgotten Mono or Dim is
     // never mistaken for the mix.
     if (monitorBadge_.isNotEmpty() && !monitorBadgeArea_.isEmpty()) {
@@ -310,7 +331,7 @@ void PlaybackTransportBar::resized()
         monitorBadgeArea_ = {};
     }
     auto right = b.removeFromRight(150);
-    volumeLabel_.setBounds(right.removeFromLeft(24).withSizeKeepingCentre(24, 24));
+    volumeIconArea_ = right.removeFromLeft(24).withSizeKeepingCentre(24, 24);
     volumeSlider_.setBounds(right.withSizeKeepingCentre(right.getWidth(), 16));
 
     b.removeFromRight(16);

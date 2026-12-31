@@ -138,13 +138,14 @@ const std::vector<EffectRules>& rules()
         // T3-A / T3-B (ExtendedChainStages.h) - dsp_params._PARAM_CLAMPS.
         {"UpwardExpander",
          {{"threshold_db", -60.0, 0.0, -24.0},
-          {"ratio", 1.0, 2.0, 1.3},
+          {"ratio", 1.0, 3.0, 1.3},
           {"knee_db", 0.0, 24.0, 6.0},
           {"attack_ms", 0.1, 50.0, 1.0},
           {"release_ms", 10.0, 1000.0, 100.0},
-          {"max_gain_db", 0.0, 12.0, 6.0},
+          {"max_gain_db", 0.0, 24.0, 6.0}, // TD-13: was 12
           {"detector_highpass_frequency_hz", 0.0, 2000.0, 0.0},
-          {"auto_gain", 0.0, 1.0, 1.0}}},
+          {"auto_gain", 0.0, 1.0, 1.0},
+          {"crest_gain_db", 0.0, 12.0, 0.0}}}, // TD-13: > 0 solves the ratio (up to "ratio")
         {"PhaseRotation", {{"angle_deg", -180.0, 180.0, 0.0}, {"band_frequency_hz", 0.0, 1000.0, 0.0}}},
     };
     return table;

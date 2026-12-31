@@ -193,7 +193,7 @@ void PlaybackService::updatePlaybackGain() noexcept
     // Until B is measured it is held muted - never matched against a
     // genre-target guess (AUDIT-038).
     PlaybackSourceController::GainContext ctx;
-    if (analysis_.hasAnalysis()) ctx.originalLufs = analysis_.currentAnalysis().loudness.lufs_integrated;
+    if (analysis_.hasAnalysis()) ctx.originalLufs = analysis_.sessionAnalysis().loudness.lufs_integrated;
     ctx.originalPath = sessions_.activeSourcePath(); // gainFor swaps in a pinned A (STU-8)
     if (abPairLoaded()) {
         // UI-6: both decks are live - each gets its own matched gain, so
@@ -211,7 +211,7 @@ void PlaybackService::updatePlaybackGain() noexcept
 AbLevelOffset PlaybackService::abLevelOffset() const
 {
     std::optional<float> originalLufs;
-    if (analysis_.hasAnalysis()) originalLufs = analysis_.currentAnalysis().loudness.lufs_integrated;
+    if (analysis_.hasAnalysis()) originalLufs = analysis_.sessionAnalysis().loudness.lufs_integrated;
     return source_.levelOffset(originalLufs);
 }
 
@@ -239,7 +239,7 @@ void PlaybackService::alignAbPair()
     if (a.isEmpty() || b.isEmpty() || a == b) return;
     juce::WeakReference<PlaybackService> self(this);
     auto fetch = alignFetcher_ ? alignFetcher_ : AlignFetcher([](const juce::var& body) -> std::optional<juce::var> {
-        auto res = ipc::HttpServiceBridge{}.postAnalyzeJson("/analyze/align", body);
+        auto res = ipc::HttpServiceBridge{}.postAnalyzeJson(khensu::api::routes::post_analyze_align.path, body);
         if (res.is_err()) return std::nullopt;
         return res.value();
     });

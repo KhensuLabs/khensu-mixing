@@ -2,6 +2,7 @@
 // Moved out of RenderService::applyRecommendationChain (P0-2) so the Dashboard
 // card can tell a renderable finding from an advice-only one.
 #include "RecommendationChain.h"
+#include "../JsonSchemaKeys.h"
 #include <JuceHeader.h>
 #include <khensu/recommendations/MaskingChain.h>
 #include <algorithm>
@@ -23,6 +24,33 @@ Recommendation scaledRecommendation(const Recommendation& rec, float amount)
             value = 1.0f + (value - 1.0f) * amount;
     }
     return out;
+}
+
+juce::String describeChain(const std::vector<ipc::HttpServiceBridge::EffectSpec>& chain)
+{
+    static const std::map<juce::String, const char*> names = {
+        {"HighpassFilter", "High-pass"},   {"LowShelfFilter", "Low shelf"}, {"HighShelfFilter", "High shelf"},
+        {"PeakFilter", "EQ"},              {"DeEsser", "De-esser"},         {"SpectralDenoise", "Denoise"},
+        {"TransientShaper", "Transient shaper"}, {"TapeSaturation", "Saturation"}, {"StereoWidener", "Stereo width"},
+        {"BassMonoMaker", "Mono bass"},    {"UpwardExpander", "Upward expander"}, {"DynamicEq", "Dynamic EQ"}};
+    const auto signedDb = [](float v) { return (v > 0.0f ? "+" : "") + juce::String(v, 1) + " dB"; };
+    juce::StringArray out;
+    for (const auto& e : chain) {
+        const auto name = names.find(e.effect);
+        juce::String s = name != names.end() ? juce::translate(name->second) : e.effect;
+        const auto has = [&e](const char* key) { return e.parameters.count(key) != 0; };
+        const auto get = [&e](const char* key) { return e.parameters.at(key); };
+        for (const char* key : {"cutoff_frequency_hz", "frequency_hz", "crossover_hz"})
+            if (has(key)) s += " " + juce::String(juce::roundToInt(get(key))) + " Hz";
+        for (const char* key : {"gain_db", "attack_gain_db", "drive_db"})
+            if (has(key)) s += " " + signedDb(get(key));
+        if (has("reduction_db")) s += " " + juce::String(get("reduction_db"), 1) + " dB";
+        if (has("ratio")) s += " " + juce::String(get("ratio"), 1) + ":1";
+        if (has("threshold_db")) s += " " + TRANS("at") + " " + juce::String(get("threshold_db"), 1) + " dB";
+        if (has("width")) s += " x" + juce::String(get("width"), 2);
+        out.add(s);
+    }
+    return out.joinIntoString(", ");
 }
 
 bool upwardExpansionFixEnabled()
@@ -78,8 +106,8 @@ std::vector<ipc::HttpServiceBridge::EffectSpec> buildRecommendationChain(const R
         // fraction of the gain (MEAS-4 fix check).
         const int eqType = has("eq_type") ? static_cast<int>(std::lround(get("eq_type"))) : 0;
         eq.effect = eqType == 1 ? "HighShelfFilter" : eqType == 2 ? "LowShelfFilter" : "PeakFilter";
-        eq.parameters["cutoff_frequency_hz"] = get("eq_freq_hz");
-        eq.parameters["gain_db"] = capGain(get("eq_gain_db"));
+        eq.parameters[khensu::json_keys::params::cutoff_frequency_hz] = get("eq_freq_hz");
+        eq.parameters[khensu::json_keys::params::gain_db] = capGain(get("eq_gain_db"));
         eq.parameters["q"] = capQ(has("eq_q") ? get("eq_q") : 0.707f);
         chain.push_back(std::move(eq));
     }
@@ -88,27 +116,36 @@ std::vector<ipc::HttpServiceBridge::EffectSpec> buildRecommendationChain(const R
     if (has("eq_center_hz") && has("eq_cut_db") && !has("eq_gain_db") && !master) {
         ipc::HttpServiceBridge::EffectSpec notch;
         notch.effect = "PeakFilter";
-        notch.parameters["cutoff_frequency_hz"] = get("eq_center_hz");
-        notch.parameters["gain_db"] = capGain(-std::abs(get("eq_cut_db")));
+        notch.parameters[khensu::json_keys::params::cutoff_frequency_hz] = get("eq_center_hz");
+        notch.parameters[khensu::json_keys::params::gain_db] = capGain(-std::abs(get("eq_cut_db")));
         notch.parameters["q"] = capQ(has("eq_q") ? get("eq_q") : 6.0f);
         chain.push_back(std::move(notch));
     }
     // T3-A: over_compressed's upward expander replaces its compressor, but
     // only behind the default-off gate - it has not passed the fix check.
     if (has("upexp_ratio") && upwardExpansionFixEnabled()) {
+        // TD-13: hard knee, 10 ms release and a full-band detector - the
+        // envelope has to fall between hits for the peaks to be lifted over
+        // the body; at 100 ms on a limited master it barely moved, and the
+        // expander raised everything alike. Gain up to 24 dB: at 12 the cap
+        // stopped the peaks short of the gap on crushed masters (a 3:1 slope
+        // over a 7-10 dB crest wants 14-20 dB). With upexp_crest_gain_db the
+        // render solves the ratio (up to upexp_ratio) for that crest gain.
         add("UpwardExpander", {{"threshold_db", has("upexp_threshold_db") ? get("upexp_threshold_db") : -12.0f},
                                {"ratio", get("upexp_ratio")},
+                               {"knee_db", 0.0f},
                                {"attack_ms", 1.0f},
-                               {"release_ms", 100.0f},
-                               {"detector_highpass_frequency_hz", 80.0f},
-                               {"auto_gain", 1.0f}});
+                               {"release_ms", 10.0f},
+                               {"max_gain_db", 24.0f},
+                               {"auto_gain", 1.0f},
+                               {"crest_gain_db", get("upexp_crest_gain_db")}});
     } else if (has("comp_ratio") || has("comp_threshold_db")) {
         ipc::HttpServiceBridge::EffectSpec comp;
         comp.effect = "Compressor";
-        comp.parameters["threshold_db"] = has("comp_threshold_db") ? get("comp_threshold_db") : -18.0f;
-        comp.parameters["ratio"] = has("comp_ratio") ? get("comp_ratio") : 2.0f;
-        comp.parameters["attack_ms"] = has("comp_attack_ms") ? get("comp_attack_ms") : 5.0f;
-        comp.parameters["release_ms"] = has("comp_release_ms") ? get("comp_release_ms") : 100.0f;
+        comp.parameters[khensu::json_keys::params::threshold_db] = has("comp_threshold_db") ? get("comp_threshold_db") : -18.0f;
+        comp.parameters[khensu::json_keys::params::ratio] = has("comp_ratio") ? get("comp_ratio") : 2.0f;
+        comp.parameters[khensu::json_keys::params::attack_ms] = has("comp_attack_ms") ? get("comp_attack_ms") : 5.0f;
+        comp.parameters[khensu::json_keys::params::release_ms] = has("comp_release_ms") ? get("comp_release_ms") : 100.0f;
         chain.push_back(std::move(comp));
     }
     if (has("deess_threshold_db") || has("deess_freq_hz"))
@@ -155,14 +192,14 @@ std::vector<ipc::HttpServiceBridge::EffectSpec> buildRecommendationChain(const R
         if (hasGain) {
             ipc::HttpServiceBridge::EffectSpec gain;
             gain.effect = "Gain";
-            gain.parameters["gain_db"] = gainDb;
+            gain.parameters[khensu::json_keys::params::gain_db] = gainDb;
             chain.push_back(std::move(gain));
         }
     }
     if (has("true_peak_ceiling_dbtp")) {
         ipc::HttpServiceBridge::EffectSpec lim;
         lim.effect = "Limiter";
-        lim.parameters["threshold_db"] = get("true_peak_ceiling_dbtp");
+        lim.parameters[khensu::json_keys::params::threshold_db] = get("true_peak_ceiling_dbtp");
         chain.push_back(std::move(lim));
     }
 

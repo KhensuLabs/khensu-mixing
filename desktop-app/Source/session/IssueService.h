@@ -20,7 +20,8 @@ class SessionService;
 /// finding's state in the feedback store (acted_on + note: done = acted on,
 /// dismissed = not acted on with a "dismissed" note, no row = open) and
 /// mirrors it to the service through the outbox; learns taste only from a
-/// change of mind, and from fix renders the user keeps or undoes.
+/// dismissal and from a fix render the user takes out or puts back after
+/// hearing it - never from pressing Fix (AUD-FALSE-001).
 ///
 /// Message thread. attach() registers with the analysis and render hubs (from
 /// the owner's constructor body, ENG-2); the destructor deregisters.
@@ -68,6 +69,11 @@ class IssueService final : public IIssues {
     /// reloadStates() call it so nothing is lost or read stale.
     void waitForPendingWrites();
 
+    /// Off for a run that is not the user's own (diagnostics harness,
+    /// AUD-FALSE-001): the queue still records, but nothing it sees becomes
+    /// taste. On by default.
+    void setTasteLearningEnabled(bool enabled) noexcept { tasteLearningEnabled_ = enabled; }
+
     static State stateOf(const FeedbackRow& row) noexcept;
     /// The note a dismissal stores ("dismissed" or "dismissed: <reason>").
     static std::string dismissNote(const juce::String& reason);
@@ -80,6 +86,7 @@ class IssueService final : public IIssues {
     void record(const std::string& recId, bool actedOn, bool learn, const std::string& note);
     void onRenderHistoryChanged();
 
+    bool tasteLearningEnabled_ = true;
     IAnalysisHub& analysis_;
     IRenders& renders_;
     SessionService& sessions_;
@@ -95,10 +102,19 @@ class IssueService final : public IIssues {
         std::string recId;
         bool kept = true;
         float amount = 1.0f; ///< the share of the move rendered (OVH-6, NEW-4)
+        juce::String what;   ///< the processing in words, for the result card
+        int order = 0;       ///< render order: a finding's newest fix is the one shown
     };
     /// By render path; one render can fix several findings (ENH-2).
     std::multimap<juce::String, FixRender> fixRenders_;
     void addFixRender(const juce::String& path, FixRender fixRender);
+    /// AUD-UX-002: Done means the check no longer raises the finding. A fix
+    /// the check says left it standing reopens its issue; one that a later
+    /// version cleared is done. Acts once per change of verdict, so a user
+    /// who marks the issue done anyway is not overruled by "Check again".
+    void applyCheckToFixes();
+    std::map<std::string, bool> stillRaised_; ///< by rec id: the last verdict on its fix
+    int fixOrder_ = 0;
     const std::map<juce::String, finding_evidence::Entry>& evidence() const;
     std::map<juce::String, finding_evidence::Entry> evidenceOverride_;
     bool hasEvidenceOverride_ = false;

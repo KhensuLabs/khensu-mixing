@@ -90,7 +90,7 @@ class StereoWidthBandsChart final : public ThemedChart {
         y.format = ui::chart::Format::Percent;
         setMargins(34, 18, 6, 18);
         setTitle(TRANS("Stereo width by frequency"));
-        setTooltip(TRANS("Stereo width per octave: 0 is mono, 100 % uncorrelated. Outline: the analysed track; "
+        setTooltip(TRANS("Stereo width per octave: 0 is mono, 100 % uncorrelated. Outline: the analyzed track; "
                          "filled: what is playing now. The band is the genre's width window."));
     }
 
@@ -181,7 +181,7 @@ class StereoWidthBandsChart final : public ThemedChart {
         r.title = x.label(width_bands::kCentres[best], true) + " " + TRANS("octave");
         auto pct = [](float w) { return juce::String(juce::roundToInt(w * 100.0f)) + " %"; };
         if (best < analysed_.size() && std::isfinite(analysed_[best]))
-            r.lines.push_back({TRANS("Analysed width") + " " + pct(analysed_[best]), KhensuTheme::vizTrack});
+            r.lines.push_back({TRANS("Analyzed width") + " " + pct(analysed_[best]), KhensuTheme::vizTrack});
         if (best < live_.size() && std::isfinite(live_[best]))
             r.lines.push_back({TRANS("Playing now") + " " + pct(live_[best]), KhensuTheme::vizCategory(0)});
         if (window_)

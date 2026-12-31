@@ -21,7 +21,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-
 ROOT = Path(__file__).resolve().parent.parent
 ROUTER_DIR = ROOT / "local-services" / "khensu_services" / "analysis"
 ENCYCLOPEDIA_PATH = ROOT / "resources" / "system_brain" / "feature_encyclopedia.json"
@@ -69,7 +68,7 @@ def _parse_router_info(source: str) -> dict[str, Any]:
         return info
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) or isinstance(node, ast.AsyncFunctionDef):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in node.decorator_list:
                 call = None
                 if isinstance(dec, ast.Call):
@@ -80,8 +79,12 @@ def _parse_router_info(source: str) -> dict[str, Any]:
                 if call is None:
                     continue
                 func = call.func
-                if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-                    if func.value.id == "router" and func.attr in ("get", "post", "put", "delete"):
+                if (
+                    isinstance(func, ast.Attribute)
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id == "router"
+                    and func.attr in ("get", "post", "put", "delete")
+                ):
                         path = ""
                         if call.args and isinstance(call.args[0], ast.Constant):
                             path = call.args[0].value
@@ -102,9 +105,7 @@ def _is_empty(value: Any) -> bool:
     """Treat None, empty string, and empty list as empty."""
     if value is None:
         return True
-    if isinstance(value, (str, list)) and len(value) == 0:
-        return True
-    return False
+    return isinstance(value, (str, list)) and len(value) == 0
 
 
 def _merge_entry(existing: dict[str, Any], generated: dict[str, Any]) -> dict[str, Any]:

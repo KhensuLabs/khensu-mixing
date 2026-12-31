@@ -23,6 +23,7 @@ int writeScreenshots(IDiagnosticsHost& host, const juce::File& dir);
 /// `--screenshot-audio=<file>` (with --screenshot): analyse `audio` in a
 /// throwaway session, capture the Dashboard while results are withheld and
 /// once they are released, log the gate's states, delete the session, quit.
+/// The session is named after the file; `--screenshot-genre=<id>` sets its genre.
 void runAnalysisScreenshots(IDiagnosticsHost& host, const juce::File& dir, const juce::File& audio);
 
 /// Reads the launch flags above and schedules the matching run 3 s after

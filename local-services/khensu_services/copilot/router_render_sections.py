@@ -15,7 +15,7 @@ from khensu_services.common.executors import long_job_executor as _long_executor
 from khensu_services.copilot.mixer_chain_generator import generate_mixer_chain_response, MixerChainResponse
 from khensu_services.copilot.router_plugin_matching import EffectSpec
 from khensu_services.copilot.response_models import CopilotJobCancelResponse, JobStartResponse, MixerChainJobStatusResponse, RenderJobStatusResponse
-from khensu_services.copilot.router_render import MixerChainRequest, PostRenderGuardrailError, RENDER_STATE_BLOCKED, RENDER_STATE_VALIDATED, RenderBlocked, RenderCancelled, _cancel_reply, _decision_hash_field, _effect_dicts, _file_identity, _genre_action_block, _log_applied_event, _rejected_job_result, _require_audio_decode_budget, render_through_pipeline, resolve_key_stem, resolve_key_stem_checked, warnings_kw
+from khensu_services.copilot.router_render import MixerChainRequest, PostRenderGuardrailError, RENDER_STATE_BLOCKED, RENDER_STATE_VALIDATED, RenderBlocked, RenderCall, RenderCancelled, _cancel_reply, _decision_hash_field, _effect_dicts, _file_identity, _genre_action_block, _log_applied_event, _rejected_job_result, _require_audio_decode_budget, render_through_pipeline, resolve_key_stem, resolve_key_stem_checked, warnings_kw
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -102,8 +102,7 @@ def _run_section_chain_job(job_id: str, req: SectionAwareChainRequest) -> None:
         # source swapped between admission and render is still checked.
         result, guardrail, _validation = render_through_pipeline(
             req.file_path, req.output_path,
-            lambda quarantine: apply_section_chains(req.file_path, quarantine, sections, req.crossfade_ms,
-                                                    **key_kw),
+            RenderCall(apply_section_chains, req.file_path, sections, req.crossfade_ms, **key_kw),
             effects=flat, graph=None,
             should_cancel=lambda: job_cancel_requested(_section_chain_jobs, job_id))
         result["guardrail"] = guardrail

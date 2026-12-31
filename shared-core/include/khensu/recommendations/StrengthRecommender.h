@@ -78,7 +78,8 @@ class StrengthRecommender {
         // uses - it used to fire on mono and silent sources, and next to a red
         // phase card for correlations between -0.3 and 0.
         const bool judgeableStereo = measurable && result.channel_layout.channel_count >= 2 &&
-                                     !StereoRecommender::isMonoSource(result);
+                                     !StereoRecommender::isMonoSource(result) &&
+                                     result.stereo.silent_channel == AnalysisResult::StereoData::kNoSilentChannel;
         if (judgeableStereo && !result.phase.has_polarity_issue &&
             result.stereo.correlation >= AnalysisResult::PhaseData::kPhaseIssueCorrelation) {
             out.push_back(make("strength_phase_clean",

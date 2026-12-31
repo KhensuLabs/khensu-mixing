@@ -63,26 +63,51 @@ def cache_stats() -> list[dict[str, Any]]:
 
 def _live_caches() -> "list[BoundedCache]":
     with _registry_lock:
-        refs = list(_registry.values())
-    return [c for c in (r() for r in refs) if c is not None]
+        dead: list[int] = []
+        live: list[BoundedCache] = []
+        for k, ref in _registry.items():
+            c = ref()
+            if c is None:
+                dead.append(k)
+            else:
+                live.append(c)
+        for k in dead:
+            _registry.pop(k, None)
+    return live
 
 
 def _enforce_global_budget() -> None:
     budget = global_budget_bytes()
     with _registry_lock:
-        caches = [c for c in (r() for r in list(_registry.values())) if c is not None]
-        total = sum(c._total_bytes for c in caches)
+        caches: list[BoundedCache] = []
+        dead: list[int] = []
+        for k, ref in _registry.items():
+            c = ref()
+            if c is None:
+                dead.append(k)
+            else:
+                caches.append(c)
+        for k in dead:
+            _registry.pop(k, None)
+        total = sum(c.total_bytes for c in caches)
         while total > budget:
             oldest, oldest_tick = None, None
             for c in caches:
-                t = c._oldest_tick()
-                if t is not None and len(c) > 1 and (oldest_tick is None or t < oldest_tick):
+                t = c._evictable_oldest_tick()
+                if t is not None and (oldest_tick is None or t < oldest_tick):
                     oldest, oldest_tick = c, t
             if oldest is None:
-                break  # every cache is down to its newest entry
-            before = oldest._total_bytes
-            oldest._evict_lru()
-            total -= before - oldest._total_bytes
+                break  # every byte-budgeted cache is down to its newest entry
+            freed = oldest._evict_lru_if_more_than_one()
+            if freed <= 0:
+                total = sum(c.total_bytes for c in caches)
+                if total <= budget:
+                    break
+                # Avoid spinning if another thread already evicted this cache.
+                if all(c._evictable_oldest_tick() is None for c in caches):
+                    break
+            else:
+                total -= freed
 
 
 class BoundedCache(dict, Generic[_K, _V]):
@@ -101,7 +126,7 @@ class BoundedCache(dict, Generic[_K, _V]):
         self.name = name
         key = id(self)
         with _registry_lock:
-            _registry[key] = weakref.ref(self, lambda _r, k=key: _registry.pop(k, None))
+            _registry[key] = weakref.ref(self)
 
     def _oldest_tick(self) -> int | None:
         with self._lock:
@@ -109,10 +134,27 @@ class BoundedCache(dict, Generic[_K, _V]):
                 return None
             return self._ticks.get(next(iter(self)))
 
+    def _evictable_oldest_tick(self) -> int | None:
+        """Oldest tick only if this cache is byte-budgeted and has > 1 entry."""
+        if self._max_bytes is None:
+            return None
+        with self._lock:
+            if len(self) <= 1 or self._total_bytes <= 0:
+                return None
+            return self._ticks.get(next(iter(self)))
+
     def _evict_lru(self) -> None:
         with self._lock:
             if self:
                 self._evict_oldest()
+
+    def _evict_lru_if_more_than_one(self) -> int:
+        with self._lock:
+            if len(self) <= 1:
+                return 0
+            before = self._total_bytes
+            self._evict_oldest()
+            return max(0, before - self._total_bytes)
 
     @staticmethod
     def _estimate_bytes(value: Any) -> int:

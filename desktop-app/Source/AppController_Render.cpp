@@ -53,8 +53,20 @@
 namespace apif = khensu::api::fields;
 
 #include "ui/shared/JobPoller.h"
+#include "diagnostics/RunProfile.h"
+#include "settings/OnlineSettings.h"
 
 namespace khensu {
+
+void AppController::startStemsOnceChecksAreDone()
+{
+    // Called when the gate opens and again when the last check lands; the
+    // Dashboard starts its checks before the gate opens, so none pending
+    // then means there are none to wait for.
+    if (!stemsAutoStartPending_ || analysis_.followUpPending() > 0) return;
+    stemsAutoStartPending_ = false;
+    autoStartStemSeparation();
+}
 
 void AppController::autoStartStemSeparation()
 {
@@ -88,6 +100,24 @@ void AppController::autoStartStemSeparation()
         return;
     }
 
+    // AUD-UI-001: a separation costs minutes of CPU and about five times the
+    // song's size on disk, so it is the user's call: "ask" (default) offers it
+    // once per opened song, "always" keeps the old behaviour, "never" leaves
+    // it to the stem tools' own "Isolate Stems". A harness run separates, so
+    // the stem screens it captures are filled.
+    const auto policy = run_profile::isDiagnosticsRun() ? juce::String("always")
+                                                        : OnlineSettings::load(juce::File(juce::String(AppPaths::dataDirectory()))).autoSeparateStems;
+    if (policy == "never") return;
+    if (policy != "always") {
+        offerStemSeparation();
+        return;
+    }
+    startAutoStemSeparation();
+}
+
+void AppController::startAutoStemSeparation()
+{
+    if (!sessions_.state().session || sessions_.state().session->files.empty() || stems_.stemFilesExist()) return;
     stems_.setLastAutoStemMessage({});
     stems_.runStemSeparation("demucs", [this](bool success, juce::String message) {
         // No dialog - this is a background convenience triggered at intake,
@@ -96,6 +126,25 @@ void AppController::autoStartStemSeparation()
         stems_.setLastAutoStemMessage((success ? "ok: " : "failed: ") + message);
         juce::Logger::writeToLog("Auto stem separation " + stems_.lastAutoStemMessage());
     });
+}
+
+void AppController::offerStemSeparation()
+{
+    static const juce::String kId = "offer-stems";
+    AppNoticeBar::Notice n;
+    n.id = kId;
+    n.text = TRANS("Separate this song into stems? The stem tools need them. It takes a few minutes and about five "
+                   "times the song's size, saved in your Khensu Mixing folder.");
+    n.actionLabel = TRANS("Separate stems");
+    const std::string sessionId = sessions_.state().session ? sessions_.state().session->id : std::string();
+    juce::Component::SafePointer<AppController> self(this);
+    n.onAction = [self, sessionId] {
+        if (self == nullptr) return;
+        const auto& session = self->sessions_.state().session;
+        if (session && session->id == sessionId) self->startAutoStemSeparation();
+    };
+    noticeBar_.withdraw(kId); // a previous song's offer
+    noticeBar_.post(std::move(n));
 }
 
 } // namespace khensu

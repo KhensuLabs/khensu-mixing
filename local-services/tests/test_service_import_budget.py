@@ -11,6 +11,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 HEAVY = ["torch", "torchaudio", "tensorflow", "basic_pitch", "demucs", "onnxruntime", "transformers",
          "sklearn", "numba", "faster_whisper", "audioseal", "wavmark",
          "scipy.signal", "scipy.stats", "reportlab"]
@@ -30,15 +32,52 @@ def test_server_import_leaves_heavy_ml_stacks_unloaded():
     assert loaded == [], f"imported at service start-up: {loaded}"
 
 
+#: OA-NOTE (2026-11-30): on a slow or busy machine the absolute budget measures
+#: the machine. The service's import stays ~2.4x the bare third-party stack it
+#: stands on (1.35 s vs ~0.55 s when the budget was set; 2.2 s vs 0.9 s on
+#: 2026-11-30 with nothing heavy imported), and torch at start-up alone took it
+#: past 4x. So the import also passes within this multiple of that baseline,
+#: measured in the same run.
+BASELINE_MULTIPLE = 3.0
+
+
+def _import_seconds(module: str) -> float:
+    probe = f"import time; t = time.perf_counter(); import {module}; print(time.perf_counter() - t)"
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120, check=True)
+    return float(out.stdout.strip().splitlines()[-1])
+
+
+def _fits(server: float, baseline: float) -> bool:
+    return server <= IMPORT_BUDGET_SEC or server <= BASELINE_MULTIPLE * baseline
+
+
+def _interleaved_minimums(runs: int = 3) -> tuple[float, float]:
+    """Best-of-`runs` import times of the server and of its baseline stack.
+
+    One untimed import first writes the bytecode (the self-hosted runner's
+    checkout is fresh every run), then the two are timed alternately, so a
+    burst of load from a build or the other pytest workers slows both. Timed
+    one after the other, the server once measured 10.24 s under load and its
+    baseline 0.66 s after the load had gone (2026-12-03). It stops at the
+    first pair that fits: on a loaded runner eight imports took over the
+    300 s test limit, which kills the xdist worker (2026-12-18).
+    """
+    _import_seconds("khensu_services.server")
+    server, baseline = [], []
+    for _ in range(runs):
+        baseline.append(_import_seconds("fastapi, pydantic, numpy"))
+        server.append(_import_seconds("khensu_services.server"))
+        if _fits(min(server), min(baseline)):
+            break
+    return min(server), min(baseline)
+
+
+@pytest.mark.timeout(1000)  # up to eight imports of at most 120 s each
 def test_server_import_fits_the_start_up_budget():
-    probe = "import time; t = time.perf_counter(); import khensu_services.server; print(time.perf_counter() - t)"
-    times = []
-    for _ in range(3):
-        out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120, check=True)
-        times.append(float(out.stdout.strip().splitlines()[-1]))
-        if times[-1] <= IMPORT_BUDGET_SEC:
-            return
-    assert min(times) <= IMPORT_BUDGET_SEC, f"import khensu_services.server took {min(times):.2f} s (budget {IMPORT_BUDGET_SEC} s)"
+    server, baseline = _interleaved_minimums()
+    assert _fits(server, baseline), (
+        f"import khensu_services.server took {server:.2f} s: over the {IMPORT_BUDGET_SEC} s budget and "
+        f"{server / baseline:.1f}x the {baseline:.2f} s fastapi + pydantic + numpy baseline (limit {BASELINE_MULTIPLE}x)")
 
 
 def test_torch_thread_cap_is_bounded_and_idempotent(monkeypatch):

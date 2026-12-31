@@ -770,15 +770,21 @@ class _Conn:
     """``collab.db.connection()`` with migration 017 applied once per file."""
 
     def __enter__(self):
+        import sys
         from khensu_services.collab import db
+        db.register_close_hook(_ddl_applied.clear)
         self._cm = db.connection()
         conn = self._cm.__enter__()
-        path = db._db_path()
-        if path not in _ddl_applied:
-            from khensu_services.common.schema_sql import MIGRATIONS
-            conn.executescript(MIGRATIONS[17])
-            conn.commit()
-            _ddl_applied.add(path)
+        try:
+            path = db._db_path()
+            if path not in _ddl_applied:
+                from khensu_services.common.schema_sql import MIGRATIONS
+                conn.executescript(MIGRATIONS[17])
+                conn.commit()
+                _ddl_applied.add(path)
+        except BaseException:
+            self._cm.__exit__(*sys.exc_info())
+            raise
         return conn
 
     def __exit__(self, *exc):

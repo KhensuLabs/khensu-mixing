@@ -12,6 +12,7 @@
 #include "support/NullServices.h"
 #include "ui/shared/IssueQueuePanel.h"
 #include <khensu/feedback/FeedbackManager.h>
+#include <khensu/targets/UserPreferenceModel.h>
 #include <SQLiteCpp/SQLiteCpp.h>
 
 using khensu::AnalysisResult;
@@ -338,6 +339,59 @@ TEST_CASE("IssueService shows what the fix check found per issue (FEAT-1)", "[co
     CHECK(list.back().code == "true_peak_over"); // resolved: listed last
 }
 
+TEST_CASE("A fix that did not clear its finding is not marked done (AUD-UX-002)", "[con1][feat1][fixcard]")
+{
+    Fixture f;
+    const auto check = [&f](std::vector<Recommendation> stillThere) {
+        AnalysisResult after;
+        after.file_id = "f1";
+        after.recommendations = std::move(stillThere);
+        f.hub.check = fv::compare(f.hub.result, after, f.renders.current.toStdString());
+        for (auto& [k, cb] : f.hub.verificationListeners)
+            cb();
+    };
+    const auto state = [&f](const char* id) { return f.issues->issue(id)->state; };
+    const float severity = f.issues->issue("too_bright_f1")->rec.severity;
+
+    f.issues->fix("too_bright_f1");
+    REQUIRE(f.issues->issue("too_bright_f1")->fix.has_value());
+    CHECK(f.issues->issue("too_bright_f1")->fix->current);
+    CHECK(f.issues->issue("too_bright_f1")->fix->what.contains("High-pass 30 Hz"));
+    CHECK(state("too_bright_f1") == IIssues::State::Done); // until the check says otherwise
+
+    // The check measures the same finding at the same strength: open again,
+    // and not what "Fix top issue" picks next.
+    check({finding("too_bright", severity), finding("true_peak_over", 80.0f), finding("narrow_image", 20.0f, false)});
+    CHECK(state("too_bright_f1") == IIssues::State::Open);
+    CHECK_FALSE(f.issues->issue("too_bright_f1")->settled());
+    CHECK_FALSE(f.issues->issue("too_bright_f1")->topFixCandidate());
+    f.issues->waitForPendingWrites();
+    CHECK_FALSE(f.fm->getFeedbackBatch({"too_bright_f1"}).at("too_bright_f1").acted_on);
+
+    // The user says it is fine as it is: checking again does not overrule them.
+    f.issues->markDone("too_bright_f1");
+    check({finding("too_bright", severity), finding("true_peak_over", 80.0f), finding("narrow_image", 20.0f, false)});
+    CHECK(state("too_bright_f1") == IIssues::State::Done);
+    f.issues->reopen("too_bright_f1");
+
+    // A later fix on top clears both: done.
+    f.issues->fix("true_peak_over_f1");
+    CHECK_FALSE(f.issues->issue("too_bright_f1")->fix->current); // a newer version is built on it
+    CHECK(f.issues->issue("too_bright_f1")->fix->fixesInVersion == 2);
+    check({finding("narrow_image", 20.0f, false)});
+    CHECK(state("too_bright_f1") == IIssues::State::Done);
+    CHECK(state("true_peak_over_f1") == IIssues::State::Done);
+
+    // A check of some other version says nothing about these fixes.
+    AnalysisResult after;
+    after.file_id = "f1";
+    after.recommendations = {finding("true_peak_over", 80.0f)};
+    f.hub.check = fv::compare(f.hub.result, after, "D:/another.wav");
+    for (auto& [k, cb] : f.hub.verificationListeners)
+        cb();
+    CHECK(state("true_peak_over_f1") == IIssues::State::Done);
+}
+
 TEST_CASE("IssueService keeps an issue open when the check could not measure it (FIX-1)", "[con1][feat1][fix1]")
 {
     namespace in = khensu::analysis_inputs;
@@ -590,4 +644,59 @@ TEST_CASE("Selecting on the hero selects the row and back (UI-1)", "[con1][ui1]"
     panel.refresh();
     CHECK(panel.selectedKey() == "r-sub");
     CHECK(panel.amountFor("r-sub") == 1.0f);
+}
+
+TEST_CASE("IssueService: pressing Fix teaches the taste profile nothing (AUD-FALSE-001)", "[con1][taste]")
+{
+    Fixture f;
+    // Twenty "too quiet" findings fixed one after another, as the harness and
+    // a busy user both do. Before: +0.2 LU each, +4 LU (the limit) in total.
+    for (int i = 0; i < 20; ++i) {
+        AnalysisResult r;
+        r.file_id = "f" + std::to_string(i);
+        Recommendation rec = finding("lufs_too_quiet", 60.0f);
+        rec.id = "lufs_too_quiet_f" + std::to_string(i);
+        r.recommendations = {rec};
+        f.hub.publish(r);
+        bool ok = false;
+        f.issues->fix(rec.id, [&](bool success, juce::String) { ok = success; });
+        REQUIRE(ok);
+    }
+    f.issues->waitForPendingWrites();
+    khensu::UserPreferenceModel prefs;
+    prefs.loadFromDatabase(*f.fm);
+    CHECK(prefs.getLufsOffset() == 0.0f);
+    khensu::GenreEntry genre;
+    genre.lufs_range_min = -16.0f;
+    prefs.adapt(genre);
+    CHECK(genre.lufs_range_min == -16.0f);
+
+    // A dismissal is a taste signal and still counts...
+    AnalysisResult r;
+    r.file_id = "g1";
+    Recommendation loud = finding("lufs_too_loud", 60.0f);
+    loud.id = "lufs_too_loud_g1";
+    r.recommendations = {loud};
+    f.hub.publish(r);
+    f.issues->dismiss(loud.id, "I want it this loud");
+    f.issues->waitForPendingWrites();
+    prefs.loadFromDatabase(*f.fm);
+    CHECK(prefs.getLufsOffset() > 0.0f);
+}
+
+TEST_CASE("IssueService: a run that is not the user's teaches nothing at all (AUD-FALSE-001)", "[con1][taste]")
+{
+    Fixture f;
+    f.issues->setTasteLearningEnabled(false);
+    AnalysisResult r;
+    r.file_id = "h1";
+    Recommendation loud = finding("lufs_too_loud", 60.0f);
+    loud.id = "lufs_too_loud_h1";
+    r.recommendations = {loud};
+    f.hub.publish(r);
+    f.issues->dismiss(loud.id, "harness");
+    f.issues->waitForPendingWrites();
+    khensu::UserPreferenceModel prefs;
+    prefs.loadFromDatabase(*f.fm);
+    CHECK(prefs.getLufsOffset() == 0.0f);
 }

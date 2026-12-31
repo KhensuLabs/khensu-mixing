@@ -238,3 +238,34 @@ def test_fix_check_job_reuses_a_cached_full_result(client, stereo_file, fast_bas
     r = client.post("/analyze/start", json={**full_body, "purpose": "fix_check"})
     job = client.get(f"/analyze/status/{r.json()['job_id']}").json()
     assert job["status"] == "completed" and job["stage"] == "cached"
+
+
+def test_the_second_half_of_the_deep_pass_reports_as_it_goes(stereo_file, fast_base, monkeypatch):
+    """The app gives a job up after 120 s without a new stage. Everything after
+    the base pass used to run silently, and beside stem separation that alone
+    took longer: every first analysis of a song lost its deep results."""
+    from khensu_services.analysis.learned import clap_probes
+    seen: list[tuple[str, int]] = []
+    at_start: dict[str, int] = {}
+
+    def watch(module, name):
+        real = getattr(module, name)
+
+        def wrapped(*args, **kwargs):
+            at_start[name] = len(seen)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(module, name, wrapped)
+
+    steps = [(ra, "analyze_harshness"), (ra, "analyze_resonances"), (ra, "analyze_emotional_arc"),
+             (clap_probes, "predict_mood"), (ra, "genre_blend_for_file"), (ra, "analyze_translation"),
+             (ra, "analyze_stereo_field_over_time")]
+    for module, name in steps:
+        watch(module, name)
+    ra.compute_extended_result(str(stereo_file), progress_cb=lambda stage, i, _n: seen.append((stage, i)))
+
+    counts = [at_start[name] for _module, name in steps]
+    assert counts == sorted(set(counts)), f"a slow step started without a new stage: {at_start}, {seen}"
+    stages = [stage for stage, _i in seen]
+    assert len(stages) == len(set(stages))
+    indexes = [i for _stage, i in seen]
+    assert indexes == sorted(indexes) and indexes[-1] == 10 and max(indexes) == 10

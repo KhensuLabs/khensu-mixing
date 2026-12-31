@@ -716,7 +716,9 @@ void ReferenceScanPanel::updateEmptyState()
     }
     if (!loadedOnce_) {
         emptyState_.setMessage(TRANS("Reading the reference folder..."),
-                               TRANS("This waits for the analysis engine, which may still be starting."));
+                               controller_.lifecycle().getPythonServiceStatus() == PythonStatus::Running
+                                   ? TRANS("The analysis engine is busy with other work. This fills in when it is free.")
+                                   : TRANS("This waits for the analysis engine, which is still starting."));
         emptyState_.clearAction();
     } else if (rootPath_.isEmpty() && songs_ + samples_ == 0) {
         emptyState_.setMessage(TRANS("No reference folder yet"),

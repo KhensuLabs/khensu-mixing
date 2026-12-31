@@ -50,6 +50,12 @@ class DataLifecycleController {
     void backupDatabaseToFile(juce::Component* parent,
                               std::function<void(bool ok, juce::String messageOrPath)> onDone);
 
+    /// Restore khensu.db from a backup the user picks (AUD-DB-002): checks it in
+    /// the background, asks with what it holds, and stages it. The swap happens
+    /// at the next launch (database_restore::applyPending).
+    void restoreDatabaseFromFile(juce::Component* parent,
+                                 std::function<void(bool ok, juce::String message)> onDone);
+
     /// Runs a scheduled backup if the setting is on and >= 24 h have passed
     /// since the last success. Safe to call redundantly - an in-flight flag
     /// dedupes. The copy itself runs on the background runner.
@@ -81,6 +87,8 @@ class DataLifecycleController {
     // alive for the duration of the modal; holding it here is sufficient.
     std::unique_ptr<juce::FileChooser> chooser_;
 
+    void confirmRestore(const juce::File& backup, int sessions,
+                        std::function<void(bool ok, juce::String message)> onDone);
     void offerResidualFileDeletion();
 
     // Guards concurrent scheduled backups.

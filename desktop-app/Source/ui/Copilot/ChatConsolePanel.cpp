@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Copilot/ChatConsolePanel.cpp
 #include "ChatConsolePanel.h"
+#include "../../JsonSchemaKeys.h"
 #include "../shared/BackgroundStop.h"
 #include "../../IAppController.h"
 #include "../../settings/OnlineSettings.h"
@@ -183,12 +184,15 @@ void ChatConsolePanel::onSessionChanged()
         cancelChatButton_.setVisible(false);
         resized();
     }
+    // Only when there was a chain to lose: the first session of a launch
+    // also arrives here, and nothing had been asked yet (AUD-UI-003).
+    const bool hadChain = !lastChain_.empty();
     lastChain_.clear();
     lastChainDecisionHash_ = {};
     applyButton_.setEnabled(false);
     auditionButton_.setEnabled(false);
     pinButton_.setEnabled(false);
-    setStatus(TRANS("Session changed - ask again for a chain for this session."));
+    if (hadChain) setStatus(TRANS("Session changed - ask again for a chain for this session."));
     refreshForActiveSession();
 }
 
@@ -243,8 +247,8 @@ void ChatConsolePanel::refreshForActiveSession()
             if (auto* arr = json.getArray()) {
                 for (const auto& item : *arr) {
                     Turn t;
-                    t.role = item["role"].toString();
-                    t.content = item["content"].toString();
+                    t.role = item[khensu::json_keys::api_dyn::role].toString();
+                    t.content = item[khensu::json_keys::api_dyn::content].toString();
                     if (t.content.isNotEmpty()) turns.push_back(std::move(t));
                 }
             }
@@ -265,12 +269,12 @@ void ChatConsolePanel::refreshForActiveSession()
             if (auto* arr = json.getArray()) {
                 for (const auto& item : *arr) {
                     PinnedSuggestion ps;
-                    ps.name = item["name"].toString();
-                    if (auto* chainArr = item["chain"].getArray()) {
+                    ps.name = item[khensu::json_keys::api_dyn::name].toString();
+                    if (auto* chainArr = item[khensu::json_keys::api_dyn::chain].getArray()) {
                         for (const auto& ev : *chainArr) {
                             ipc::HttpServiceBridge::EffectSpec eff;
-                            eff.effect = ev["effect"].toString();
-                            if (auto* paramsObj = ev["parameters"].getDynamicObject()) {
+                            eff.effect = ev[khensu::json_keys::api_dyn::effect].toString();
+                            if (auto* paramsObj = ev[khensu::json_keys::api_dyn::parameters].getDynamicObject()) {
                                 for (const auto& p : paramsObj->getProperties()) {
                                     eff.parameters[p.name.toString()] = static_cast<float>(p.value);
                                 }

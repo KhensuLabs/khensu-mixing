@@ -154,6 +154,7 @@ class RenderService final : public IRenders {
     /// points that report through `Done`.
     static void reportThroughDone(const Done& onDone, RenderOutcome outcome, const juce::String& pathOrError);
 
+    mixerchain::FixTarget fixTarget() const override;
     void applyRecommendationChain(const Recommendation& rec, Done onDone) override;
     /// CE-TRU-2: render an explicit effect chain (a counterfactual's verified
     /// fix) from the session's original through the same guarded apply-chain

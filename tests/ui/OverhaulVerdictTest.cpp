@@ -305,7 +305,6 @@ TEST_CASE("The top strip is session state, never a measurement (VIZ-P1)", "[ui3]
     figures = SessionStateStrip::figuresFor(st);
     CHECK(figures[SessionStateStrip::kVersion].value == "Original");
     CHECK(figures[SessionStateStrip::kIssues].value == "Nothing open");
-    CHECK(figures[SessionStateStrip::kFixCheck].value.isEmpty()); // no check yet
     for (const auto& f : figures) {
         CHECK_FALSE(f.value.contains("LUFS")); // measurements live in the tiles / transport
         CHECK_FALSE(f.label.containsIgnoreCase("crest"));
@@ -313,10 +312,6 @@ TEST_CASE("The top strip is session state, never a measurement (VIZ-P1)", "[ui3]
     }
 
     st.severe = 1;
-    st.checked = true;
-    st.worse = 1;
     figures = SessionStateStrip::figuresFor(st);
     CHECK(figures[SessionStateStrip::kIssues].tone == SessionStateStrip::Tone::Severe);
-    CHECK(figures[SessionStateStrip::kFixCheck].value == "1 worse");
-    CHECK(figures[SessionStateStrip::kFixCheck].tone == SessionStateStrip::Tone::Moderate);
 }

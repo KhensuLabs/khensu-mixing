@@ -133,7 +133,7 @@ TEST_CASE("Export source is the accepted render, never a blind reference in the 
 
 TEST_CASE("RenderJobManager::cancelAll cancels every session-scoped render", "[audit002][renderjobmanager]")
 {
-    FakeApplyChainServer server(19741);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-a"})"});
     server.setResponse("GET /copilot/apply_chain/status/job-a", {200, R"({"status":"running"})"});
 
@@ -173,7 +173,7 @@ TEST_CASE("RenderJobManager::cancelAll cancels every session-scoped render", "[a
 TEST_CASE("A section render that completes after a session switch is cancelled, not registered",
           "[audit002][sectionintensitypanel]")
 {
-    FakeApplyChainServer server(19742);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_section_chain/start", {200, R"({"job_id":"job-switch"})"});
     server.setResponse("GET /copilot/apply_section_chain/status/job-switch",
                        {200, R"({"status":"completed","result":{
@@ -203,7 +203,7 @@ TEST_CASE("A section render that completes after a session switch is cancelled, 
 TEST_CASE("A mastering candidate from a superseded session never reaches the new session",
           "[audit002][masteringagentpanel]")
 {
-    FakeApplyChainServer server(19743);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/mastering_agent/start", {200, R"({"job_id":"job-m"})"});
     server.setResponse("GET /copilot/mastering_agent/status/job-m",
                        {200, R"({"status":"completed","result":{
@@ -233,7 +233,7 @@ TEST_CASE("A mastering candidate from a superseded session never reaches the new
 
 TEST_CASE("A candidate accepted after switching sessions is rejected", "[audit002][masteringagentpanel]")
 {
-    FakeApplyChainServer server(19744);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/mastering_agent/start", {200, R"({"job_id":"job-n"})"});
     server.setResponse("GET /copilot/mastering_agent/status/job-n",
                        {200, R"({"status":"completed","result":{

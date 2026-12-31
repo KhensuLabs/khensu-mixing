@@ -12,7 +12,7 @@ using khensu::test::FakeApplyChainServer;
 
 TEST_CASE("Delivery targets: export targets carry category, tolerance and mono measurement", "[delivery]")
 {
-    FakeApplyChainServer server(19931);
+    FakeApplyChainServer server;
     server.setResponse(
         "GET /analyze/export-targets",
         {200, R"({"targets":[)"
@@ -41,7 +41,7 @@ TEST_CASE("Delivery targets: export targets carry category, tolerance and mono m
 
 TEST_CASE("Delivery targets: compliance result keeps verdicts, deltas and fixes", "[delivery]")
 {
-    FakeApplyChainServer server(19932);
+    FakeApplyChainServer server;
     server.setResponse(
         "POST /analyze/delivery_compliance",
         {200, R"({"file_path":"Z:/a.wav","channels":2,)"
@@ -78,7 +78,7 @@ TEST_CASE("Delivery targets: compliance result keeps verdicts, deltas and fixes"
 
 TEST_CASE("Delivery targets: a reply without results is a parse error, not an empty pass", "[delivery]")
 {
-    FakeApplyChainServer server(19933);
+    FakeApplyChainServer server;
     server.setResponse("POST /analyze/delivery_compliance", {200, R"({"channels":2})"});
     ipc::HttpServiceBridge bridge(server.baseUrl().toStdString());
     auto res = bridge.analyzeDeliveryCompliance("Z:/a.wav");

@@ -229,6 +229,7 @@ class CopilotApi : public virtual BridgeTransport {
         float position_sec = 0.0f;
         bool pending = false;
         int generation = -1;
+        juce::String serviceEpoch;
     };
     khensu::Result<SeekState, BridgeError> pollSeek(int sinceGeneration = -1);
 
@@ -243,6 +244,7 @@ class CopilotApi : public virtual BridgeTransport {
     /// once.
     struct PluginParams {
         int generation = 0;
+        juce::String serviceEpoch;
         std::map<juce::String, float> params;
     };
     khensu::Result<PluginParams, BridgeError> pollPluginParams(const juce::String& instanceId = {});

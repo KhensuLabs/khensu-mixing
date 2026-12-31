@@ -3,6 +3,7 @@ region detection (the conftest points every test at its own cache dir)."""
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 from pathlib import Path
 
@@ -32,7 +33,9 @@ def _tone(seconds: float, sr: int = 22050, freq: float = 440.0, amp: float = 0.3
 def test_key_is_content_addressed_not_path_addressed(tmp_path):
     y = _tone(0.5)
     a = _wav(tmp_path / "a.wav", y)
-    b = _wav(tmp_path / "copy.wav", y)
+    # Copied, not written again: libsndfile stamps a float WAV with the second
+    # it was written, so two writes of the same audio can differ by a byte.
+    b = Path(shutil.copyfile(a, tmp_path / "copy.wav"))
     assert ac.key_for(a, "x", "1", {"p": 1}) == ac.key_for(b, "x", "1", {"p": 1})
 
 
@@ -243,9 +246,11 @@ def test_drums_scan_is_cached(client, tmp_path, monkeypatch):
 
 def test_identical_files_have_no_changed_regions(tmp_path):
     from khensu_services.analysis.changed_regions import find_changed_regions
-    y = _tone(2.0)
-    a = _wav(tmp_path / "a.wav", y)
-    b = _wav(tmp_path / "b.wav", y)
+    a = _wav(tmp_path / "a.wav", _tone(2.0))
+    # A copy, not a second write: libsndfile stamps float WAVs' PEAK chunk
+    # with the time, so two writes a second apart differ in a few bytes.
+    b = tmp_path / "b.wav"
+    shutil.copyfile(a, b)
     r = find_changed_regions(str(a), str(b))
     assert r["comparable"] and r["regions"] == [] and r["method"] == "identical_bytes"
 

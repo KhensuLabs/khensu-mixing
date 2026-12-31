@@ -38,14 +38,27 @@ class IIssues {
         /// current version is built on - fix renders of this run that are
         /// ancestors of the current version, summed. 0 when none is.
         float fixedAmount = 0.0f;
+        /// AUD-UX-002: the newest fix of this finding the current version is
+        /// built on - what its result card is about.
+        struct Fix {
+            juce::String path;      ///< the version it rendered
+            juce::String what;      ///< the processing, in words ("Limiter, ceiling -1 dB")
+            float amount = 1.0f;    ///< the share of the suggested move
+            bool current = false;   ///< that version is the current one (Undo takes it out)
+            bool checking = false;  ///< the check of the current version is still running
+            int fixesInVersion = 1; ///< fixes the current version is built on, this one included
+        };
+        std::optional<Fix> fix;
         /// Done, dismissed or resolved: listed after the open issues.
         bool settled() const noexcept { return state != State::Open || check == Check::Resolved; }
         /// What Fix top issue may pick: open, rendered by Fix, and not a fix
         /// that needs listening (RUN-6: the denoise of a bounced master took
         /// music with the noise - it stays one Fix press away on its row).
+        /// Nor one whose fix is already in the current version and left the
+        /// finding standing: the same move again would be picked forever.
         bool topFixCandidate() const noexcept
         {
-            return !settled() && renderable && !recId.empty() && code != "noise_floor_high";
+            return !settled() && !fix && renderable && !recId.empty() && code != "noise_floor_high";
         }
     };
 
@@ -60,7 +73,8 @@ class IIssues {
     virtual std::optional<Issue> issue(const std::string& recId) const = 0;
 
     /// Renders the fix (from the current version, WF-1), marks the issue done
-    /// and lets the check (FEAT-1) say whether it worked.
+    /// and lets the check (FEAT-1) say whether it worked. A check that still
+    /// raises the finding reopens it (AUD-UX-002).
     virtual void fix(const std::string& recId, Done onDone = {}) = 0;
     /// OVH-6: Fix at `amount` of the suggested move (0..1; 1 = fix()), as
     /// scaledRecommendation() sizes it - the Issues screen's Fix amount.

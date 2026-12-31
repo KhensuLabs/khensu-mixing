@@ -249,3 +249,32 @@ TEST_CASE("OnlineSettings persists the ML acceleration preference as compute.acc
     CHECK(khensu::OnlineSettings::load(dir).accelMode == "auto");
     dir.deleteRecursively();
 }
+
+TEST_CASE("OnlineSettings persists opt-in audio_second_listener and daw.autopilot_level", "[daw][settings]")
+{
+    auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("khensu_settings_daw_test");
+    dir.deleteRecursively();
+    dir.createDirectory();
+
+    const auto defaults = khensu::OnlineSettings::load(dir);
+    CHECK_FALSE(defaults.audioSecondListener);
+    CHECK(defaults.autopilotLevel == 1);
+
+    khensu::OnlineSettings s;
+    s.audioSecondListener = true;
+    s.autopilotLevel = 3;
+    REQUIRE(s.save(dir));
+
+    const auto parsed = juce::JSON::parse(dir.getChildFile("settings.json").loadFileAsString());
+    CHECK(static_cast<bool>(parsed["online"]["audio_second_listener"]));
+    CHECK(static_cast<int>(parsed["daw"]["autopilot_level"]) == 3);
+
+    const auto loaded = khensu::OnlineSettings::load(dir);
+    CHECK(loaded.audioSecondListener);
+    CHECK(loaded.autopilotLevel == 3);
+
+    // Out-of-range autopilot_level is clamped to [1, 4].
+    dir.getChildFile("settings.json").replaceWithText(R"({"daw": {"autopilot_level": 99}})");
+    CHECK(khensu::OnlineSettings::load(dir).autopilotLevel == 4);
+    dir.deleteRecursively();
+}

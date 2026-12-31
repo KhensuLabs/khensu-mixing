@@ -41,6 +41,7 @@
 #   KHENSU_INSTALLER_IDENTITY   "Developer ID Installer: Name (TEAMID)" (signs the .pkg)
 #   KHENSU_NOTARY_PROFILE       a `xcrun notarytool store-credentials` profile, or
 #   KHENSU_APPLE_ID + KHENSU_TEAM_ID + KHENSU_APP_PASSWORD
+#   KHENSU_REQUIRE_SIGNED=1     fail instead of ad-hoc/unnotarized fallback
 #   KHENSU_SKIP_BUILD=1         package an existing build
 set -euo pipefail
 
@@ -149,6 +150,8 @@ mkdir -p "$SVC"
 rsync -a --delete "$ROOT/build/packaging/local-services/" "$SVC/"
 mkdir -p "$APP/Contents/Resources/resources"
 rsync -a --exclude 'desktop.ini' "$ROOT/resources/" "$APP/Contents/Resources/resources/"
+mkdir -p "$APP/Contents/Resources/fl-bridge/Khensu Bridge"
+cp "$ROOT/packaging/fl/device_KhensuBridge.py" "$APP/Contents/Resources/fl-bridge/Khensu Bridge/device_KhensuBridge.py"
 
 if [[ -n "${KHENSU_PYTHON_RUNTIME_DIR:-}" ]]; then
     log "Stage Python runtime from $KHENSU_PYTHON_RUNTIME_DIR"
@@ -173,6 +176,13 @@ log "Secret scan of what ships"
 # ("-", this Mac only): Apple Silicon will not run unsigned code, and copying
 # the service and data files in after the build breaks the linker's seal.
 KHENSU_CODESIGN_IDENTITY="${KHENSU_CODESIGN_IDENTITY:--}"
+if [[ "${KHENSU_REQUIRE_SIGNED:-0}" == "1" ]]; then
+    [[ "$KHENSU_CODESIGN_IDENTITY" != "-" ]] || die "KHENSU_REQUIRE_SIGNED=1 requires KHENSU_CODESIGN_IDENTITY (Developer ID Application)"
+    [[ -n "${KHENSU_INSTALLER_IDENTITY:-}" ]] || die "KHENSU_REQUIRE_SIGNED=1 requires KHENSU_INSTALLER_IDENTITY (Developer ID Installer)"
+    if [[ -z "${KHENSU_NOTARY_PROFILE:-}" && ( -z "${KHENSU_APPLE_ID:-}" || -z "${KHENSU_TEAM_ID:-}" || -z "${KHENSU_APP_PASSWORD:-}" ) ]]; then
+        die "KHENSU_REQUIRE_SIGNED=1 requires notary credentials (KHENSU_NOTARY_PROFILE or KHENSU_APPLE_ID + KHENSU_TEAM_ID + KHENSU_APP_PASSWORD)"
+    fi
+fi
 sign() {
     if [[ "$KHENSU_CODESIGN_IDENTITY" == "-" ]]; then
         codesign --force --options runtime --sign - "$@"   # ad hoc: no timestamp
@@ -191,6 +201,8 @@ if [[ -n "${KHENSU_CODESIGN_IDENTITY:-}" ]]; then
     sign "$DIST_DIR/plugins/Khensu Copilot.vst3"
     [[ $HAVE_AU == 1 ]] && sign "$DIST_DIR/plugins/Khensu Copilot.component"
     codesign --verify --deep --strict --verbose=2 "$APP"
+    codesign --verify --deep --strict --verbose=2 "$DIST_DIR/plugins/Khensu Copilot.vst3"
+    [[ $HAVE_AU == 1 ]] && codesign --verify --deep --strict --verbose=2 "$DIST_DIR/plugins/Khensu Copilot.component"
 else
     skip "KHENSU_CODESIGN_IDENTITY unset - bundles are unsigned (Gatekeeper will block them)"
 fi
@@ -306,6 +318,10 @@ if [[ ${#notary_args[@]} -gt 0 && "${KHENSU_CODESIGN_IDENTITY:--}" != "-" ]]; th
     # Re-zip so the archive carries the stapled tickets.
     rm -f "$PLUGINS_ZIP"
     (cd "$DIST_DIR/plugins" && ditto -c -k --keepParent . "$PLUGINS_ZIP")
+    log "Gatekeeper & signature check"
+    spctl --assess --type execute --verbose=2 "$APP"
+    spctl --assess --type install --verbose=2 "$PKG"
+    [[ -n "${KHENSU_INSTALLER_IDENTITY:-}" ]] && pkgutil --check-signature "$PKG"
 else
     skip "notary credentials or signing identity unset - not notarized"
 fi

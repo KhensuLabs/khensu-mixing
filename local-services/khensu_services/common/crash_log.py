@@ -38,6 +38,10 @@ def diagnostics_root() -> Path:
     override = os.environ.get("KHENSU_DIAGNOSTICS_DIR", "").strip()
     if override:
         return Path(override)
+    from khensu_services.common.config import data_dir_override
+    if data_dir_override() is not None:
+        # A redirected run keeps its diagnostics with the rest of its data.
+        return config_dir()
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA")
         if base:

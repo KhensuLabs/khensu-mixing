@@ -30,6 +30,17 @@ struct Session {
         return false;
     }
 
+    /// AUD-WIRE-001: whether one-click fixes treat this audio as a finished
+    /// master (EQ moves capped at 4 dB, Q 1.5). The user's choice when they
+    /// made one; otherwise a session of stereo files is a master and a
+    /// multitrack session is a mix.
+    bool is_master_material() const noexcept
+    {
+        if (target.material == "master") return true;
+        if (target.material == "mix") return false;
+        return !is_multitrack();
+    }
+
     /// The files the session's analysis grades (WF-7): a multitrack
     /// session's summed mixdown alone - its stems are the stem tools' inputs,
     /// not more mixes to average into one result - else every file.

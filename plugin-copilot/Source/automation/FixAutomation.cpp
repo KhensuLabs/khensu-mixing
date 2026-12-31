@@ -148,21 +148,92 @@ FixCurve curveFromFix(const std::map<std::string, float>& suggestedParameters, d
     return curve;
 }
 
+void GestureMailbox::prepare(const FixCurve& curve)
+{
+    ids_.clear();
+    for (const auto& lane : curve.lanes) ids_.push_back(lane.paramId);
+    slots_ = std::make_unique<Slot[]>(ids_.size());
+}
+
+GestureMailbox::Slot* GestureMailbox::find(const std::string& paramId) const noexcept
+{
+    for (size_t i = 0; i < ids_.size(); ++i)
+        if (ids_[i] == paramId) return &slots_[i];
+    return nullptr;
+}
+
+bool GestureMailbox::beginGesture(const std::string& paramId)
+{
+    auto* slot = find(paramId);
+    if (slot == nullptr) return false;
+    slot->beginning = slot->edge.load(std::memory_order_relaxed) % 2 == 0;
+    return true;
+}
+
+void GestureMailbox::setValue(const std::string& paramId, float plainValue)
+{
+    auto* slot = find(paramId);
+    if (slot == nullptr) return;
+    slot->value.store(plainValue, std::memory_order_release);
+    if (slot->beginning) slot->edge.fetch_add(1, std::memory_order_release);
+    slot->beginning = false;
+}
+
+void GestureMailbox::endGesture(const std::string& paramId)
+{
+    auto* slot = find(paramId);
+    if (slot == nullptr) return;
+    slot->beginning = false;
+    if (slot->edge.load(std::memory_order_relaxed) % 2 == 1) slot->edge.fetch_add(1, std::memory_order_release);
+}
+
+bool GestureMailbox::deliver(IGestureSink& host)
+{
+    bool anyOpen = false;
+    for (size_t i = 0; i < ids_.size(); ++i) {
+        auto& slot = slots_[i];
+        const unsigned edge = slot.edge.load(std::memory_order_acquire);
+        const float value = slot.value.load(std::memory_order_acquire);
+        const bool wasOpen = slot.seen % 2 == 1;
+        const bool isOpen = edge % 2 == 1;
+        // The gesture the host has open has ended and another one was made.
+        if (wasOpen && edge - slot.seen >= 2) {
+            host.endGesture(ids_[i]);
+            slot.sentAny = false;
+        }
+        const bool fresh = edge - slot.seen >= (wasOpen ? 2u : 1u);
+        if (fresh) {
+            host.beginGesture(ids_[i]);
+            slot.sentAny = false;
+        }
+        if ((fresh || wasOpen) && (!slot.sentAny || value != slot.sent)) {
+            host.setValue(ids_[i], value);
+            slot.sent = value;
+            slot.sentAny = true;
+        }
+        if (!isOpen && (fresh || wasOpen)) host.endGesture(ids_[i]);
+        slot.seen = edge;
+        anyOpen = anyOpen || isOpen;
+    }
+    return anyOpen;
+}
+
 void FixAutomationWriter::arm(FixCurve curve, IGestureSink& sink)
 {
     endAll(sink);
     curve_ = std::move(curve);
     open_.assign(curve_.lanes.size(), false);
     lastSent_.assign(curve_.lanes.size(), std::numeric_limits<float>::quiet_NaN());
-    progress_ = 0.0;
+    progress_.store(0.0, std::memory_order_relaxed);
     valuesWritten_ = 0;
-    state_ = curve_.empty() ? State::Idle : State::Armed;
+    haveLastHostTime_ = false;
+    state_.store(curve_.empty() ? State::Idle : State::Armed, std::memory_order_release);
 }
 
 void FixAutomationWriter::cancel(IGestureSink& sink)
 {
     endAll(sink);
-    state_ = State::Idle;
+    state_.store(State::Idle, std::memory_order_release);
 }
 
 void FixAutomationWriter::endAll(IGestureSink& sink)
@@ -190,17 +261,31 @@ void FixAutomationWriter::writeAt(double timeSec, IGestureSink& sink)
 
 void FixAutomationWriter::tick(double hostTimeSec, bool isPlaying, IGestureSink& sink)
 {
-    if (state_ == State::Idle || state_ == State::Finished || curve_.empty()) return;
+    auto state = state_.load(std::memory_order_relaxed);
+    if (state == State::Idle || state == State::Finished || curve_.empty()) return;
     const double start = curve_.startSec();
     const double end = curve_.endSec();
 
-    if (state_ == State::Armed) {
+    // A loop or explicit seek can move backwards while playback remains
+    // active. Close the old host gestures and re-arm before handling this
+    // block, so the first block inside the span opens a fresh gesture.
+    if (state == State::Writing && isPlaying && haveLastHostTime_
+        && hostTimeSec + 1.0e-6 < lastHostTimeSec_) {
+        endAll(sink);
+        std::fill(lastSent_.begin(), lastSent_.end(), std::numeric_limits<float>::quiet_NaN());
+        state_.store(State::Armed, std::memory_order_release);
+        state = State::Armed;
+    }
+    lastHostTimeSec_ = hostTimeSec;
+    haveLastHostTime_ = true;
+
+    if (state == State::Armed) {
         // Only start when the playhead passes INTO the span while playing, so
         // the host sees the gesture begin at the first automated point.
         if (isPlaying && hostTimeSec >= start && hostTimeSec < end) {
-            state_ = State::Writing;
+            state_.store(State::Writing, std::memory_order_release);
             writeAt(hostTimeSec, sink);
-            progress_ = (hostTimeSec - start) / std::max(1e-9, end - start);
+            progress_.store((hostTimeSec - start) / std::max(1e-9, end - start), std::memory_order_relaxed);
         }
         return;
     }
@@ -210,19 +295,19 @@ void FixAutomationWriter::tick(double hostTimeSec, bool isPlaying, IGestureSink&
         // Stopped or jumped back before the span: close the gestures and
         // re-arm, so the next pass writes the curve again from its start.
         endAll(sink);
-        lastSent_.assign(curve_.lanes.size(), std::numeric_limits<float>::quiet_NaN());
-        state_ = State::Armed;
+        std::fill(lastSent_.begin(), lastSent_.end(), std::numeric_limits<float>::quiet_NaN());
+        state_.store(State::Armed, std::memory_order_release);
         return;
     }
     if (hostTimeSec >= end) {
         writeAt(end, sink); // land exactly on the final (restored) values
         endAll(sink);
-        progress_ = 1.0;
-        state_ = State::Finished;
+        progress_.store(1.0, std::memory_order_relaxed);
+        state_.store(State::Finished, std::memory_order_release);
         return;
     }
     writeAt(hostTimeSec, sink);
-    progress_ = (hostTimeSec - start) / std::max(1e-9, end - start);
+    progress_.store((hostTimeSec - start) / std::max(1e-9, end - start), std::memory_order_relaxed);
 }
 
 } // namespace khensu::automation

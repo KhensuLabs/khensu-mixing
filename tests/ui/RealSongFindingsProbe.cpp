@@ -65,6 +65,15 @@ template <typename... Args> juce::String fmt(const char* f, Args... args)
 
 TEST_CASE("Real song: what fired and what did not", "[.realsong]")
 {
+    // This probe is about the user's own sessions, so it alone leaves the
+    // isolated test folder (AUD-DB-001). Everything below opens read-only.
+    const auto isolatedDir = AppPaths::overrideDirectory();
+    AppPaths::setOverrideDirectory({});
+    struct RestoreDir {
+        std::string dir;
+        ~RestoreDir() { AppPaths::setOverrideDirectory(dir); }
+    } restoreDir{isolatedDir};
+
     SessionManager sessions(AppPaths::databaseFile(), SessionManager::OpenMode::ReadOnly);
     std::string id = juce::SystemStats::getEnvironmentVariable("KHENSU_REAL_SESSION", {}).toStdString();
     if (id.empty()) {

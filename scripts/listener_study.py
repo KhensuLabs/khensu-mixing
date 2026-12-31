@@ -541,6 +541,153 @@ def score_pairs(study_dir: str, boots: int = 1000, seed: int = 0) -> dict:
     return report
 
 
+def prepare_arc(songs_dir: str, study_dir: str, n_windows: int = 8) -> dict:
+    """Prepare a blind time-based Emotional Arc study sheet (`arc_ratings.csv`)
+    and hidden model predictions (`arc_model.json`) for every audio file in
+    ``songs_dir``."""
+    from khensu_services.analysis.mood_energy import analyze_emotional_arc
+    from khensu_services.common.audio_io import load_audio
+
+    songs = sorted(p for p in Path(songs_dir).iterdir() if p.suffix.lower() in AUDIO)
+    out = Path(study_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    arc_model: dict[str, list[dict]] = {}
+    for p in songs:
+        y, sr = load_audio(str(p), mono=True)
+        res = analyze_emotional_arc(y, float(sr), bpm=120.0, key="C major", n_windows=n_windows)
+        arc_model[p.name] = [
+            {
+                "window_index": int(pt["window_index"]),
+                "progress_fraction": float(pt["progress_fraction"]),
+                "energy_0_100": float(pt["energy_0_100"]),
+                "mood": str(pt.get("mood", "")),
+            }
+            for pt in res.get("points", [])
+        ]
+    (out / "arc_model.json").write_text(json.dumps(arc_model, indent=1) + "\n", encoding="utf-8")
+    order = list(arc_model)
+    random.Random(0).shuffle(order)
+    with (out / "arc_ratings.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["song", "window_index", "progress_fraction", "energy_1_5"])
+        for name in order:
+            for pt in arc_model[name]:
+                w.writerow([name, pt["window_index"], pt["progress_fraction"], ""])
+    print(f"wrote {out / 'arc_ratings.csv'} ({len(order)} songs, {n_windows} windows) and arc_model.json")
+    return arc_model
+
+
+def import_arc_ratings(source_json: str, study_dir: str) -> int:
+    """Import time-based Emotional Arc ratings from a JSON list of
+    ``{listener, song, window_index, energy}`` (1..5) into ``arc_ratings.json``."""
+    d = Path(study_dir)
+    store = d / "arc_ratings.json"
+    existing = json.loads(store.read_text(encoding="utf-8")) if store.exists() else []
+    new = json.loads(Path(source_json).read_text(encoding="utf-8"))
+    if not isinstance(new, list):
+        raise TypeError("arc ratings file must contain a JSON list")
+    by_key: dict[tuple[str, str, int], dict] = {
+        (str(r["listener"]), str(r["song"]), int(r["window_index"])): r for r in existing
+    }
+    for r in new:
+        energy = float(r["energy"])
+        if not (1.0 <= energy <= 5.0):
+            raise ValueError(f"arc rating energy out of 1..5 range: {energy}")
+        rec = {
+            "listener": str(r["listener"]).strip(),
+            "song": str(r["song"]).strip(),
+            "window_index": int(r["window_index"]),
+            "energy": energy,
+        }
+        if not rec["listener"] or not rec["song"]:
+            raise ValueError("arc rating requires non-empty listener and song")
+        by_key[(rec["listener"], rec["song"], rec["window_index"])] = rec
+    rows = sorted(by_key.values(), key=lambda r: (r["listener"], r["song"], r["window_index"]))
+    store.write_text(json.dumps(rows, indent=1) + "\n", encoding="utf-8")
+    print(f"{len(new)} arc ratings read, {len(rows)} stored")
+    return len(rows)
+
+
+def score_arc(study_dir: str, boots: int = 1000, seed: int = 0) -> dict:
+    """Score time-based Emotional Arc ratings (`arc_ratings.json` and/or
+    `arc_ratings_*.csv`) against `arc_model.json`. Computes within-song
+    Spearman correlation across time windows, inter-listener pairwise
+    Spearman agreement, bootstrap 90% CI across songs, and the pre-registered
+    verdict."""
+    d = Path(study_dir)
+    model = json.loads((d / "arc_model.json").read_text(encoding="utf-8"))
+    # Collect listener -> song -> window_index -> energy
+    by_listener: dict[str, dict[str, dict[int, float]]] = {}
+    json_path = d / "arc_ratings.json"
+    if json_path.exists():
+        for r in json.loads(json_path.read_text(encoding="utf-8")):
+            by_listener.setdefault(str(r["listener"]), {}).setdefault(str(r["song"]), {})[
+                int(r["window_index"])
+            ] = float(r["energy"])
+    for sheet in sorted(d.glob("arc_ratings_*.csv")):
+        listener = sheet.stem[len("arc_ratings_"):]
+        with sheet.open(encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                v = (row.get("energy_1_5") or "").strip()
+                if v:
+                    by_listener.setdefault(listener, {}).setdefault(row["song"], {})[
+                        int(row["window_index"])
+                    ] = float(v)
+
+    listeners = sorted(by_listener)
+    per_song_rho: dict[str, float] = {}
+    agree_pairs: list[float] = []
+    for song, pts in sorted(model.items()):
+        pred_by_w = {int(pt["window_index"]): float(pt["energy_0_100"]) for pt in pts}
+        # Average listener ratings per window for this song
+        win_vals: dict[int, list[float]] = {}
+        song_listeners: list[dict[int, float]] = []
+        for l_id in listeners:
+            s_map = by_listener[l_id].get(song)
+            if not s_map:
+                continue
+            song_listeners.append(s_map)
+            for w_idx, val in s_map.items():
+                if w_idx in pred_by_w:
+                    win_vals.setdefault(w_idx, []).append(val)
+        common_w = sorted(win_vals)
+        if len(common_w) >= 3:
+            rho = spearman([float(np.mean(win_vals[w])) for w in common_w], [pred_by_w[w] for w in common_w])
+            if not np.isnan(rho):
+                per_song_rho[song] = round(rho, 3)
+        # Inter-listener pairwise Spearman across shared windows of this song
+        for i in range(len(song_listeners)):
+            for j in range(i + 1, len(song_listeners)):
+                shared = sorted(set(song_listeners[i]) & set(song_listeners[j]))
+                if len(shared) >= 3:
+                    r_pair = spearman([song_listeners[i][w] for w in shared], [song_listeners[j][w] for w in shared])
+                    if not np.isnan(r_pair):
+                        agree_pairs.append(r_pair)
+
+    rhos = list(per_song_rho.values())
+    mean_rho = round(float(np.mean(rhos)), 3) if rhos else None
+    ci90 = None
+    if len(rhos) >= 3:
+        rng = np.random.default_rng(seed)
+        arr = np.asarray(rhos, dtype=float)
+        bs = [float(np.mean(rng.choice(arr, size=len(arr), replace=True))) for _ in range(boots)]
+        ci90 = [round(float(np.percentile(bs, 5)), 3), round(float(np.percentile(bs, 95)), 3)]
+    mean_agree = round(float(np.mean(agree_pairs)), 3) if agree_pairs else None
+    report = {
+        "feature": "emotional_arc",
+        "listeners": len(listeners),
+        "songs": len(per_song_rho),
+        "mean_spearman": mean_rho,
+        "ci90": ci90,
+        "listener_agreement": mean_agree,
+        "verdict": verdict(len(listeners), len(per_song_rho), mean_agree, mean_rho, ci90),
+        "per_song_spearman": per_song_rho,
+    }
+    (d / "arc_result.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    print(json.dumps({k: v for k, v in report.items() if k != "per_song_spearman"}, indent=1))
+    return report
+
+
 def main() -> int:
     if len(sys.argv) >= 4 and sys.argv[1] == "prepare":
         prepare(sys.argv[2], sys.argv[3])
@@ -552,6 +699,13 @@ def main() -> int:
         import_ratings(sys.argv[2], sys.argv[3])
     elif len(sys.argv) >= 3 and sys.argv[1] == "score-pairs":
         score_pairs(sys.argv[2])
+    elif len(sys.argv) >= 4 and sys.argv[1] == "prepare-arc":
+        n_win = int(sys.argv[4]) if len(sys.argv) >= 5 else 8
+        prepare_arc(sys.argv[2], sys.argv[3], n_windows=n_win)
+    elif len(sys.argv) >= 4 and sys.argv[1] == "import-arc-ratings":
+        import_arc_ratings(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) >= 3 and sys.argv[1] == "score-arc":
+        score_arc(sys.argv[2])
     else:
         print(__doc__)
         return 2

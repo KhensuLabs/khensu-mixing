@@ -50,6 +50,7 @@ from khensu_services.analysis.router_pitch_editor import router as pitch_editor_
 from khensu_services.analysis.router_take_alignment import router as take_alignment_router
 from khensu_services.analysis.router_word_clip_gain import router as word_clip_gain_router
 from khensu_services.analysis.router_multitrack import router as multitrack_router
+from khensu_services.analysis.router_dereverb import router as dereverb_router
 # ENG-5: the plain file analyses are one table.
 from khensu_services.analysis.router_file_analyses import router as file_analyses_router
 
@@ -89,6 +90,7 @@ router.include_router(pitch_editor_router)
 router.include_router(take_alignment_router)
 router.include_router(word_clip_gain_router)
 router.include_router(multitrack_router)
+router.include_router(dereverb_router)
 
 # CE-AI-1 / CE-AI-5 / CE-AI-6 / CE-TRU-2: embeddings + reference index,
 # partial loudness, "explain this moment", counterfactual fixes.

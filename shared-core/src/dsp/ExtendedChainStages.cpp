@@ -791,6 +791,10 @@ class NoiseGateStage final : public ChainStage {
 /// dsp_dynamics._apply_upward_expander: the UpwardExpanderCore gain per frame,
 /// then (auto_gain 1) the input's whole-signal power over the output's -
 /// measured by a profile pass that runs a second core over the same input.
+/// TD-13: with crest_gain_db > 0 the same pass also renders every ratio on
+/// the kCrestSolveRatioStep grid (the detector once; the curve is linear in
+/// the slope) and keeps per channel the peak and power of each, so the ratio
+/// that reaches the crest gain - and its level match - is known before push.
 class UpwardExpanderStage final : public ChainStage {
   public:
     UpwardExpanderStage(const std::map<std::string, double>& p, double sampleRate, int numChannels)
@@ -798,11 +802,23 @@ class UpwardExpanderStage final : public ChainStage {
     {
         core_.prepare(p, sampleRate, numChannels_);
         match_ = !core_.bypassed() && param(p, "auto_gain", 1.0) >= 0.5;
+        crestGain_ = param(p, "crest_gain_db", 0.0);
         frame_.assign(static_cast<size_t>(numChannels_), 0.0);
+        if (!core_.bypassed() && crestGain_ > 0.0) {
+            const double maxRatio = param(p, "ratio", 1.3);
+            const int steps = static_cast<int>(std::floor((maxRatio - 1.0) / kCrestSolveRatioStep + 1e-9));
+            cands_ = static_cast<size_t>(std::max(0, steps));
+            const auto chs = frame_.size();
+            candPeak_.assign(cands_ * chs, 0.0);
+            candSq_.assign(cands_ * chs, 0.0);
+            inPeak_.assign(chs, 0.0);
+            inChSq_.assign(chs, 0.0);
+            solve_ = true;
+        }
     }
 
-    bool isCausalInPlace() const override { return !match_; } // STU-9 (no level match: in place)
-    bool needsProfile() const override { return match_; }
+    bool isCausalInPlace() const override { return !needsProfile(); } // STU-9 (no level match: in place)
+    bool needsProfile() const override { return match_ || solve_; }
 
     void profile(const PlanarBlock& in) override
     {
@@ -812,9 +828,32 @@ class UpwardExpanderStage final : public ChainStage {
         }
         const int n = in.numSamples();
         const size_t chs = std::min(in.ch.size(), frame_.size());
+        const size_t stride = frame_.size();
         for (int i = 0; i < n; ++i) {
             const auto k = static_cast<size_t>(i);
             for (size_t c = 0; c < chs; ++c) frame_[c] = in.ch[c][k];
+            if (solve_) {
+                ++profiledFrames_;
+                const double levelDb = probe_.levelDbFor(frame_.data(), static_cast<int>(chs));
+                const double shape = probe_.unitCurveDb(levelDb - probe_.thresholdDb());
+                for (size_t c = 0; c < chs; ++c) {
+                    const double x = frame_[c];
+                    inSq_ += x * x;
+                    inChSq_[c] += x * x;
+                    inPeak_[c] = std::max(inPeak_[c], std::abs(x));
+                }
+                for (size_t j = 0; j < cands_; ++j) {
+                    const double slope = static_cast<double>(j + 1) * kCrestSolveRatioStep;
+                    const double g = std::pow(10.0, std::min(slope * shape, probe_.maxGainDb()) / 20.0);
+                    for (size_t c = 0; c < chs; ++c) {
+                        const double y = frame_[c] * g;
+                        const size_t at = j * stride + c;
+                        candSq_[at] += y * y;
+                        candPeak_[at] = std::max(candPeak_[at], std::abs(y));
+                    }
+                }
+                continue;
+            }
             const double g = probe_.gainFor(frame_.data(), static_cast<int>(chs));
             for (size_t c = 0; c < chs; ++c) {
                 const double x = frame_[c];
@@ -824,10 +863,24 @@ class UpwardExpanderStage final : public ChainStage {
             }
         }
     }
-    void endProfile() override { scale_ = inSq_ > 0.0 && outSq_ > 0.0 ? std::sqrt(inSq_ / outSq_) : 1.0; }
+    void endProfile() override
+    {
+        if (solve_) {
+            solveRatio();
+            core_.setRatio(ratio_);
+            if (core_.bypassed()) return;
+        }
+        scale_ = inSq_ > 0.0 && outSq_ > 0.0 ? std::sqrt(inSq_ / outSq_) : 1.0;
+    }
     void adoptProfile(const ChainStage& other) override
     {
-        if (const auto* o = dynamic_cast<const UpwardExpanderStage*>(&other)) scale_ = o->scale_;
+        if (const auto* o = dynamic_cast<const UpwardExpanderStage*>(&other)) {
+            scale_ = o->scale_;
+            if (solve_) {
+                ratio_ = o->ratio_;
+                core_.setRatio(ratio_);
+            }
+        }
     }
 
     void push(PlanarBlock& io) override
@@ -845,12 +898,62 @@ class UpwardExpanderStage final : public ChainStage {
     }
 
   private:
+    /// dsp_dynamics._crest_db over per-channel peaks and powers.
+    static double crestDb(const double* peak, const double* sq, size_t chs, double count)
+    {
+        bool any = false;
+        double best = 0.0;
+        for (size_t c = 0; c < chs; ++c) {
+            const double rms = count > 0.0 ? std::sqrt(sq[c] / count) : 0.0;
+            if (rms > 0.0) {
+                const double v = 20.0 * std::log10(peak[c] / rms);
+                best = any ? std::max(best, v) : v;
+                any = true;
+            }
+        }
+        return best;
+    }
+
+    /// dsp_dynamics.upward_expander_solve_ratio: the least grid ratio that
+    /// reaches crestGain_, else the best (1 = none helps: a bypass); outSq_
+    /// becomes the chosen ratio's output power for the level match.
+    void solveRatio()
+    {
+        const size_t chs = frame_.size();
+        const auto count = static_cast<double>(profiledFrames_);
+        const double base = crestDb(inPeak_.data(), inChSq_.data(), chs, count);
+        double bestGain = 0.0;
+        ratio_ = 1.0;
+        size_t chosen = cands_;
+        for (size_t j = 0; j < cands_; ++j) {
+            const double gain = crestDb(&candPeak_[j * chs], &candSq_[j * chs], chs, count) - base;
+            const double r = 1.0 + static_cast<double>(j + 1) * kCrestSolveRatioStep;
+            if (gain >= crestGain_) {
+                ratio_ = r;
+                chosen = j;
+                break;
+            }
+            if (gain > bestGain) {
+                bestGain = gain;
+                ratio_ = r;
+                chosen = j;
+            }
+        }
+        outSq_ = 0.0;
+        if (chosen < cands_)
+            for (size_t c = 0; c < chs; ++c) outSq_ += candSq_[chosen * chs + c];
+    }
+
     std::map<std::string, double> params_;
     double sampleRate_;
     int numChannels_;
     UpwardExpanderCore core_, probe_;
-    bool match_ = false, profiling_ = false;
+    bool match_ = false, profiling_ = false, solve_ = false;
     double inSq_ = 0.0, outSq_ = 0.0, scale_ = 1.0;
+    double crestGain_ = 0.0, ratio_ = 1.0;
+    size_t cands_ = 0;
+    long long profiledFrames_ = 0;
+    std::vector<double> candPeak_, candSq_, inPeak_, inChSq_;
     std::vector<double> frame_;
 };
 

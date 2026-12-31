@@ -405,8 +405,8 @@ class SeparateRequest(RequestModel):
     # Backend (CE-AI-4): "roformer" tries BS-/Mel-RoFormer, then Demucs, then
     # HPSS; "auto" is the same chain; "demucs" tries Demucs, then HPSS.
     method: Literal["hpss", "demucs", "roformer", "auto"] = "hpss"
-    # Which RoFormer checkpoint ("" = bs_roformer); ignored by other methods.
-    roformer_model: Literal["", "bs_roformer", "mel_roformer"] = ""
+    # Which RoFormer model ("" = mel_roformer, a vocal model); ignored by other methods.
+    roformer_model: Literal["", "mel_roformer", "bs_roformer_4stem"] = ""
 
 
 class SeparateResponse(ResponseModel):
@@ -718,6 +718,11 @@ class TuningReferenceResponse(ResponseModel):
     # semitone below / above) read identically. caveat says so in words.
     semitone_alternatives_hz: list[float] = []
     caveat: str | None = None
+    # AUD-FALSE-004: how well the pitched content agrees on one reference
+    # (0..1). stable_pitch False: no tuning could be read (noise, percussion);
+    # verdict says so and reference_hz / cents_from_440 hold the A=440 default.
+    confidence: float | None = None
+    stable_pitch: bool = True
 
 
 class SourceForensicsRequest(RequestModel):

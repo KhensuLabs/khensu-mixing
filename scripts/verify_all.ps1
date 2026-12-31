@@ -25,13 +25,13 @@
                      AppController, visits every screen and tears it down;
                      fails on a crash, a non-zero exit or a screen over its
                      layout budget (ENG-2's construct/destroy check)
-      app-loop       the built app with --screenshot-audio on -LoopAudio
-                     (default: the full-length demo song the app writes with
-                     --write-demo-song, VIZ-F3; KHENSU_LOOP_AUDIO): analyse,
-                     fix the top issue, the fix check, an Intake drop;
-                     scripts/check_gate_log.py asserts the log (VER-3). On the
-                     demo song the screenshots are then compared image by
-                     image with tests/visual_baseline/
+      app-loop       the built app with --screenshot-audio and --exercise-all
+                     on -LoopAudio (default: the full-length demo song the app
+                     writes with --write-demo-song, VIZ-F3; KHENSU_LOOP_AUDIO):
+                     analyse, fix/check, every analysis action and tab, then
+                     an Intake drop; scripts/check_gate_log.py asserts the log
+                     (VER-3). On the demo song screenshots are compared with
+                     tests/visual_baseline/
                      (scripts/compare_screenshots.py; -UpdateVisualBaseline
                      rewrites them). WARN when only stem separation is
                      unavailable. The app starts the service itself.
@@ -66,12 +66,24 @@
                      installs it silently into the log folder with only the
                      app component, checks the files that must and must not
                      be there, uninstalls it and checks nothing is left
-                     (SHIP-1). Without a staged Python runtime it builds with
+                     (SHIP-1). Also installs the VST3 into the log folder and
+                     checks that an update with the plug-in held open changes
+                     nothing, and works once it is free (AUD-SEC-002). Without a staged Python runtime it builds with
                      /DNoRuntime and says so; SKIP without Inno Setup 6.
+
+    No step runs in the user's profile (AUD-DB-001): KHENSU_DATA_DIR points
+    the app, the service it starts, pytest and the Catch2 suites at -DataDir
+    (default %LOCALAPPDATA%\KhensuMixing-verify, kept between runs so the
+    app loop has a warm cache; -FreshData empties it first). The real
+    %APPDATA%\KhensuMixing is only read by installer-upgrade, to prove an
+    installer leaves it alone.
 
     -Fast runs only doc-drift, i18n and ruff - what .githooks/pre-push runs.
     C++ builds take the same named mutex (Global\KhensuBuildLock) as the
-    agent build wrapper, so two builds never share a tree at once.
+    agent build wrapper, so two builds never share a tree at once. Holding
+    the lock, a build also waits (as long as the lock wait) until no other
+    cl.exe / link.exe runs and 3 GB of memory is free: a hand-started cmake
+    build takes no lock. A missing Debug tree is configured by debug-capture.
 
     Every step has a deadline (VER-1). A step that runs past it has its
     process tree killed and is reported as FAIL with "deadline" in the note,
@@ -98,7 +110,9 @@ param(
     [string]$DebugBuildDir = "",
     [string]$AsanBuildDir = "",
     [string]$Pluginval = "",
-    [int]$Parallel = 4,
+    [int]$Parallel = 3,
+    [string]$DataDir = "",
+    [switch]$FreshData,
     [string]$LogDir = "",
     [double]$TimeoutScale = 1.0,
     [double]$LockWaitMinutes = 90,
@@ -117,6 +131,19 @@ $env:MSBUILDDISABLENODEREUSE = "1"
 
 $Root = Split-Path -Parent $PSScriptRoot
 $ServiceRoot = Join-Path $Root "local-services"
+# The app finds local-services by walking up from its executable, which a
+# build tree outside the checkout (the self-hosted runner's) cannot: name it.
+$env:KHENSU_SERVICE_DIR = $ServiceRoot
+# AUD-DB-001: nothing below may touch the user's khensu.db, caches or taste
+# profile. Every child process inherits this.
+if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA "KhensuMixing-verify" }
+$realProfile = Join-Path $env:APPDATA "KhensuMixing"
+if ([IO.Path]::GetFullPath($DataDir).TrimEnd('\') -ieq [IO.Path]::GetFullPath($realProfile).TrimEnd('\')) {
+    throw "-DataDir is the real profile ($realProfile); verify_all never runs there"
+}
+if ($FreshData -and -not $DryRun -and (Test-Path -LiteralPath $DataDir)) { Remove-Item -LiteralPath $DataDir -Recurse -Force }
+if (-not $DryRun) { New-Item -ItemType Directory -Force -Path $DataDir | Out-Null }
+$env:KHENSU_DATA_DIR = $DataDir
 if (-not $BuildDir) { $BuildDir = Join-Path $Root "build" }
 if (-not $DebugBuildDir) {
     $DebugBuildDir = if ($env:KHENSU_DEBUG_BUILD_DIR) { $env:KHENSU_DEBUG_BUILD_DIR } else { "D:\khensu-build-debug" }
@@ -209,10 +236,45 @@ function Require-Python {
     if (-not $Python) { throw "No Python found (expected local-services\.venv)." }
 }
 
+# A plain `cmake --build` started by hand (or by an agent) does not take the
+# build lock, and two MSBuild trees side by side ran the runner's 90-minute
+# build past its deadline (2026-12-03). Wait, up to the lock wait, until no
+# compiler or linker is running and some memory is free. Run before our own
+# build starts, so every cl.exe / link.exe seen is someone else's.
+function Get-PytestWorkers([double]$freeGb, [int]$cores) {
+    # One per 4 GB free, 1 to 4: each worker holds decoded audio and its caches
+    # and starts worker processes of its own. Four beside a DAW holding 10 GB
+    # left 0.5 GB free: trivial jobs missed their time limits and a worker died.
+    [int][math]::Max(1, [math]::Min([math]::Min(4, $cores), [math]::Floor($freeGb / 4)))
+}
+
+function Wait-ForQuietMachine([double]$maxSec) {
+    $minFreeMb = 3072
+    $deadline = (Get-Date).AddSeconds($maxSec)
+    $announced = $false
+    while ($true) {
+        $busy = @(Get-Process -Name cl, link -ErrorAction SilentlyContinue)
+        $freeMb = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1KB)
+        if (-not $busy.Count -and $freeMb -ge $minFreeMb) { return }
+        if ((Get-Date) -ge $deadline) {
+            Write-Host "    machine still busy ($($busy.Count) compiler/linker process(es), $freeMb MB free): building anyway"
+            return
+        }
+        if (-not $announced) {
+            Write-Host "    waiting for a quiet machine ($($busy.Count) compiler/linker process(es) running, $freeMb MB free)..."
+            $announced = $true
+        }
+        Start-Sleep -Seconds 15
+    }
+}
+
 # Holds Global\KhensuBuildLock around a build so parallel builds never share a tree.
-function Invoke-LockedBuild([string]$tree, [string]$config, [string[]]$targets) {
+# -Configure: configure a missing tree first (the runner's Debug tree is
+# created on its first full run instead of failing every night).
+function Invoke-LockedBuild([string]$tree, [string]$config, [string[]]$targets, [switch]$Configure) {
     if (-not $DryRun -and -not (Test-Path -LiteralPath (Join-Path $tree "CMakeCache.txt"))) {
-        throw "No configured CMake tree at $tree"
+        if (-not $Configure) { throw "No configured CMake tree at $tree" }
+        Invoke-Native "cmake" @("-S", $Root, "-B", $tree, "-G", "Visual Studio 17 2022", "-A", "x64")
     }
     $arguments = @("--build", $tree, "--config", $config, "--parallel", "$Parallel", "--target") + $targets
     if ($DryRun) { Invoke-Native "cmake" $arguments; return }
@@ -220,6 +282,7 @@ function Invoke-LockedBuild([string]$tree, [string]$config, [string[]]$targets) 
     $waited = [System.Diagnostics.Stopwatch]::StartNew()
     $lockWaitSec = if ($TimeoutScale -le 0) { 0 } else { $LockWaitMinutes * 60 * $TimeoutScale }
     $mutex = Enter-BuildLock -TimeoutSec $lockWaitSec -Command "verify_all $($script:StepName): cmake $($arguments -join ' ')"
+    Wait-ForQuietMachine $(if ($lockWaitSec -gt 0) { $lockWaitSec } else { 3600 })
     $waited.Stop()
     # Waiting for someone else's build is not this step's time.
     if ($null -ne $script:StepDeadline) { $script:StepDeadline = $script:StepDeadline.AddSeconds($waited.Elapsed.TotalSeconds) }
@@ -412,8 +475,10 @@ $Steps = [ordered]@{
         ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
         if (-not $iscc) { Skip-Step "Inno Setup 6 (ISCC.exe) not installed" }
         Require-Python
-        # The installer takes the service from the stage, never the dev tree.
-        Invoke-Native $Python @("scripts/stage_local_services.py", "--check")
+        # The installer takes the service from the stage, never the dev tree,
+        # and reads it from $BuildDir: stage there, not into the checkout's
+        # build\ (the runner's build tree is outside the checkout).
+        Invoke-Native $Python @("scripts/stage_local_services.py", "--check", "--out", (Join-Path $BuildDir "packaging\local-services"))
         $out = Join-Path $LogDir "installer-smoke"
         $defines = @("/Q", "/DMyAppId=KhensuInstallerSmoke", "/DBuildDir=$BuildDir", "/O$out", "/Fkhensu-smoke")
         if (-not (Test-Path -LiteralPath (Join-Path $BuildDir "packaging\python-runtime"))) {
@@ -458,6 +523,31 @@ $Steps = [ordered]@{
         Invoke-Native $Python @("scripts/scan_release_secrets.py", $dir)
         Write-Host ("  installed {0} files, {1:N0} MB" -f @(Get-ChildItem -LiteralPath $dir -Recurse -File).Count,
             ((Get-ChildItem -LiteralPath $dir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB))
+        # AUD-SEC-002: an update while a DAW holds the plug-in installs nothing,
+        # so the app and the plug-in stay on one version.
+        $pluginRoot = Join-Path $out "vst3"
+        $silent = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/NOICONS", "/TASKS=""""",
+                    "/COMPONENTS=""app,vst3""", "/DIR=""$dir""", "/VST3DIR=""$pluginRoot""")
+        $runSetup = { param($log) (Start-Process -FilePath (Join-Path $out "khensu-smoke.exe") -Wait -PassThru `
+            -ArgumentList ($silent + "/LOG=""$(Join-Path $out $log)""")).ExitCode }
+        $code = & $runSetup "install-vst3.log"
+        if ($code -ne 0) { throw "install with the plug-in exited $code" }
+        $plugin = Join-Path $pluginRoot "Khensu Copilot.vst3\Contents\x86_64-win\Khensu Copilot.vst3"
+        if (-not (Test-Path -LiteralPath $plugin)) { throw "the plug-in was not installed into $pluginRoot" }
+        # Stand-ins for the version before the update: both files must still be
+        # these after a refused update.
+        $appExe = Join-Path $dir "Khensu Mixing.exe"
+        [IO.File]::WriteAllText($appExe, "old app")
+        [IO.File]::WriteAllText($plugin, "old plug-in")
+        $held = [IO.File]::Open($plugin, "Open", "Read", "Read") # as a loaded module: readable, not writable
+        try { $code = & $runSetup "install-held.log" } finally { $held.Dispose() }
+        if ($code -eq 0) { throw "the update ran while the plug-in was in use" }
+        if ((Get-Content -Raw -LiteralPath $appExe) -ne "old app") { throw "a refused update replaced the app" }
+        $code = & $runSetup "install-freed.log"
+        if ($code -ne 0) { throw "the update exited $code after the plug-in was free" }
+        $now = @($appExe, $plugin | ForEach-Object { (Get-Item -LiteralPath $_).VersionInfo.FileVersion })
+        if ($now[0] -ne $want -or $now[1] -ne $want) { throw "after the update: app $($now[0]), plug-in $($now[1]), expected $want" }
+        Write-Host "  update with the plug-in in use: refused, nothing changed; installed once it was free"
         $uninstall = Start-Process -FilePath (Join-Path $dir "unins000.exe") -Wait -PassThru `
             -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
         if ($uninstall.ExitCode -ne 0) { throw "silent uninstall exited $($uninstall.ExitCode)" }
@@ -532,6 +622,7 @@ $Steps = [ordered]@{
         $code = Invoke-WithDeadline -Exe $app -RawArguments "--ui-bench=`"$bench`"" -WorkDir $Root `
             -TimeoutSec (Get-CommandLimit) -What "app-smoke: --ui-bench"
         if ($code -ne 0) { throw "--ui-bench exited $code (see $bench)" }
+        if (-not (Test-Path -LiteralPath $bench -PathType Leaf)) { throw "--ui-bench exited successfully without writing its report (another app instance may have swallowed the request)" }
     } }
     "app-loop" = @{ Blocking = $true; Minutes = 30; Run = {
         $app = Join-Path $BuildDir "desktop-app\KhensuDesktop_artefacts\Release\Khensu Mixing.exe"
@@ -555,7 +646,7 @@ $Steps = [ordered]@{
         }
         # A GUI exe (see app-smoke). It exits 1 when stems are unavailable,
         # so the log, not the exit code, decides.
-        $code = Invoke-WithDeadline -Exe $app -RawArguments "--screenshot=`"$shots`" --screenshot-audio=`"$audio`"" `
+        $code = Invoke-WithDeadline -Exe $app -RawArguments "--screenshot=`"$shots`" --screenshot-audio=`"$audio`" --exercise-all" `
             -WorkDir $Root -TimeoutSec (Get-CommandLimit) -What "app-loop: --screenshot-audio"
         $verdict = Invoke-NativeCapture $Python @("scripts/check_gate_log.py", (Join-Path $shots "analysis-gate-log.txt"))
         $verdict.Output | ForEach-Object { Write-Host "    $_" }
@@ -583,9 +674,12 @@ $Steps = [ordered]@{
         $pyArgs = @("-m", "pytest", "-q", "--basetemp=.pytest_tmp_verify", "-p", "no:cacheprovider", "--durations=25")
         if ($DryRun) { Invoke-Native $Python ($pyArgs + @("-n", "auto", "--maxprocesses=4")) $ServiceRoot; return }
         $xdist = Invoke-NativeCapture $Python @("-c", "import xdist")
-        # At most 4 workers: each holds decoded audio and its caches, and more ran
-        # this machine out of memory beside a build.
-        if ($xdist.ExitCode -eq 0) { $pyArgs += @("-n", "auto", "--maxprocesses=4") }
+        if ($xdist.ExitCode -eq 0) {
+            $freeGb = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
+            $workers = Get-PytestWorkers $freeGb ([Environment]::ProcessorCount)
+            Write-Host ("    {0} pytest worker(s): {1:N1} GB of memory free" -f $workers, $freeGb)
+            $pyArgs += @("-n", "$workers")
+        }
         $result = Invoke-NativeCapture $Python $pyArgs $ServiceRoot
         $result.Output | Set-Content -LiteralPath (Join-Path $LogDir "pytest.txt") -Encoding utf8
         $bench = Join-Path $Root "bench-results"
@@ -614,7 +708,7 @@ $Steps = [ordered]@{
     } }
     "debug-capture" = @{ Blocking = $true; Minutes = 180; Run = {
         Require-Python
-        Invoke-LockedBuild $DebugBuildDir "Debug" $TestExes
+        Invoke-LockedBuild $DebugBuildDir "Debug" $TestExes -Configure
         $flagged = @()
         foreach ($t in $TestExes) {
             $exe = Join-Path $DebugBuildDir "tests\Debug\$t.exe"

@@ -11,7 +11,7 @@ SpatialAudioPanel::SpatialAudioPanel(IAppController& c) : PanelCard(c, "Spatial 
                  TRANS("A stereo mix carries no real per-object spatial data, so this isn't an Atmos "
                  "certification -- it's an estimate of how well this stereo mix would translate "
                  "into an object-based spatial upmix (Dolby Atmos, Sony 360 Reality Audio, Apple "
-                 "Spatial Audio), from stereo width, bass/LFE centring, phase safety, and dynamic "
+                 "Spatial Audio), from stereo width, bass/LFE centering, phase safety, and dynamic "
                  "headroom. The 3D view is an illustrative reference of where content would "
                  "plausibly sit in an immersive placement, not a literal render of your mix. "
                  "Drag to rotate, scroll to zoom."));
@@ -30,6 +30,7 @@ void SpatialAudioPanel::setData(const AnalysisResult& r)
 
 void SpatialAudioPanel::resized()
 {
+    PanelCard::resized();
     // 3D scene fills the remainder; nothing else to lay out (score column is
     // hand-painted, not child components).
 }
@@ -116,7 +117,7 @@ void SpatialAudioPanel::drawScoreColumn(juce::Graphics& g, juce::Rectangle<int> 
         area.removeFromTop(6);
     };
     bar(NEEDS_TRANS("Stereo width"), assessment_.stereoWidthScore);
-    bar(NEEDS_TRANS("Bass/LFE centring"), assessment_.monoCompatScore);
+    bar(NEEDS_TRANS("Bass/LFE centering"), assessment_.monoCompatScore);
     bar(NEEDS_TRANS("Phase safety"), assessment_.phaseSafetyScore);
     bar(NEEDS_TRANS("Dynamic headroom"), assessment_.dynamicHeadroomScore);
     area.removeFromTop(10);

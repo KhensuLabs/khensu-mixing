@@ -444,7 +444,7 @@ void AiDetectionScreen::runFingerprint()
         juce::DynamicObject::Ptr body = new juce::DynamicObject();
         body->setProperty("file_path", path);
         body->setProperty("online", true);
-        auto result = bridge.postAnalyzeJson("/analyze/fingerprint", juce::var(body.get()));
+        auto result = bridge.postAnalyzeJson(khensu::api::routes::post_analyze_fingerprint.path, juce::var(body.get()));
         postIfCurrent(self, work, [result](AiDetectionScreen& panel) {
             if (result.is_err()) {
                 panel.identityStatus_ = "Fingerprint failed.";

@@ -131,11 +131,7 @@ TEST_CASE("RenderJobManager: cancelling after jobId is assigned posts a real /ca
     // Unlike the in-flight-/start cancel test above (which never reaches the
     // network), this exercises the *other* cancelJob() branch: jobId already
     // set, so cancel must actually round-trip to the service.
-    // Port picked below Windows' ephemeral/excluded TCP range (see `netsh
-    // int ipv4 show excludedportrange protocol=tcp`) - ports up around
-    // 49000-65000 routinely land inside a reserved block and bind() fails
-    // with WSAEACCES.
-    FakeApplyChainServer server(19712);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-abc"})"});
 
     RenderJobManager mgr(server.baseUrl().toStdString());
@@ -173,7 +169,7 @@ TEST_CASE("RenderJobManager: a completed job's fullResult and output path reach 
     // /start -> a "completed" /status response -> ok=true with the render's
     // output path and full result payload (what finishJob() uses to run the
     // post-render guardrail check).
-    FakeApplyChainServer server(19714);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-done"})"});
     server.setResponse("GET /copilot/apply_chain/status/job-done",
                        {200, R"({"status":"completed","result":{"output_path":"Z:/out.wav","applied_effects":["eq"]}})"});
@@ -203,7 +199,7 @@ TEST_CASE("RenderJobManager: target_stem is carried through to the apply_chain r
     // dropped so the backend silently defaults to "mix". Drives the real
     // startChainRender -> startApplyChainJob -> HttpServiceBridge path against
     // a fake server and inspects the wire body.
-    FakeApplyChainServer server(19717);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-stem"})"});
     server.setResponse("GET /copilot/apply_chain/status/job-stem",
                        {200, R"({"status":"completed","result":{"output_path":"Z:/v.wav"}})"});
@@ -226,7 +222,7 @@ TEST_CASE("RenderJobManager: a keyed render sends key_stem beside stem_paths", "
     // ENH-6: the service-path render of a keyed DynamicEQ (masking fix) must
     // name its key stem, and the stem must be among the stem_paths it sends,
     // or the service keys the stage on the track itself.
-    FakeApplyChainServer server(19733);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-key"})"});
     server.setResponse("GET /copilot/apply_chain/status/job-key",
                        {200, R"({"status":"completed","result":{"output_path":"Z:/k.wav"}})"});
@@ -260,7 +256,7 @@ TEST_CASE("RenderJobManager: an unspecified target_stem is omitted (backend defa
     // stay unaffected - an empty target_stem is omitted from the body so the
     // server applies its own "mix" default rather than receiving an empty
     // string (which validate_stem_attribution would reject).
-    FakeApplyChainServer server(19718);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-mix"})"});
     server.setResponse("GET /copilot/apply_chain/status/job-mix",
                        {200, R"({"status":"completed","result":{"output_path":"Z:/m.wav"}})"});
@@ -283,7 +279,7 @@ TEST_CASE("RenderJobManager: a failed job's guardrail-rejection result reaches t
     // guardrail_status/measurements the server now attaches when a render was
     // quarantined rather than promoted. This is the regression test for that
     // fix, plus the new onGuardrailRejected callback it enables.
-    FakeApplyChainServer server(19716);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-rejected"})"});
     server.setResponse("GET /copilot/apply_chain/status/job-rejected",
                        {200, R"({"status":"failed","error":"Post-render guardrail rejected the output",)"
@@ -333,7 +329,7 @@ TEST_CASE("RenderJobManager: a 409 abstention from /start surfaces as a prefixed
     // AppController (see TODO.md), so this is the one desktop-side test of
     // that translation. registerStart() detects "abstained" in the HTTP
     // error detail and prefixes the message accordingly.
-    FakeApplyChainServer server(19715);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start",
                        {409, R"({"detail":"Mastering agent abstained: confirm genre targets or provide a reference track."})"});
 
@@ -358,7 +354,7 @@ TEST_CASE("RenderJobManager: a 409 abstention from /start surfaces as a prefixed
 TEST_CASE("RenderJobManager: repeated poll failures surface as a service-loss error instead of polling forever",
           "[renderjobmanager]")
 {
-    FakeApplyChainServer server(19713);
+    FakeApplyChainServer server;
     server.setResponse("POST /copilot/apply_chain/start", {200, R"({"job_id":"job-xyz"})"});
     // Every status poll 500s - the polling-bound path (kMaxConsecutivePollErrors
     // / kMaxPollErrorElapsedMs in RenderJobManager.cpp), not the /start failure

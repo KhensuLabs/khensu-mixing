@@ -233,7 +233,11 @@ class KhensuCopilotEditor final : public juce::AudioProcessorEditor,
     void layoutApplyStrip(juce::Rectangle<int>& b);
 
     juce::Label mappingHudLabel_;
-    juce::Label serviceHealthLabel_;
+    /// AUD-UX-006: the desktop app's state; a click opens the app when it is
+    /// installed and not connected (EngineStatusChip.h).
+    juce::TextButton serviceChip_;
+    juce::File desktopApp_;
+    void refreshServiceChip();
     PluginComparisonStrip comparisonStrip_;
     // ENH-10: in the footer beside the A/B - hear the reference (matched),
     // and the monitoring solo (Mono / Side / Sub / bands).

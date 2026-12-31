@@ -13,6 +13,11 @@
 //               (R-1)(over + W/2)^2 / (2W) inside the knee
 //               (R-1) over                 over >= W/2
 //             capped at max_gain_db.
+//   crest     crest_gain_db > 0 (TD-13, offline only): `ratio` is the most
+//             the stage may use; the ratio is the least on the
+//             kCrestSolveRatioStep grid whose expansion lifts the signal's
+//             crest factor (DynamicsAnalyzer's: per channel sample peak over
+//             RMS, the largest) by crest_gain_db, else the grid's best.
 //
 // The whole-signal level match (auto_gain) is not here: it needs the whole
 // signal, so the offline stage does it with a profile pass and the live
@@ -28,6 +33,11 @@
 #include <vector>
 
 namespace khensu::dsp {
+
+/// TD-13: the ratio grid the offline stage's crest solve (crest_gain_db > 0)
+/// walks: 1 + k x step for k >= 1 up to the ratio parameter - the service's
+/// dsp_dynamics.CREST_SOLVE_RATIO_STEP.
+inline constexpr double kCrestSolveRatioStep = 0.05;
 
 class UpwardExpanderCore {
   public:
@@ -64,6 +74,26 @@ class UpwardExpanderCore {
     /// Ratio 1 or no gain range: the stage passes the signal unchanged.
     bool bypassed() const noexcept { return bypass_; }
 
+    /// TD-13: replace the ratio after prepare() (the offline stage's crest
+    /// solve picks it from the profile pass). Ratio 1 bypasses.
+    void setRatio(double ratio) noexcept
+    {
+        slope_ = ratio - 1.0;
+        bypass_ = slope_ <= 0.0 || maxGain_ <= 0.0;
+    }
+    double thresholdDb() const noexcept { return threshold_; }
+    double maxGainDb() const noexcept { return maxGain_; }
+
+    /// TD-13: the static curve at slope 1 (ratio 2). The curve is linear in
+    /// the slope, knee included: curveDb(o) = (R - 1) x unitCurveDb(o).
+    double unitCurveDb(double overDb) const noexcept
+    {
+        const double half = knee_ * 0.5;
+        if (overDb >= half) return overDb;
+        if (half > 0.0 && overDb > -half) return (overDb + half) * (overDb + half) / (2.0 * knee_);
+        return 0.0;
+    }
+
     /// The static curve (dB of gain) for `overDb` = level - threshold.
     double curveDb(double overDb) const noexcept
     {
@@ -77,6 +107,15 @@ class UpwardExpanderCore {
     /// samples are read, not changed). No allocation.
     double gainFor(const double* frame, int numChannels) noexcept
     {
+        const double levelDb = levelDbFor(frame, numChannels);
+        const double gainDb = std::min(curveDb(levelDb - threshold_), maxGain_);
+        return std::pow(10.0, gainDb / 20.0);
+    }
+
+    /// The detector and envelope for one frame: the envelope level in dB
+    /// (advances the state, as gainFor does). No allocation.
+    double levelDbFor(const double* frame, int numChannels) noexcept
+    {
         double det = 0.0;
         const int n = std::min(numChannels, numChannels_);
         for (int c = 0; c < n; ++c) {
@@ -86,9 +125,7 @@ class UpwardExpanderCore {
         }
         const double coeff = det > env_ ? attack_ : release_;
         env_ = coeff * env_ + (1.0 - coeff) * det;
-        const double levelDb = 20.0 * std::log10(std::max(env_, 1e-10));
-        const double gainDb = std::min(curveDb(levelDb - threshold_), maxGain_);
-        return std::pow(10.0, gainDb / 20.0);
+        return 20.0 * std::log10(std::max(env_, 1e-10));
     }
 
   private:

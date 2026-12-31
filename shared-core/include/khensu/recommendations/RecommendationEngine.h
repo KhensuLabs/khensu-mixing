@@ -22,6 +22,14 @@ class RecommendationEngine {
     /// they are minor notes: their severity is capped here.
     static constexpr float kUnvalidatedSeverityCap = 35.0f;
 
+    /// AUD-FALSE-006: the gap between "measured just outside the target" and
+    /// "worth showing". A finding whose own score rounds to nothing (a crest
+    /// 0.02 dB over the genre ceiling scored 0) was listed with the real
+    /// problems and could be counted as resolved by the fix check. Findings
+    /// under this floor never leave the engine; strengths (severity 0 by
+    /// design) are not findings and are kept.
+    static constexpr float kMinFindingSeverity = 1.0f;
+
     std::vector<Recommendation> generate(const AnalysisResult& result, const GenreEntry& genre,
                                          const CreativeTarget& target) const;
 

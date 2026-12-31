@@ -10,10 +10,13 @@
 #include <khensu/analysis/AnalysisInputs.h>
 #include <khensu/analysis/AnalysisResult.h>
 #include <khensu/recommendations/Recommendation.h>
+#include <khensu/recommendations/RecommendationEvidence.h>
+#include <khensu/targets/GenreEntry.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,6 +26,18 @@ namespace khensu::fix_verification {
 /// derived from (the deep pass, the drum scan, ...), so its absence says
 /// nothing. It is last: the reader order below is the enum order.
 enum class Outcome { Resolved, Improved, Unchanged, Worse, New, NotChecked };
+
+/// AUD-UX-002: the one number a finding was raised on, in both versions,
+/// and the limit it was held to - what the fix's result card shows.
+struct Measured {
+    std::string name; ///< "True peak (4x oversampled)", as the evidence trail names it
+    std::string unit; ///< "dBTP", "LUFS", "" ...
+    float before = 0.0f;
+    float after = 0.0f;
+    std::optional<float> limit;    ///< the edge the finding fired on
+    std::optional<float> limitLow; ///< the lower edge of a window
+    std::string comparison;        ///< which side of `limit` was the problem: "above" | "below" | "outside"
+};
 
 struct FindingCheck {
     std::string code;  ///< issueCodeOf(rec, file id): the same issue in both analyses
@@ -34,6 +49,8 @@ struct FindingCheck {
     /// The checked version's own recommendation when onlyAfter: its advice and
     /// explanation, so the queue can show them before an analysis adopts it.
     Recommendation recAfter;
+    /// Empty when the finding is a judgement over several analyses.
+    std::optional<Measured> measured;
 };
 
 struct MetricDelta {
@@ -121,6 +138,51 @@ inline bool couldMeasure(const AnalysisResult& analysis, const Recommendation& r
     return (rec.requires_inputs & ~analysis.inputs_available()) == 0;
 }
 
+/// AUD-FALSE-002: what the screens show while an accepted render is the
+/// current version and has been checked. The original's analysis with every
+/// measurement a fix can change replaced by the render's, so a tile, a meter
+/// or a warning computed from the result describes what the user hears. The
+/// findings, the song's identity (genre, key, tempo, sections) and anything
+/// the check did not measure stay the original's.
+inline AnalysisResult displayedResult(const AnalysisResult& original, const AnalysisResult& render,
+                                      const std::string& renderPath)
+{
+    AnalysisResult out = original;
+    out.measured_version_path = renderPath;
+    out.computed_at = render.computed_at;
+    if (render.sample_rate > 0.0) out.sample_rate = render.sample_rate;
+    if (!render.measurement_trust.empty()) out.measurement_trust = render.measurement_trust;
+    out.loudness = render.loudness;
+    out.spectral = render.spectral;
+    out.dynamics = render.dynamics;
+    out.stereo = render.stereo;
+    out.phase = render.phase;
+    out.artifacts = render.artifacts;
+    // The extended measurements: only what the check's analysis produced.
+    if (render.mono_compat) out.mono_compat = render.mono_compat;
+    if (render.translation_risk) out.translation_risk = render.translation_risk;
+    if (render.harshness) out.harshness = render.harshness;
+    if (render.resonance) out.resonance = render.resonance;
+    if (render.mid_side_imbalance) out.mid_side_imbalance = render.mid_side_imbalance;
+    return out;
+}
+
+/// The number `rec` was raised on in `before`, read again from `after`.
+/// Measured again, not inferred: a resolved finding is absent from `after`,
+/// but its measurement is there.
+inline std::optional<Measured> measuredIn(const Recommendation& rec, const std::string& code,
+                                          const AnalysisResult& after)
+{
+    if (rec.evidence.empty()) return std::nullopt;
+    const auto& was = rec.evidence.front();
+    // Only the value is read, and that does not depend on the genre; the
+    // limit shown is the one the finding was held to.
+    const auto now = evidenceForCode(code, after, GenreEntry{});
+    if (now.empty() || now.front().measurement != was.measurement) return std::nullopt;
+    if (!std::isfinite(was.value) || !std::isfinite(now.front().value)) return std::nullopt;
+    return Measured{was.measurement, was.unit, was.value, now.front().value, was.threshold, was.threshold_low, was.comparison};
+}
+
 /// `before`: the analysis the findings were raised on (the original);
 /// `after`: the analysis of the accepted render. Findings come out in the
 /// order a reader wants them: resolved, improved, unchanged, worse, new,
@@ -140,6 +202,7 @@ inline Result compare(const AnalysisResult& before, const AnalysisResult& after,
         FindingCheck c;
         c.code = code;
         c.severityBefore = recA->severity;
+        c.measured = measuredIn(*recA, code, after);
         if (auto it = b.find(code); it != b.end()) {
             c.title = it->second->what;
             c.severityAfter = it->second->severity;

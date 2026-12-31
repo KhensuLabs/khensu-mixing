@@ -464,6 +464,30 @@ TEMPLATES: dict[str, dict[str, Callable[[dict], str | list[str]]]] = {
         ],
         "how_to_verify": lambda f: "Re-run the multitrack check: the file should show a measurable level.",
     },
+    "nothing_to_analyse": {
+        "what": lambda f: "Nothing to analyse: the file is silent or shorter than one loudness block (0.4 s).",
+        "why_helps": lambda f: (
+            "A file with no level above the meter's -70 LUFS gate, or shorter than one 400 ms block, has no "
+            "loudness, tone or stereo reading that describes a mix."
+        ),
+        "suggested_action": lambda f: (
+            "Check the export: bounce the full song range with the master unmuted, then load the new file."
+        ),
+        "engineer_note": lambda f: (
+            "Usual causes are a muted master or channel, an empty or truncated export range, or the wrong file."
+        ),
+        "severity_context": lambda f: f"Severity {f.get('severity', 0.0):.0f}/100.",
+        "confidence_reason": lambda f: "The file's length and its level over that length; direct measurements.",
+        "most_likely_cause": lambda f: "An export of a muted master or of the wrong time range.",
+        "trade_off": lambda f: "None.",
+        "bpm_mood_genre_relevance": lambda f: "A silent or truncated file is an export fault in every genre.",
+        "comparison_to_similar_songs": lambda f: "A released master carries signal for its whole length.",
+        "alternative_strategies": lambda f: [
+            "Re-export the song from the DAW with the full range selected.",
+            "Load the intended file if this one was picked by mistake.",
+        ],
+        "how_to_verify": lambda f: "Load the corrected file: the findings and the meters fill in.",
+    },
     "ai_artifacts": {
         "what": lambda f: (
             "Potential AI-generation artifacts detected: quantisation noise, formant smearing, "

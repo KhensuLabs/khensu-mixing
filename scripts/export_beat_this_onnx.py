@@ -60,7 +60,6 @@ def main() -> int:
 
     # Parity: NumPy front end vs the package's torchaudio one, and ONNX vs torch.
     import onnxruntime as ort
-
     from khensu_services.analysis import learned_beats
 
     rng = np.random.default_rng(0)

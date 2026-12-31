@@ -187,7 +187,8 @@ def render_platform_set(src_path: str, out_dir: str,
     """
     from khensu_services.common.output_paths import reject_output_alias, validate_output_path
     from khensu_services.copilot.router_render import (
-        PostRenderGuardrailError, RENDER_STATE_VALIDATED, RenderCancelled, render_through_pipeline,
+        PostRenderGuardrailError, RENDER_STATE_VALIDATED, RenderCall, RenderCancelled,
+        render_through_pipeline,
     )
 
     ids = platform_ids or DEFAULT_PLATFORMS
@@ -204,18 +205,13 @@ def render_platform_set(src_path: str, out_dir: str,
         try:
             validate_output_path(out_path, src_path)
             reject_output_alias(out_path, src_path)
-            rendered_box: dict[str, Any] = {}
-
-            def _render(quarantine: str, _spec=spec, _box=rendered_box) -> dict:
-                _box.update(render_platform_master(
-                    src_path, quarantine,
-                    target_lufs=_spec["target_lufs"], ceiling_dbtp=_spec["ceiling_dbtp"],
-                    keep_loudness=not match_loudness))
-                return _box
-
             # A loudness-only render has no effect chain to pre-validate.
             rendered, guardrail, _validation = render_through_pipeline(
-                src_path, out_path, _render, validate=False,
+                src_path, out_path,
+                RenderCall(render_platform_master, src_path,
+                           target_lufs=spec["target_lufs"], ceiling_dbtp=spec["ceiling_dbtp"],
+                           keep_loudness=not match_loudness),
+                validate=False,
                 should_cancel=(lambda: progress_cb is not None and not progress_cb(pid, i, total))
                 if progress_cb is not None else None)
             rendered = dict(rendered)
@@ -242,7 +238,7 @@ def render_platform_set(src_path: str, out_dir: str,
             _log.warning("Platform master %s rejected by the post-render guardrail: %s", pid, exc)
             entry = {**base, "status": "rejected", "render_state": exc.render_state,
                      "error": str(exc), "quarantine_path": exc.quarantine_path}
-            entry.update({k: v for k, v in rendered_box.items() if k != "output_path"})
+            entry.update({k: v for k, v in exc.render_result.items() if k != "output_path"})
             if isinstance(exc.measurements, dict):
                 entry["guardrail"] = exc.measurements
             results.append(entry)

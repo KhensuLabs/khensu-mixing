@@ -4410,6 +4410,713 @@
         "title": "AutomationPointModel",
         "type": "object"
       },
+      "AutopilotApplied": {
+        "additionalProperties": true,
+        "properties": {
+          "op": {
+            "$ref": "#/components/schemas/AutopilotWrite"
+          },
+          "result": {
+            "additionalProperties": true,
+            "title": "Result",
+            "type": "object"
+          }
+        },
+        "required": [
+          "op",
+          "result"
+        ],
+        "title": "AutopilotApplied",
+        "type": "object"
+      },
+      "AutopilotBus": {
+        "additionalProperties": true,
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "bus": {
+            "title": "Bus",
+            "type": "string"
+          },
+          "bus_track": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bus Track"
+          },
+          "source_tracks": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Source Tracks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bus",
+          "source_tracks",
+          "action"
+        ],
+        "title": "AutopilotBus",
+        "type": "object"
+      },
+      "AutopilotDefaultRequest": {
+        "properties": {
+          "level": {
+            "maximum": 4.0,
+            "minimum": 1.0,
+            "title": "Level",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "title": "AutopilotDefaultRequest",
+        "type": "object"
+      },
+      "AutopilotDropped": {
+        "additionalProperties": true,
+        "properties": {
+          "op": {
+            "$ref": "#/components/schemas/AutopilotWrite"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "reason"
+        ],
+        "title": "AutopilotDropped",
+        "type": "object"
+      },
+      "AutopilotGainStaging": {
+        "additionalProperties": true,
+        "properties": {
+          "measured_peak_dbfs": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measured Peak Dbfs"
+          },
+          "target_peak_dbfs": {
+            "title": "Target Peak Dbfs",
+            "type": "number"
+          },
+          "tracks": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Tracks",
+            "type": "array"
+          },
+          "trim_db": {
+            "title": "Trim Db",
+            "type": "number"
+          }
+        },
+        "required": [
+          "trim_db",
+          "tracks",
+          "target_peak_dbfs"
+        ],
+        "title": "AutopilotGainStaging",
+        "type": "object"
+      },
+      "AutopilotLevelsResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "ceiling": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ceiling"
+          },
+          "ceiling_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ceiling Name"
+          },
+          "default_level": {
+            "title": "Default Level",
+            "type": "integer"
+          },
+          "default_level_name": {
+            "title": "Default Level Name",
+            "type": "string"
+          },
+          "levels": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Levels",
+            "type": "array"
+          }
+        },
+        "required": [
+          "default_level",
+          "default_level_name",
+          "levels"
+        ],
+        "title": "AutopilotLevelsResponse",
+        "type": "object"
+      },
+      "AutopilotPlan": {
+        "additionalProperties": true,
+        "properties": {
+          "dry_run": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dry Run"
+          },
+          "finding_notes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finding Notes"
+          },
+          "gain_staging": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutopilotGainStaging"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "proposed_steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AgentFinding"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Steps"
+          },
+          "routing_suggestions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AutopilotBus"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Routing Suggestions"
+          },
+          "track_updates": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AutopilotTrackUpdate"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Updates"
+          },
+          "writes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AutopilotWrite"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writes"
+          }
+        },
+        "title": "AutopilotPlan",
+        "type": "object"
+      },
+      "AutopilotRunRequest": {
+        "properties": {
+          "confirmed": {
+            "default": false,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "daw_writes": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daw Writes"
+          },
+          "file_path": {
+            "default": "",
+            "title": "File Path",
+            "type": "string"
+          },
+          "findings": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findings"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "max_steps": {
+            "default": 6,
+            "maximum": 12.0,
+            "minimum": 1.0,
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "plan_id": {
+            "default": "",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "proposed_steps": {
+            "items": {
+              "$ref": "#/components/schemas/AgentFindingIn"
+            },
+            "maxItems": 24,
+            "title": "Proposed Steps",
+            "type": "array"
+          },
+          "session_id": {
+            "default": "",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "target_lufs": {
+            "default": -14.0,
+            "maximum": -3.0,
+            "minimum": -40.0,
+            "title": "Target Lufs",
+            "type": "number"
+          },
+          "tracks": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tracks"
+          }
+        },
+        "title": "AutopilotRunRequest",
+        "type": "object"
+      },
+      "AutopilotRunResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "result": {
+            "$ref": "#/components/schemas/AutopilotRunResult"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "AutopilotRunResponse",
+        "type": "object"
+      },
+      "AutopilotRunResult": {
+        "additionalProperties": true,
+        "properties": {
+          "applied_steps": {
+            "items": {
+              "$ref": "#/components/schemas/AutopilotApplied"
+            },
+            "title": "Applied Steps",
+            "type": "array"
+          },
+          "autopilot_level": {
+            "title": "Autopilot Level",
+            "type": "integer"
+          },
+          "autopilot_level_name": {
+            "title": "Autopilot Level Name",
+            "type": "string"
+          },
+          "confirmation_required": {
+            "title": "Confirmation Required",
+            "type": "boolean"
+          },
+          "current_version": {
+            "title": "Current Version",
+            "type": "string"
+          },
+          "dropped_steps": {
+            "items": {
+              "$ref": "#/components/schemas/AutopilotDropped"
+            },
+            "title": "Dropped Steps",
+            "type": "array"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/AutopilotPlan"
+          },
+          "plan_id": {
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "previous_version": {
+            "title": "Previous Version",
+            "type": "string"
+          },
+          "stopped_reason": {
+            "title": "Stopped Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "autopilot_level",
+          "autopilot_level_name",
+          "previous_version",
+          "current_version",
+          "confirmation_required",
+          "plan_id",
+          "plan",
+          "applied_steps",
+          "dropped_steps",
+          "stopped_reason",
+          "job_id"
+        ],
+        "title": "AutopilotRunResult",
+        "type": "object"
+      },
+      "AutopilotTrackUpdate": {
+        "additionalProperties": true,
+        "properties": {
+          "current_name": {
+            "title": "Current Name",
+            "type": "string"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
+          "set_colour": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Set Colour"
+          },
+          "set_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Set Name"
+          },
+          "track": {
+            "title": "Track",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "track",
+          "current_name"
+        ],
+        "title": "AutopilotTrackUpdate",
+        "type": "object"
+      },
+      "AutopilotWrite": {
+        "additionalProperties": true,
+        "description": "One change to the FL mixer; the fields depend on ``kind``.",
+        "properties": {
+          "colour": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Colour"
+          },
+          "display": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display"
+          },
+          "dst": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dst"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "mute": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mute"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "on": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On"
+          },
+          "pan": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pan"
+          },
+          "param": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Param"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot"
+          },
+          "solo": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solo"
+          },
+          "src": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Src"
+          },
+          "track": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "volume_db": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume Db"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "AutopilotWrite",
+        "type": "object"
+      },
       "BatchFileResult": {
         "additionalProperties": true,
         "properties": {
@@ -8560,6 +9267,128 @@
         "title": "DepthResponse",
         "type": "object"
       },
+      "DereverbRequest": {
+        "properties": {
+          "amount": {
+            "default": 1.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Amount",
+            "type": "number"
+          },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "output_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Path"
+          }
+        },
+        "required": [
+          "file_path"
+        ],
+        "title": "DereverbRequest",
+        "type": "object"
+      },
+      "DereverbResult": {
+        "additionalProperties": true,
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "number"
+          },
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "rendered_path": {
+            "title": "Rendered Path",
+            "type": "string"
+          },
+          "reverb_level_db": {
+            "title": "Reverb Level Db",
+            "type": "number"
+          }
+        },
+        "required": [
+          "rendered_path",
+          "amount",
+          "model",
+          "device",
+          "reverb_level_db"
+        ],
+        "title": "DereverbResult",
+        "type": "object"
+      },
+      "DereverbStartResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          }
+        },
+        "required": [
+          "job_id",
+          "status"
+        ],
+        "title": "DereverbStartResponse",
+        "type": "object"
+      },
+      "DereverbStatusResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "progress": {
+            "default": 0.0,
+            "title": "Progress",
+            "type": "number"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DereverbResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "DereverbStatusResponse",
+        "type": "object"
+      },
       "DevicePreviewRequest": {
         "properties": {
           "device": {
@@ -9607,6 +10436,16 @@
         "properties": {
           "backend": {
             "$ref": "#/components/schemas/EmbeddingBackendInfo"
+          },
+          "closeness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceCloseness"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "index_size": {
             "title": "Index Size",
@@ -11750,6 +12589,374 @@
           "analysis_duration_ms"
         ],
         "title": "ExtendedAnalysisResponse",
+        "type": "object"
+      },
+      "FLActionResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "result": {
+            "title": "Result"
+          }
+        },
+        "title": "FLActionResponse",
+        "type": "object"
+      },
+      "FLCleanupPlanRequest": {
+        "properties": {
+          "findings": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findings"
+          },
+          "tracks": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tracks"
+          }
+        },
+        "title": "FLCleanupPlanRequest",
+        "type": "object"
+      },
+      "FLMixerListResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "tracks": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Tracks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tracks"
+        ],
+        "title": "FLMixerListResponse",
+        "type": "object"
+      },
+      "FLMixerSetRequest": {
+        "properties": {
+          "colour": {
+            "anyOf": [
+              {
+                "maximum": 16777215.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Colour"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "mute": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mute"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "pan": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": -1.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pan"
+          },
+          "solo": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solo"
+          },
+          "track": {
+            "maximum": 512.0,
+            "minimum": 0.0,
+            "title": "Track",
+            "type": "integer"
+          },
+          "volume_db": {
+            "anyOf": [
+              {
+                "maximum": 12.0,
+                "minimum": -96.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume Db"
+          }
+        },
+        "required": [
+          "track"
+        ],
+        "title": "FLMixerSetRequest",
+        "type": "object"
+      },
+      "FLPluginParamsRequest": {
+        "properties": {
+          "grep": {
+            "default": "",
+            "title": "Grep",
+            "type": "string"
+          },
+          "slot": {
+            "maximum": 64.0,
+            "minimum": 0.0,
+            "title": "Slot",
+            "type": "integer"
+          },
+          "track": {
+            "maximum": 512.0,
+            "minimum": 0.0,
+            "title": "Track",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "track",
+          "slot"
+        ],
+        "title": "FLPluginParamsRequest",
+        "type": "object"
+      },
+      "FLPluginSetRequest": {
+        "properties": {
+          "display": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "param": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Param"
+          },
+          "slot": {
+            "maximum": 64.0,
+            "minimum": 0.0,
+            "title": "Slot",
+            "type": "integer"
+          },
+          "track": {
+            "maximum": 512.0,
+            "minimum": 0.0,
+            "title": "Track",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "track",
+          "slot",
+          "param"
+        ],
+        "title": "FLPluginSetRequest",
+        "type": "object"
+      },
+      "FLRouteRequest": {
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "dst": {
+            "maximum": 512.0,
+            "minimum": 0.0,
+            "title": "Dst",
+            "type": "integer"
+          },
+          "on": {
+            "default": true,
+            "title": "On",
+            "type": "boolean"
+          },
+          "src": {
+            "maximum": 512.0,
+            "minimum": 0.0,
+            "title": "Src",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "src",
+          "dst"
+        ],
+        "title": "FLRouteRequest",
+        "type": "object"
+      },
+      "FLStatusResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "fl": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fl"
+          },
+          "ports": {
+            "additionalProperties": true,
+            "title": "Ports",
+            "type": "object"
+          }
+        },
+        "required": [
+          "connected",
+          "ports"
+        ],
+        "title": "FLStatusResponse",
+        "type": "object"
+      },
+      "FLTransportRequest": {
+        "properties": {
+          "action": {
+            "description": "play | stop | seek",
+            "title": "Action",
+            "type": "string"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "position_sec": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position Sec"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "FLTransportRequest",
+        "type": "object"
+      },
+      "FLUndoRequest": {
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          }
+        },
+        "title": "FLUndoRequest",
         "type": "object"
       },
       "FeedbackInterpretation": {
@@ -20025,6 +21232,10 @@
             "title": "Params",
             "type": "object"
           },
+          "service_epoch": {
+            "title": "Service Epoch",
+            "type": "string"
+          },
           "target_instance_id": {
             "anyOf": [
               {
@@ -20039,7 +21250,8 @@
         },
         "required": [
           "params",
-          "generation"
+          "generation",
+          "service_epoch"
         ],
         "title": "ParamsGetResponse",
         "type": "object"
@@ -22637,6 +23849,116 @@
         "title": "QuickStatsResponse",
         "type": "object"
       },
+      "ReaperMixerSetRequest": {
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "mute": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mute"
+          },
+          "pan": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": -1.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pan"
+          },
+          "solo": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solo"
+          },
+          "track": {
+            "maximum": 512.0,
+            "minimum": 0.0,
+            "title": "Track",
+            "type": "integer"
+          },
+          "volume_db": {
+            "anyOf": [
+              {
+                "maximum": 12.0,
+                "minimum": -96.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume Db"
+          }
+        },
+        "required": [
+          "track"
+        ],
+        "title": "ReaperMixerSetRequest",
+        "type": "object"
+      },
+      "ReaperStatusResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transport"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connected",
+          "url"
+        ],
+        "title": "ReaperStatusResponse",
+        "type": "object"
+      },
       "RecommendationSummary": {
         "properties": {
           "how_to_verify": {
@@ -23095,6 +24417,36 @@
           "measured"
         ],
         "title": "ReferenceChainResponse",
+        "type": "object"
+      },
+      "ReferenceCloseness": {
+        "additionalProperties": true,
+        "description": "The mix against the (filtered) references as a set.",
+        "properties": {
+          "closer_than": {
+            "title": "Closer Than",
+            "type": "integer"
+          },
+          "mean_similarity": {
+            "title": "Mean Similarity",
+            "type": "number"
+          },
+          "references": {
+            "title": "References",
+            "type": "integer"
+          },
+          "typical_similarity": {
+            "title": "Typical Similarity",
+            "type": "number"
+          }
+        },
+        "required": [
+          "references",
+          "closer_than",
+          "mean_similarity",
+          "typical_similarity"
+        ],
+        "title": "ReferenceCloseness",
         "type": "object"
       },
       "ReferenceCompareBand": {
@@ -26179,6 +27531,141 @@
         "title": "RevisionReportResponse",
         "type": "object"
       },
+      "ScreenControlRequest": {
+        "properties": {
+          "actions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "autopilot_level": {
+            "default": 1,
+            "maximum": 4.0,
+            "minimum": 1.0,
+            "title": "Autopilot Level",
+            "type": "integer"
+          },
+          "backup_path": {
+            "default": "",
+            "title": "Backup Path",
+            "type": "string"
+          },
+          "confirmed": {
+            "default": false,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "default": true,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "window_bounds": {
+            "additionalProperties": true,
+            "title": "Window Bounds",
+            "type": "object"
+          },
+          "window_title": {
+            "title": "Window Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "window_title",
+          "window_bounds",
+          "actions"
+        ],
+        "title": "ScreenControlRequest",
+        "type": "object"
+      },
+      "SecondListenerRequest": {
+        "properties": {
+          "end_sec": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Sec"
+          },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "finding_context": {
+            "default": "",
+            "title": "Finding Context",
+            "type": "string"
+          },
+          "start_sec": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Start Sec",
+            "type": "number"
+          }
+        },
+        "required": [
+          "file_path"
+        ],
+        "title": "SecondListenerRequest",
+        "type": "object"
+      },
+      "SecondListenerResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "advisory_only": {
+            "title": "Advisory Only",
+            "type": "boolean"
+          },
+          "clip": {
+            "additionalProperties": true,
+            "title": "Clip",
+            "type": "object"
+          },
+          "generates_findings": {
+            "title": "Generates Findings",
+            "type": "boolean"
+          },
+          "generates_fixes": {
+            "title": "Generates Fixes",
+            "type": "boolean"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "notes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "advisory_only",
+          "generates_findings",
+          "generates_fixes",
+          "clip",
+          "summary",
+          "notes"
+        ],
+        "title": "SecondListenerResponse",
+        "type": "object"
+      },
       "SectionAnalysisResult": {
         "additionalProperties": true,
         "properties": {
@@ -27018,12 +28505,17 @@
           "position_sec": {
             "title": "Position Sec",
             "type": "number"
+          },
+          "service_epoch": {
+            "title": "Service Epoch",
+            "type": "string"
           }
         },
         "required": [
           "position_sec",
           "pending",
-          "generation"
+          "generation",
+          "service_epoch"
         ],
         "title": "SeekGetResponse",
         "type": "object"
@@ -27078,8 +28570,8 @@
             "default": "",
             "enum": [
               "",
-              "bs_roformer",
-              "mel_roformer"
+              "mel_roformer",
+              "bs_roformer_4stem"
             ],
             "title": "Roformer Model",
             "type": "string"
@@ -30743,6 +32235,17 @@
             "title": "Cents From 440",
             "type": "number"
           },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
           "drift": {
             "default": [],
             "items": {
@@ -30771,6 +32274,11 @@
             "title": "Semitone Alternatives Hz",
             "type": "array"
           },
+          "stable_pitch": {
+            "default": true,
+            "title": "Stable Pitch",
+            "type": "boolean"
+          },
           "verdict": {
             "title": "Verdict",
             "type": "string"
@@ -30786,9 +32294,58 @@
         "title": "TuningReferenceResponse",
         "type": "object"
       },
+      "UpdateChangeItem": {
+        "additionalProperties": true,
+        "properties": {
+          "lead": {
+            "default": "",
+            "title": "Lead",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "UpdateChangeItem",
+        "type": "object"
+      },
+      "UpdateChangeSection": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UpdateChangeItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "UpdateChangeSection",
+        "type": "object"
+      },
       "UpdateCheckResponse": {
         "additionalProperties": true,
         "properties": {
+          "changes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UpdateRelease"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
           "checked_at": {
             "anyOf": [
               {
@@ -30804,6 +32361,28 @@
             "title": "Current Version",
             "type": "string"
           },
+          "download_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Reason"
+          },
+          "download_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Size"
+          },
           "download_state": {
             "default": "none",
             "enum": [
@@ -30815,6 +32394,17 @@
             "title": "Download State",
             "type": "string"
           },
+          "download_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Total"
+          },
           "download_url": {
             "anyOf": [
               {
@@ -30825,6 +32415,16 @@
               }
             ],
             "title": "Download Url"
+          },
+          "download_verifiable": {
+            "default": false,
+            "title": "Download Verifiable",
+            "type": "boolean"
+          },
+          "downloaded_bytes": {
+            "default": 0,
+            "title": "Downloaded Bytes",
+            "type": "integer"
           },
           "from_cache": {
             "default": false,
@@ -30853,6 +32453,28 @@
             ],
             "title": "Latest Version"
           },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "release_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Name"
+          },
           "status": {
             "enum": [
               "disabled",
@@ -30880,6 +32502,130 @@
           "current_version"
         ],
         "title": "UpdateCheckResponse",
+        "type": "object"
+      },
+      "UpdateDownloadRequest": {
+        "properties": {
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "UpdateDownloadRequest",
+        "type": "object"
+      },
+      "UpdateDownloadResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "downloaded_bytes": {
+            "default": 0,
+            "title": "Downloaded Bytes",
+            "type": "integer"
+          },
+          "installer_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installer Path"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "state": {
+            "enum": [
+              "none",
+              "downloading",
+              "ready",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "total_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Bytes"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "state"
+        ],
+        "title": "UpdateDownloadResponse",
+        "type": "object"
+      },
+      "UpdateRelease": {
+        "additionalProperties": true,
+        "description": "One release newer than the running version, with its notes in brief.",
+        "properties": {
+          "more": {
+            "default": 0,
+            "title": "More",
+            "type": "integer"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "published_at": {
+            "default": "",
+            "title": "Published At",
+            "type": "string"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/UpdateChangeSection"
+            },
+            "title": "Sections",
+            "type": "array"
+          },
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
+          "url": {
+            "default": "",
+            "title": "Url",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "sections"
+        ],
+        "title": "UpdateRelease",
         "type": "object"
       },
       "UserReferenceProfile": {
@@ -38574,6 +40320,782 @@
         "summary": "Stop Download"
       }
     },
+    "/daw/autopilot/default": {
+      "post": {
+        "description": "Use the Settings level or a lower one until the user changes the one\nin Settings. A higher one is refused: only Settings raises it.",
+        "operationId": "autopilot_set_default_daw_autopilot_default_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutopilotDefaultRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopilotLevelsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Autopilot Set Default",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/autopilot/levels": {
+      "get": {
+        "operationId": "autopilot_levels_daw_autopilot_levels_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopilotLevelsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Autopilot Levels",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/autopilot/run": {
+      "post": {
+        "description": "Run, preview or confirm one autopilot level (see daw/autopilot.py).",
+        "operationId": "autopilot_run_daw_autopilot_run_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutopilotRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopilotRunResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Autopilot Run",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/fl/cleanup_plan": {
+      "post": {
+        "operationId": "fl_cleanup_plan_daw_fl_cleanup_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FLCleanupPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fl Cleanup Plan",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/fl/mixer": {
+      "get": {
+        "operationId": "fl_mixer_daw_fl_mixer_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLMixerListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fl Mixer",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/fl/mixer/set": {
+      "post": {
+        "operationId": "fl_mixer_set_daw_fl_mixer_set_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FLMixerSetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fl Mixer Set",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/fl/plugin/params": {
+      "post": {
+        "operationId": "fl_plugin_params_daw_fl_plugin_params_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FLPluginParamsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fl Plugin Params",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/fl/plugin/set": {
+      "post": {
+        "operationId": "fl_plugin_set_daw_fl_plugin_set_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FLPluginSetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fl Plugin Set",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/fl/route": {
+      "post": {
+        "operationId": "fl_route_daw_fl_route_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FLRouteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fl Route",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/fl/status": {
+      "get": {
+        "operationId": "fl_status_daw_fl_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fl Status",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/fl/transport": {
+      "post": {
+        "operationId": "fl_transport_daw_fl_transport_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FLTransportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fl Transport",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/fl/undo": {
+      "post": {
+        "operationId": "fl_undo_daw_fl_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FLUndoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fl Undo",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/reaper/mixer": {
+      "get": {
+        "operationId": "reaper_mixer_daw_reaper_mixer_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLMixerListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reaper Mixer",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/reaper/mixer/set": {
+      "post": {
+        "operationId": "reaper_mixer_set_daw_reaper_mixer_set_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReaperMixerSetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reaper Mixer Set",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/reaper/status": {
+      "get": {
+        "operationId": "reaper_status_daw_reaper_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReaperStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reaper Status",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/reaper/transport": {
+      "post": {
+        "operationId": "reaper_transport_daw_reaper_transport_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FLTransportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reaper Transport",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/reaper/undo": {
+      "post": {
+        "operationId": "reaper_undo_daw_reaper_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FLUndoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reaper Undo",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/screen_control/run": {
+      "post": {
+        "operationId": "screen_control_run_daw_screen_control_run_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScreenControlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FLActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Screen Control Run",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
+    "/daw/second_listener/notes": {
+      "post": {
+        "operationId": "second_listener_notes_daw_second_listener_notes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecondListenerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecondListenerResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Second Listener Notes",
+        "tags": [
+          "daw"
+        ]
+      }
+    },
     "/delivery/immersive_check": {
       "post": {
         "operationId": "immersive_check_endpoint_delivery_immersive_check_post",
@@ -38859,6 +41381,137 @@
           }
         ],
         "summary": "Stream Preview Options"
+      }
+    },
+    "/dereverb/start": {
+      "post": {
+        "operationId": "dereverb_start_dereverb_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DereverbRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DereverbStartResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Dereverb Start"
+      }
+    },
+    "/dereverb/status/{job_id}": {
+      "get": {
+        "operationId": "dereverb_status_dereverb_status__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DereverbStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Dereverb Status"
+      }
+    },
+    "/dereverb/{job_id}/cancel": {
+      "post": {
+        "operationId": "dereverb_cancel_dereverb__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCancelResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Dereverb Cancel"
       }
     },
     "/diagnostics/accel": {
@@ -42202,6 +44855,139 @@
           }
         ],
         "summary": "Updates Check"
+      }
+    },
+    "/updates/download": {
+      "get": {
+        "description": "Progress of the download (bytes so far and in all), or its result.",
+        "operationId": "updates_download_status_updates_download_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "pattern": "^v?\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+              "title": "Version",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateDownloadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Updates Download Status"
+      },
+      "post": {
+        "description": "Start downloading the installer of the release the last check found.\nOnly ever called for the user's \"Install now\".",
+        "operationId": "updates_download_updates_download_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDownloadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateDownloadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Updates Download"
+      }
+    },
+    "/updates/download/cancel": {
+      "post": {
+        "description": "Stop the running download; the partial file is removed.",
+        "operationId": "updates_download_cancel_updates_download_cancel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDownloadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateDownloadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Updates Download Cancel"
       }
     },
     "/versions": {

@@ -35,6 +35,11 @@ Mode modeOf(const juce::StringArray& appArgs);
 /// True when the command line asks for headless mode.
 bool isHeadlessRequest(const juce::StringArray& appArgs);
 
+/// True when this command should start its own process even if the GUI is
+/// already open. Diagnostic requests still create a window, but must not be
+/// forwarded to the existing instance where they would be silently ignored.
+bool isIndependentInstanceRequest(const juce::StringArray& appArgs);
+
 /// App arguments -> CLI arguments: `--analyze a.wav --report r.html` becomes
 /// `analyze a.wav --report r.html`; `--targets [--json]` becomes `targets [--json]`.
 /// Every argument other than the mode flag is forwarded verbatim, in order.

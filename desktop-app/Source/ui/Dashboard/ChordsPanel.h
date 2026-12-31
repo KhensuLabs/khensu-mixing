@@ -41,6 +41,7 @@ class ChordsPanel final : public PanelCard {
 
     void resized() override
     {
+        PanelCard::resized();
         auto b = bodyArea();
         if (copyButton_.isVisible()) {
             auto row = b.removeFromTop(KhensuTheme::buttonHSmall);

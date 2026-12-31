@@ -178,43 +178,7 @@ void AppController::startUpdateCheck(bool manual)
             const auto& update = result.value();
             const auto settings = OnlineSettings::load(configDir());
 
-            // v1.0.0: the service downloads the installer in the background.
-            // An installed copy installs it when the app closes; "Restart now"
-            // does that at once and reopens the new version.
-            const bool installedCopy = update_installer::isInstalledCopy(
-                juce::File::getSpecialLocation(juce::File::currentExecutableFile));
-            if (update.updateAvailable() && installedCopy && settings.autoDownloadUpdates) {
-                if (update.installerReady() &&
-                    update_installer::setPending(juce::File(update.installerPath), update.latestVersion)) {
-                    self->noticeBar_.withdraw("update-downloading");
-                    AppNoticeBar::Notice n;
-                    n.id = "update-ready-" + update.latestVersion;
-                    n.text = update_notice::readyText(update);
-                    n.actionLabel = TRANS("Restart now");
-                    n.onAction = [] {
-                        if (update_installer::launchPending(/*relaunch=*/true))
-                            if (auto* app = juce::JUCEApplicationBase::getInstance()) app->systemRequestedQuit();
-                    };
-                    self->noticeBar_.post(std::move(n));
-                    return;
-                }
-                if (update.downloadState == "downloading") {
-                    AppNoticeBar::Notice n;
-                    n.id = "update-downloading";
-                    n.text = update_notice::downloadingText(update);
-                    self->noticeBar_.post(std::move(n));
-                    // Ask again shortly: the answer comes from the service's
-                    // cache and the download's state on disk - no new request.
-                    if (self->updateDownloadPolls_++ < 180)
-                        juce::Timer::callAfterDelay(20000, [self] {
-                            if (self != nullptr) self->startUpdateCheck(false);
-                        });
-                    return;
-                }
-                // "failed" or no installer for this OS: offer the release page below.
-            }
-
-            // A manual check shows a newer release even if it was dismissed.
+            // A manual check shows a newer release even if it was skipped.
             const bool show = manual ? update.updateAvailable()
                                      : update_notice::shouldShow(update, settings.dismissedUpdateVersion);
             if (!show) {
@@ -226,25 +190,203 @@ void AppController::startUpdateCheck(bool manual)
                 }
                 return;
             }
+            self->showUpdatePanel(update);
+        });
+    });
+}
 
-            AppNoticeBar::Notice n;
-            n.id = "update-" + update.latestVersion;
-            n.text = update_notice::text(update);
-            if (update_notice::hasSafeDownload(update)) {
-                // The browser downloads the installer; running it is the user's step.
-                n.actionLabel = TRANS("Download installer");
-                n.onAction = [url = update.downloadUrl] { juce::URL(url).launchInDefaultBrowser(); };
-            } else if (update_notice::hasSafeLink(update)) {
-                n.actionLabel = TRANS("View release");
-                n.onAction = [url = update.url] { juce::URL(url).launchInDefaultBrowser(); };
+// ---------------------------------------------------------------------------
+// The update notice (ui/shared/UpdatePanel)
+// ---------------------------------------------------------------------------
+// The check only reports. Nothing is downloaded until the user chooses
+// "Install now", and nothing is installed until they choose "Install and
+// restart" (AUD-SEC-001: an update used to download in the background and
+// install itself when the app closed).
+
+void AppController::showUpdatePanel(const ipc::HttpServiceBridge::UpdateCheckResult& update)
+{
+    const bool installedCopy =
+        update_installer::isInstalledCopy(juce::File::getSpecialLocation(juce::File::currentExecutableFile));
+    const auto offer = update_notice::offerFor(update, installedCopy);
+    juce::Logger::writeToLog("Update: " + update.latestVersion + " is available (running " + update.currentVersion +
+                             "), " + juce::String(static_cast<int>(update.changes.size())) + " release(s) of changes");
+    if (updatePanel_ == nullptr) {
+        updatePanel_ = std::make_unique<UpdatePanel>();
+        updatePanel_->onSkip = [this] {
+            const auto version = updateOffer_.latestVersion;
+            OnlineSettings::update(configDir(), [&version](OnlineSettings& s) { s.dismissedUpdateVersion = version; });
+            juce::Logger::writeToLog("Update: " + version + " skipped by the user");
+            hideUpdatePanel();
+        };
+        updatePanel_->onLater = [this] { hideUpdatePanel(); };
+        updatePanel_->onDownload = [this] { startUpdateDownload(); };
+        updatePanel_->onCancel = [this] { cancelUpdateDownload(); };
+        updatePanel_->onRestart = [this] { restartToFinishUpdate(); };
+        updatePanel_->onOpenPage = [this] {
+            // Only an https release page is ever opened.
+            if (update_notice::hasSafeLink(updateOffer_)) juce::URL(updateOffer_.url).launchInDefaultBrowser();
+        };
+        addChildComponent(*updatePanel_);
+    }
+    updateOffer_ = update;
+    updatePanel_->showUpdate(update, offer);
+    if (offer == update_notice::Offer::DownloadAndInstall) {
+        if (update.installerReady()) {
+            // Downloaded on an earlier run and still matching its digest.
+            if (update_installer::setPending(juce::File(update.installerPath), update.latestVersion))
+                updatePanel_->setReady();
+            else
+                updatePanel_->setFailed(TRANS("The downloaded installer was not accepted. Try the download again."));
+        } else if (update.downloadState == "downloading" && !updateDownloadRunning_) {
+            updateDownloadRunning_ = true;
+            pollUpdateDownload(++updateFlowToken_);
+        }
+    }
+    updatePanel_->setVisible(true);
+    layoutUpdatePanel();
+}
+
+void AppController::hideUpdatePanel()
+{
+    // A running download carries on in the service and this keeps polling:
+    // the notice comes back when the installer is ready. Not deleted here -
+    // this runs inside one of its own buttons' click handlers.
+    if (updatePanel_ != nullptr) updatePanel_->setVisible(false);
+}
+
+void AppController::layoutUpdatePanel()
+{
+    if (updatePanel_ == nullptr || !updatePanel_->isVisible()) return;
+    const auto area = contentContainer.getBounds().reduced(KhensuTheme::sp3);
+    const int w = juce::jmin(UpdatePanel::kWidth, area.getWidth());
+    const int h = juce::jmin(area.getHeight(), updatePanel_->preferredHeight(area.getHeight()));
+    updatePanel_->setBounds(area.getRight() - w, area.getY(), w, h);
+    updatePanel_->toFront(false);
+}
+
+void AppController::startUpdateDownload()
+{
+    if (updatePanel_ == nullptr || updateOffer_.latestVersion.isEmpty()) return;
+    const int token = ++updateFlowToken_;
+    updatePollErrors_ = 0;
+    updateRate_.reset();
+    updateDownloadRunning_ = true;
+    updatePanel_->setDownloading(0, updateOffer_.downloadSize);
+    juce::Logger::writeToLog("Update: the user started the download of " + updateOffer_.latestVersion);
+    juce::Component::SafePointer<AppController> self(this);
+    runInBackground([self, token, version = updateOffer_.latestVersion] {
+        const auto result = ipc::HttpServiceBridge{}.startUpdateDownload(version);
+        juce::MessageManager::callAsync([self, token, result] {
+            if (self != nullptr) self->applyUpdateDownload(token, result);
+        });
+    });
+}
+
+void AppController::cancelUpdateDownload()
+{
+    if (updatePanel_ == nullptr) return;
+    const int token = ++updateFlowToken_; // answers of the polls in flight are dropped
+    juce::Component::SafePointer<AppController> self(this);
+    runInBackground([self, token, version = updateOffer_.latestVersion] {
+        const auto result = ipc::HttpServiceBridge{}.cancelUpdateDownload(version);
+        juce::MessageManager::callAsync([self, token, result] {
+            if (self != nullptr) self->applyUpdateDownload(token, result);
+        });
+    });
+}
+
+void AppController::pollUpdateDownload(int token)
+{
+    juce::Component::SafePointer<AppController> self(this);
+    juce::Timer::callAfterDelay(400, [self, token] {
+        if (self == nullptr || token != self->updateFlowToken_) return;
+        self->runInBackground([self, token, version = self->updateOffer_.latestVersion] {
+            const auto result = ipc::HttpServiceBridge{}.updateDownloadStatus(version);
+            juce::MessageManager::callAsync([self, token, result] {
+                if (self != nullptr) self->applyUpdateDownload(token, result);
+            });
+        });
+    });
+}
+
+void AppController::applyUpdateDownload(
+    int token, const khensu::Result<ipc::HttpServiceBridge::UpdateDownload, ipc::BridgeError>& result)
+{
+    if (token != updateFlowToken_ || updatePanel_ == nullptr) return;
+    if (result.is_err()) {
+        // A busy engine misses a poll now and then; the download itself runs on.
+        if (updateDownloadRunning_ && ++updatePollErrors_ < 25) {
+            pollUpdateDownload(token);
+            return;
+        }
+        updateDownloadRunning_ = false;
+        updatePanel_->setFailed(TRANS("Could not reach the analysis engine: ") + serviceErrorLine(result.error()));
+        updatePanel_->setVisible(true);
+        layoutUpdatePanel();
+        return;
+    }
+    updatePollErrors_ = 0;
+    const auto& download = result.value();
+    if (download.running()) {
+        updateDownloadRunning_ = true;
+        updateRate_.add(juce::Time::getMillisecondCounterHiRes(), download.downloadedBytes);
+        updatePanel_->setDownloading(download.downloadedBytes,
+                                     download.totalBytes > 0 ? download.totalBytes : updateOffer_.downloadSize,
+                                     updateRate_.bytesPerSecond());
+        pollUpdateDownload(token);
+        return;
+    }
+    updateDownloadRunning_ = false;
+    if (download.ready()) {
+        juce::Logger::writeToLog("Update: installer downloaded and verified - " + download.installerPath);
+        if (update_installer::setPending(juce::File(download.installerPath), updateOffer_.latestVersion))
+            updatePanel_->setReady();
+        else
+            updatePanel_->setFailed(TRANS("The downloaded installer was not accepted. Try the download again."));
+    } else if (download.state == "failed") {
+        juce::Logger::writeToLog("Update: download failed - " + download.reason);
+        updatePanel_->setFailed(TRANS("The download did not finish: ") + download.reason);
+    } else {
+        // Cancelled: back to the offer.
+        const bool installedCopy =
+            update_installer::isInstalledCopy(juce::File::getSpecialLocation(juce::File::currentExecutableFile));
+        updateOffer_.downloadState = "none";
+        updateOffer_.installerPath.clear();
+        updatePanel_->showUpdate(updateOffer_, update_notice::offerFor(updateOffer_, installedCopy));
+    }
+    // Closed while it downloaded: the result brings the notice back.
+    updatePanel_->setVisible(true);
+    layoutUpdatePanel();
+}
+
+void AppController::restartToFinishUpdate()
+{
+    if (updatePanel_ == nullptr) return;
+    // AUD-SEC-002: the installer cannot replace a plug-in a DAW has loaded,
+    // and would leave the app and the plug-in on different versions. Asking
+    // Windows who holds the files can take a moment: off the message thread.
+    juce::Component::SafePointer<AppController> self(this);
+    runInBackground([self] {
+        const auto hosts = update_installer::pluginHostsRunning();
+        juce::MessageManager::callAsync([self, hosts] {
+            if (self == nullptr || self->updatePanel_ == nullptr) return;
+            if (!hosts.isEmpty()) {
+                juce::Logger::writeToLog("Update: install postponed, the plug-in is loaded in " +
+                                         hosts.joinIntoString(", "));
+                self->updatePanel_->setWaiting(
+                    TRANS("Close") + " " + hosts.joinIntoString(", ") + " " +
+                    TRANS("first: it has the Khensu Copilot plug-in loaded, and the installer cannot replace a "
+                          "plug-in that is in use."));
+                return;
             }
-            // Dismissing hides this version for good; a later release shows again.
-            n.onDismiss = [version = update.latestVersion] {
-                OnlineSettings::update(configDir(), [&version](OnlineSettings& s) {
-                    s.dismissedUpdateVersion = version;
-                });
-            };
-            self->noticeBar_.post(std::move(n));
+            juce::Logger::writeToLog("Update: installing " + update_installer::pendingVersion() +
+                                     " at the user's request");
+            if (update_installer::launchPending(/*relaunch=*/true)) {
+                if (auto* app = juce::JUCEApplicationBase::getInstance()) app->systemRequestedQuit();
+            } else {
+                self->updatePanel_->setFailed(
+                    TRANS("The installer could not be started. Open the release page and run it yourself."));
+            }
         });
     });
 }

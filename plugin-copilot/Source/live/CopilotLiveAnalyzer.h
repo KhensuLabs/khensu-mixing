@@ -29,6 +29,15 @@ class CopilotLiveAnalyzer final : private juce::Thread {
     void start();
     /// THREAD_CONTEXT(UIThread) - joins the worker (bounded).
     void stop();
+    /// HIGH-03: asks the worker to stop and wakes it; never joins.
+    void requestStop()
+    {
+        signalThreadShouldExit();
+        notify();
+    }
+    /// HIGH-03: waits at most `timeoutMs` for the worker to leave run().
+    bool waitForStop(int timeoutMs) const { return waitForThreadToExit(timeoutMs); }
+    bool isWorkerRunning() const { return isThreadRunning(); }
 
     /// THREAD_CONTEXT(AudioThread). `hostTimeSec` is the timeline position of
     /// the block's first sample; blocks without a position or while stopped

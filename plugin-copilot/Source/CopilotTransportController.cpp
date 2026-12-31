@@ -42,27 +42,61 @@ class CoalescingTransportBridge final : public ITransportBridge {
 
 SharedSeekPoll::SeekResult SharedSeekPoll::poll(ITransportBridge& bridge, int sinceGeneration)
 {
-    const std::lock_guard<std::mutex> lock(mutex_);
-    const auto now = juce::Time::getMillisecondCounter();
-    if (!haveResult_ || now - fetchedAtMs_ > static_cast<juce::uint32>(kMaxAgeMs)) {
-        // since=0: a non-consuming read whose answer suits every caller.
-        auto fresh = bridge.pollSeek(0);
-        fetches_.fetch_add(1, std::memory_order_relaxed);
-        haveResult_ = true;
-        lastOk_ = fresh.is_ok();
-        if (lastOk_)
-            last_ = fresh.value();
-        else
-            lastError_ = fresh.error();
-        fetchedAtMs_ = juce::Time::getMillisecondCounter();
+    auto formatResult = [&](bool ok, const ITransportBridge::SeekState& cached,
+                            const ipc::BridgeError& err) -> SeekResult {
+        if (!ok) return SeekResult::err(err);
+        auto value = cached;
+        // A generation-aware service: pending is relative to this caller. A legacy
+        // service (generation < 0) keeps its consume-on-read flag, which every
+        // instance in the window now sees.
+        if (value.generation >= 0) value.pending = value.generation > juce::jmax(0, sinceGeneration);
+        return SeekResult::ok(value);
+    };
+
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto now = juce::Time::getMillisecondCounter();
+        const bool stale = !haveResult_ || now - fetchedAtMs_ > static_cast<juce::uint32>(kMaxAgeMs);
+        if (!stale) return formatResult(lastOk_, last_, lastError_);
+        if (inFlight_) {
+            // Audit M-3: another worker is already waiting on HTTP; return the
+            // last cached state (or an empty non-pending state on first boot)
+            // instead of queueing on the mutex during a 1 s timeout.
+            if (haveResult_) return formatResult(lastOk_, last_, lastError_);
+            return SeekResult::ok(ITransportBridge::SeekState{});
+        }
+        inFlight_ = true;
     }
-    if (!lastOk_) return SeekResult::err(lastError_);
-    auto value = last_;
-    // A generation-aware service: pending is relative to this caller. A legacy
-    // service (generation < 0) keeps its consume-on-read flag, which every
-    // instance in the window now sees.
-    if (value.generation >= 0) value.pending = value.generation > juce::jmax(0, sinceGeneration);
-    return SeekResult::ok(value);
+
+    // Perform network I/O outside mutex_ so other instances never block on
+    // a slow or unreachable service (Audit M-3).
+    struct FlightGuard {
+        SharedSeekPoll& self;
+        bool active = true;
+        ~FlightGuard()
+        {
+            if (active) {
+                const std::lock_guard<std::mutex> lock(self.mutex_);
+                self.inFlight_ = false;
+            }
+        }
+    } guard{*this};
+
+    // since=0: a non-consuming read whose answer suits every caller.
+    auto fresh = bridge.pollSeek(0);
+    fetches_.fetch_add(1, std::memory_order_relaxed);
+
+    const std::lock_guard<std::mutex> lock(mutex_);
+    haveResult_ = true;
+    lastOk_ = fresh.is_ok();
+    if (lastOk_)
+        last_ = fresh.value();
+    else
+        lastError_ = fresh.error();
+    fetchedAtMs_ = juce::Time::getMillisecondCounter();
+    inFlight_ = false;
+    guard.active = false;
+    return formatResult(lastOk_, last_, lastError_);
 }
 
 SharedSeekPoll& SharedSeekPoll::processWide()
@@ -115,6 +149,34 @@ juce::String CopilotTransportController::instanceId() const
     return instanceId_;
 }
 
+void CopilotTransportController::detachProviders()
+{
+    // Moved out under the lock, destroyed after it: the lambdas capture the
+    // owner, and nothing of theirs must run once this returns.
+    PreparedProvider prepared;
+    PlayheadProvider playhead;
+    SeekSink seek;
+    ParameterSink parameters;
+    {
+        const std::lock_guard<std::mutex> lock(providerMutex_);
+        providersDetached_ = true;
+        prepared = std::move(preparedProvider_);
+        playhead = std::move(playheadProvider_);
+        seek = std::move(seekSink_);
+        parameters = std::move(parameterSink_);
+        preparedProvider_ = nullptr;
+        playheadProvider_ = nullptr;
+        seekSink_ = nullptr;
+        parameterSink_ = nullptr;
+    }
+}
+
+bool CopilotTransportController::providersDetached() const
+{
+    const std::lock_guard<std::mutex> lock(providerMutex_);
+    return providersDetached_;
+}
+
 void CopilotTransportController::run()
 {
     // One bridge instance for the worker lifetime means the auth token is read
@@ -134,10 +196,15 @@ void CopilotTransportController::pollOnce(ITransportBridge& bridge)
 {
     // DAW plugin scans instantiate briefly and should not spam the service
     // before the processor has prepared a real audio path.
-    if (!preparedProvider_ || !preparedProvider_()) return;
+    ITransportBridge::PlayheadState state{};
+    {
+        // HIGH-03: the providers read the owner; detachProviders() cuts them.
+        const std::lock_guard<std::mutex> lock(providerMutex_);
+        if (providersDetached_ || !preparedProvider_ || !preparedProvider_()) return;
+        if (playheadProvider_) state = playheadProvider_();
+    }
 
     const auto id = instanceId();
-    auto state = playheadProvider_ ? playheadProvider_() : ITransportBridge::PlayheadState{};
     state.instance_id = id; // keyed per instance: several Copilots no longer share one slot (PLG-04)
     // MED-10: a playing host, or a playhead that moved, polls at the active
     // rate; a stopped, unmoved one at the idle rate.
@@ -166,6 +233,7 @@ void CopilotTransportController::pollOnce(ITransportBridge& bridge)
     // "since" selects the legacy consume-on-read path).
     if (auto seek = bridge.pollSeek(seekBaselineSet_ ? juce::jmax(0, lastSeekGeneration_) : 0); seek.is_ok()) {
         const auto& value = seek.value();
+        observeServiceEpoch(value.serviceEpoch);
         bool apply = false;
         if (value.generation < 0) {
             apply = value.pending; // legacy service: consume-on-read
@@ -187,7 +255,8 @@ void CopilotTransportController::pollOnce(ITransportBridge& bridge)
         }
         if (apply) {
             requestedSeekSec_.store(value.position_sec, std::memory_order_relaxed);
-            if (seekSink_) seekSink_(value.position_sec);
+            const std::lock_guard<std::mutex> lock(providerMutex_);
+            if (!providersDetached_ && seekSink_) seekSink_(value.position_sec);
         }
     }
 
@@ -197,6 +266,7 @@ void CopilotTransportController::pollOnce(ITransportBridge& bridge)
     // queued callback outliving the processor and does not use gestures,
     // which are message-thread-only.
     if (auto params = bridge.pollPluginParams(id); params.is_ok()) {
+        observeServiceEpoch(params.value().serviceEpoch);
         const int generation = params.value().generation;
         // AUDIT-003: the service keeps returning the last push for its whole
         // lifetime. The first successful poll only records that generation as
@@ -228,12 +298,34 @@ void CopilotTransportController::pollOnce(ITransportBridge& bridge)
             apply = true;
         }
         lastSeenParams_ = pushed;
-        if (apply && parameterSink_) {
-            for (const auto& [name, value] : pushed) parameterSink_(name, value);
+        if (apply) {
+            const std::lock_guard<std::mutex> lock(providerMutex_);
+            if (!providersDetached_ && parameterSink_)
+                for (const auto& [name, value] : pushed) parameterSink_(name, value);
         }
     } else {
         outageSinceParamPoll_ = true;
     }
+}
+
+void CopilotTransportController::observeServiceEpoch(const juce::String& epoch)
+{
+    if (epoch.isEmpty()) return; // older service; keep the generation fallback
+    if (serviceEpoch_.isEmpty()) {
+        serviceEpoch_ = epoch;
+        return;
+    }
+    if (serviceEpoch_ == epoch) return;
+
+    // A new service process starts both counters from zero. Re-baseline both
+    // routes together so the first post-restart seek or parameter push is
+    // applied even when its generation equals the old process's last value.
+    serviceEpoch_ = epoch;
+    lastSeekGeneration_ = 0;
+    seekBaselineSet_ = true;
+    lastParamGeneration_.store(0, std::memory_order_relaxed);
+    paramBaselineSet_ = true;
+    lastSeenParams_.clear();
 }
 
 } // namespace khensu

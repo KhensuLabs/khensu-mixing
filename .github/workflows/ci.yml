@@ -173,10 +173,12 @@ jobs:
           KHENSU_JOBS: "3"
           # the next step builds and runs the core tests in this build tree
           KHENSU_BUILD_TESTS: "ON"
-          KHENSU_CODESIGN_IDENTITY: ${{ secrets.KHENSU_MACOS_CODESIGN_IDENTITY }}
-          KHENSU_APPLE_ID: ${{ secrets.KHENSU_APPLE_ID }}
-          KHENSU_TEAM_ID: ${{ secrets.KHENSU_APPLE_TEAM_ID }}
-          KHENSU_APP_PASSWORD: ${{ secrets.KHENSU_APPLE_APP_PASSWORD }}
+          # The same secret names as release-macos.yml (AUD-CI-003): one set
+          # to create when the certificates arrive.
+          KHENSU_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          KHENSU_APPLE_ID: ${{ secrets.APPLE_ID }}
+          KHENSU_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KHENSU_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: bash packaging/macos/build_and_package.sh
 
       - name: Core tests (universal build)

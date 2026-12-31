@@ -88,7 +88,7 @@ function Install-Pip {
     param([string]$Dest)
 
     $pyExe = Join-Path $Dest "python.exe"
-    $probe = & $pyExe -m pip --version 2>&1
+    $probe = & $pyExe -s -m pip --version 2>&1
     if ($LASTEXITCODE -eq 0) {
         Write-Host "pip already available in $Dest, skipping bootstrap."
         return
@@ -102,7 +102,7 @@ function Install-Pip {
     Get-VerifiedDownload -Url $getPipUrl -OutFile $getPipPath -PinKey "get-pip.py"
 
     Write-Host "Bootstrapping pip ..."
-    & $pyExe $getPipPath --no-warn-script-location
+    & $pyExe -s $getPipPath --no-warn-script-location
     if ($LASTEXITCODE -ne 0) {
         throw "pip bootstrap failed with exit code $LASTEXITCODE"
     }
@@ -119,23 +119,27 @@ function Install-LocalServicesBase {
     }
 
     Write-Host "Installing hash-verified local-services dependencies ..."
-    & $pyExe -m pip install --no-cache-dir --require-hashes -r $hashedRequirements
+    & $pyExe -s -m pip install --no-cache-dir --require-hashes -r $hashedRequirements
     if ($LASTEXITCODE -ne 0) { throw "hash-verified dependency install failed with exit code $LASTEXITCODE" }
 
     # Hash mode intentionally forbids editable/local project installation.
     # Dependencies are fully pinned above; install the reviewed local package
     # without resolving its floating pyproject ranges again.
     Write-Host "Installing reviewed local-services package without dependency resolution ..."
-    & $pyExe -m pip install --no-cache-dir --no-deps "$LocalServicesDir"
+    & $pyExe -s -m pip install --no-cache-dir --no-deps "$LocalServicesDir"
     if ($LASTEXITCODE -ne 0) { throw "local-services package install failed with exit code $LASTEXITCODE" }
 
-    $probe = & $pyExe -c "import fastapi, uvicorn, librosa, soundfile, khensu_services" 2>&1
+    $probe = & $pyExe -s -c "import fastapi, uvicorn, librosa, soundfile, khensu_services" 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "Post-install sanity check failed: base packages / khensu_services not importable.`n$probe"
     }
     Write-Host "Verified fastapi/uvicorn/librosa/soundfile/khensu_services import OK."
 }
 
+# Every call to the staged Python passes -s. `import site` in the ._pth also turns
+# on the builder's own %APPDATA%\Python\Python311\site-packages: pip then skips
+# what it finds there, and the runtime ships without it. PYTHONNOUSERSITE does not
+# help, because a ._pth makes Python ignore the environment.
 $LocalServicesDir = Join-Path (Split-Path $PSScriptRoot -Parent) "local-services"
 
 Get-EmbeddablePython -Version $PythonVersion -Dest $OutputDir
@@ -147,7 +151,7 @@ Install-LocalServicesBase -Dest $OutputDir -LocalServicesDir $LocalServicesDir
 # failure leaves MMC off rather than failing the runtime build.
 $midiRequirements = Join-Path $LocalServicesDir "requirements-midi-hashed.txt"
 if (Test-Path $midiRequirements) {
-    & (Join-Path $OutputDir "python.exe") -m pip install --no-cache-dir --require-hashes -r $midiRequirements
+    & (Join-Path $OutputDir "python.exe") -s -m pip install --no-cache-dir --require-hashes -r $midiRequirements
     if ($LASTEXITCODE -ne 0) { Write-Warning "python-rtmidi did not install; MMC Locate will be off." }
     else { Write-Host "Installed python-rtmidi (MMC Locate)." }
 }
@@ -161,7 +165,7 @@ if ($IncludeStems) {
     if ($LASTEXITCODE -ne 0) { throw "Reviewed stems profile installation failed with exit code $LASTEXITCODE" }
 }
 
-& $pyExe (Join-Path $LocalServicesDir "launch_service.py") --smoke
+& $pyExe -s (Join-Path $LocalServicesDir "launch_service.py") --smoke
 if ($LASTEXITCODE -ne 0) { throw "Staged runtime smoke check failed with exit code $LASTEXITCODE" }
 
 Write-Host "Build complete. Hash-verified runtime: $OutputDir"

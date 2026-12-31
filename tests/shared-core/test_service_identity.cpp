@@ -132,7 +132,7 @@ TEST_CASE("A self-verifying bridge talks to a listener that proves it holds the 
           "[ipc][identity][fix7]")
 {
     const std::string token = tokenOnDisk();
-    if (token.empty()) SKIP("no token.txt on this machine - the honest service cannot be simulated");
+    REQUIRE_FALSE(token.empty()); // tests/support/IsolatedDataDir.cpp writes one for every run
 
     GateScope gate;
     IdentityServer service(19932, true, token);

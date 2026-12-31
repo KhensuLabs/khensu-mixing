@@ -21,6 +21,27 @@ static void makeSine(std::vector<float>& buf, double freq, double amp, double fs
 
 // --- StereoAnalyzer tests ---
 
+TEST_CASE("StereoAnalyzer: a dead channel is named, a quiet or hard-panned one is not (AUD-FALSE-005)", "[stereo]")
+{
+    std::vector<float> tone, silence(48000, 0.0f), quiet;
+    makeSine(tone, 1000.0, 0.5, 48000.0, 48000);
+    makeSine(quiet, 700.0, 0.5 * 0.01, 48000.0, 48000); // 40 dB down: a real, quiet channel
+
+    auto silentChannel = [](const std::vector<float>& l, const std::vector<float>& r) {
+        StereoAnalyzer sa;
+        sa.reset();
+        const float* ptrs[] = {l.data(), r.data()};
+        sa.process(ptrs, 2, static_cast<int>(l.size()));
+        return sa.getResult().silent_channel;
+    };
+    CHECK(silentChannel(tone, silence) == AnalysisResult::StereoData::kRightSilent);
+    CHECK(silentChannel(silence, tone) == AnalysisResult::StereoData::kLeftSilent);
+    CHECK(silentChannel(tone, tone) == AnalysisResult::StereoData::kNoSilentChannel);
+    CHECK(silentChannel(tone, quiet) == AnalysisResult::StereoData::kNoSilentChannel);
+    CHECK(silentChannel(silence, silence) == AnalysisResult::StereoData::kNoSilentChannel);
+}
+
+
 TEST_CASE("StereoAnalyzer: identical L/R gives correlation of 1.0", "[stereo]")
 {
     StereoAnalyzer sa;

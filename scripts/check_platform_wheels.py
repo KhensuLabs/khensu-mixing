@@ -16,8 +16,9 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-import tomllib
 from pathlib import Path
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = ROOT / "local-services"
@@ -72,9 +73,7 @@ def marker_applies(marker: str, platform: str) -> bool:
         return False
     if "platform_machine != 'x86_64'" in m and platform.endswith("x86_64"):
         return False
-    if "platform_machine == 'arm64'" in m and not platform.endswith("arm64"):
-        return False
-    return True
+    return not ("platform_machine == 'arm64'" in m and not platform.endswith("arm64"))
 
 
 def _python_marker_applies(marker: str, cp: int) -> bool:

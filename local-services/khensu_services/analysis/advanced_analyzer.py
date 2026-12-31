@@ -15,7 +15,7 @@ from khensu_services.analysis._key import (
     safe_chroma_cqt,
 )
 from khensu_services.analysis._shared_analysis import (
-    bpm_confidence_from_beats,
+    bpm_confidence as bpm_confidence_fn,
     label_sections_from_clusters,
     quarter_note_bpm,
     tracked_tempo,
@@ -47,6 +47,11 @@ def analyze_advanced(
     to report live progress. Optional so existing callers are unaffected.
     """
     t0 = time.perf_counter()
+    # Stages 1..9 (the job adds its own tenth, router_audio). The four steps
+    # after "heaviness" report a new stage NAME under index 9, as the job's
+    # tenth stage does: the app gives up a job that shows no new stage for
+    # 120 s, and on a cold engine the learned genre model's first load ran
+    # past that with nothing reported (AUD-FEAT-001).
     _TOTAL_STAGES = 9
 
     def _report(stage: str, idx: int) -> None:
@@ -62,6 +67,10 @@ def analyze_advanced(
     y = librosa.to_mono(y_multi) if y_multi.ndim > 1 else y_multi
     sr = int(sr)
     _report("loading_audio", 1)
+
+    # The genre model loads beside the DSP stages and is joined at its own.
+    from khensu_services.analysis.learned import genre_probe
+    genre_ahead = genre_probe.start_ahead(file_path)
 
     # The ONNX key/tempo model runs once per analysis; both the beat tracker
     # (start tempo) and the key stage use its result.
@@ -97,13 +106,17 @@ def analyze_advanced(
 
     from khensu_services.analysis.extended_analyzer import analyze_symmetry
     sym_result = analyze_symmetry(y, sr)
+    _report("symmetry", 9)
 
-    g, sg = estimate_genre_and_subgenre(y, sr, session_bpm)
-    from khensu_services.analysis.learned import genre_probe
+    g, sg = estimate_genre_and_subgenre(y, sr, session_bpm, bpm_confidence)
+    _report("genre_rules", 9)
+    genre_ahead.settle(lambda n: _report(f"genre_model_loading_{n}", 9))
     if (pred := genre_probe.predict_file(file_path, personal=False)) is not None:
         # NEW-9: family + top catalog genre from the CLAP probe.
         g, sg = pred["family"], pred["genres"][0]["genre"]
+    _report("genre_model", 9)
     mood_energy = estimate_energy_and_mood(y, sr, session_bpm, key)
+    _report("mood", 9)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     return {
@@ -124,8 +137,8 @@ def analyze_advanced(
         "sections": sections,
         "pitch_notes": pitch_notes,
         "analysis_duration_ms": float(elapsed_ms),
-        "detected_genre": g,
-        "detected_subgenre": sg,
+        "detected_genre": g or None,
+        "detected_subgenre": sg or None,
         "energy": mood_energy["energy"],
         "mood": mood_energy["mood"],
         **hook_result,
@@ -184,18 +197,22 @@ def _librosa_beats(y: np.ndarray, sr: int, onnx_res=_ONNX_UNSET
     if onnx_res is _ONNX_UNSET:
         onnx_res = _onnx_key_tempo(y, sr)
 
+    # The envelope beat_track would build for itself, kept for the confidence.
+    from khensu_services.analysis.dsp_metrics import onset_strength
+    onset_env = onset_strength(y, int(sr), hop_length=512, aggregate=np.median)
     if onnx_res:
         bpm, _ = onnx_res
-        tempo, beat_frames = _lean.beat_track(y=y, sr=sr, start_bpm=bpm, units="frames")
+        tempo, beat_frames = _lean.beat_track(onset_envelope=onset_env, sr=sr, start_bpm=bpm, units="frames")
     else:
-        tempo, beat_frames = _lean.beat_track(y=y, sr=sr, units="frames")
+        tempo, beat_frames = _lean.beat_track(onset_envelope=onset_env, sr=sr, units="frames")
 
     beat_times: list[float] = librosa.frames_to_time(beat_frames, sr=sr).tolist()
     if not onnx_res:
         # Beat-fit tempo, not the quantised tempogram bin (AUDIT-015).
         bpm = tracked_tempo(tempo, beat_times)
 
-    bpm_confidence = bpm_confidence_from_beats(beat_times)
+    # AUD-FALSE-004: 0 when the beats do not stand out of the onsets (noise).
+    bpm_confidence = bpm_confidence_fn(bpm, beat_times, onset_env, beat_frames)
 
     # Meter + downbeats: librosa has no downbeat tracker, so estimate the
     # beats-per-bar from beat-synchronous accent periodicity / bar-level

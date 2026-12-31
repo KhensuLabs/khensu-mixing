@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/MixMasterEngine/StemRebalancePanel.cpp
 #include "StemRebalancePanel.h"
+#include "../../JsonSchemaKeys.h"
 #include "../shared/BackgroundStop.h"
 #include "../shared/ButtonRole.h"
 #include "../shared/RenderPaths.h"
@@ -90,7 +91,7 @@ std::map<std::string, std::string> StemRebalancePanel::stemPaths() const
     // The vocal is the current one (WF-4): the Vocal Workspace's stacked
     // edits reach the mix through this re-sum - "commit to mix".
     const juce::String edited = controller_.currentVocalStem();
-    if (edited.isNotEmpty() && out.count("vocals") != 0) out["vocals"] = edited.toStdString();
+    if (edited.isNotEmpty() && out.count("vocals") != 0) out[khensu::json_keys::params::vocals] = edited.toStdString();
     return out;
 }
 

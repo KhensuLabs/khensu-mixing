@@ -31,7 +31,7 @@ class PythonServiceManager : private juce::Thread {
     /// check is a STALE service process (old build still bound to the port):
     /// the diagnosed root cause of "Could not reach /analyze/..." panels, since
     /// its routes predate the ones this app calls (spec §0).
-    static constexpr const char* kExpectedServiceVersion = "0.2.108";
+    static constexpr const char* kExpectedServiceVersion = "0.2.122";
 
     PythonServiceManager() : juce::Thread("khensu-service-launch") {}
     ~PythonServiceManager() override
@@ -237,7 +237,7 @@ class PythonServiceManager : private juce::Thread {
     bool launchIfNeeded();    // called only from the owned worker thread
     void pumpLogsUntilExit(); // called only from the owned worker thread
     void appendLogChunk(const juce::String& chunk);
-    void writeCrashCapture();
+    void writeCrashCapture(const juce::String& how);
     void recordLaunchFailure(const juce::String& reason);
     juce::String findPythonExe() const;
     juce::File findLauncherScript() const;
@@ -274,9 +274,16 @@ class PythonServiceManager : private juce::Thread {
     std::atomic<int> launchAttempts_{0}; ///< counts canAttemptRestart() calls (for backoff)
     std::atomic<juce::int64> nextAttemptAllowedMs_{0};
 
-    mutable std::mutex logMutex_; ///< guards logLines_ + partialLine_
+    mutable std::mutex logMutex_; ///< guards logLines_ + partialLine_ + engineLog_
     std::deque<juce::String> logLines_;
     juce::String partialLine_;
+    /// AUD-CODE-001: the engine's output on disk (<data>/logs/engine-<time>.log,
+    /// one file per app run, capped, newest 5 kept). It lived only in memory,
+    /// and only its tail was saved - on a crash.
+    std::unique_ptr<juce::FileOutputStream> engineLog_;
+    juce::int64 engineLogBytes_ = 0;
+    bool engineLogTried_ = false;
+    void writeEngineLogLine(const juce::String& line); ///< logMutex_ held
 
     bool hasPythonExeOverride_ = false;
     juce::String pythonExeOverride_;

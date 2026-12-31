@@ -222,3 +222,62 @@ def test_a_song_that_fails_is_replaced_by_the_next(tmp_path, ls, monkeypatch):
     assert [c["title"] for c in manifest["clips"]][:2] == ["s0", "s2"]
     pairs = json.loads((tmp_path / "study" / "pairs.json").read_text(encoding="utf-8"))["pairs"]
     assert len(pairs) == 7 * ls.PAIRS_PER_SONG // 2
+
+
+def test_arc_ratings_import_and_score_keep_cut_inconclusive(tmp_path, ls):
+    # Build 20 songs x 8 windows model
+    songs = [f"song_{i:02d}.wav" for i in range(20)]
+    model = {
+        s: [
+            {"window_index": w, "progress_fraction": round(w / 7.0, 4), "energy_0_100": float(10 + 10 * w), "mood": "rising"}
+            for w in range(8)
+        ]
+        for s in songs
+    }
+    (tmp_path / "arc_model.json").write_text(json.dumps(model), encoding="utf-8")
+
+    # 3 listeners who track the rising arc -> verdict == "keep"
+    ratings = [
+        {"listener": f"L{k}", "song": s, "window_index": w, "energy": round(1.0 + 4.0 * w / 7.0, 2)}
+        for k in range(3) for s in songs for w in range(8)
+    ]
+    src = tmp_path / "arc_in.json"
+    src.write_text(json.dumps(ratings), encoding="utf-8")
+    stored = ls.import_arc_ratings(str(src), str(tmp_path))
+    assert stored == 3 * 20 * 8
+
+    res_keep = ls.score_arc(str(tmp_path), boots=100)
+    assert res_keep["verdict"] == "keep"
+    assert res_keep["mean_spearman"] >= 0.99
+    assert res_keep["listener_agreement"] >= 0.99
+
+    # Out-of-range energy rejected
+    bad = tmp_path / "bad_arc.json"
+    bad.write_text(json.dumps([{"listener": "L1", "song": songs[0], "window_index": 0, "energy": 6.0}]), encoding="utf-8")
+    with pytest.raises(ValueError):
+        ls.import_arc_ratings(str(bad), str(tmp_path))
+
+    # Anti-correlated listeners -> verdict == "cut"
+    inv_dir = tmp_path / "inv"
+    inv_dir.mkdir()
+    (inv_dir / "arc_model.json").write_text(json.dumps(model), encoding="utf-8")
+    inv_ratings = [
+        {"listener": f"L{k}", "song": s, "window_index": w, "energy": round(5.0 - 4.0 * w / 7.0, 2)}
+        for k in range(3) for s in songs for w in range(8)
+    ]
+    inv_src = inv_dir / "arc_in.json"
+    inv_src.write_text(json.dumps(inv_ratings), encoding="utf-8")
+    ls.import_arc_ratings(str(inv_src), str(inv_dir))
+    res_cut = ls.score_arc(str(inv_dir), boots=100)
+    assert res_cut["verdict"] == "cut"
+    assert res_cut["mean_spearman"] <= -0.99
+
+    # Too few listeners -> verdict == "inconclusive"
+    few_dir = tmp_path / "few"
+    few_dir.mkdir()
+    (few_dir / "arc_model.json").write_text(json.dumps(model), encoding="utf-8")
+    few_src = few_dir / "arc_in.json"
+    few_src.write_text(json.dumps([r for r in ratings if r["listener"] == "L0"]), encoding="utf-8")
+    ls.import_arc_ratings(str(few_src), str(few_dir))
+    res_inc = ls.score_arc(str(few_dir), boots=50)
+    assert res_inc["verdict"] == "inconclusive"

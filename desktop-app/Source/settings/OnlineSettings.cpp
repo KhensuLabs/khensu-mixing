@@ -1,5 +1,6 @@
 // desktop-app/Source/settings/OnlineSettings.cpp
 #include "OnlineSettings.h"
+#include "../JsonSchemaKeys.h"
 #include <khensu/common/CredentialProtector.h>
 #include <khensu/common/FileAcl.h>
 #include <mutex>
@@ -22,7 +23,7 @@ OnlineSettings OnlineSettings::load(const juce::File& configDir)
     const auto parsed = juce::JSON::parse(file.loadFileAsString());
     if (parsed.getDynamicObject() != nullptr) {
         s.source = Source::File;
-        const auto online = parsed["online"];
+        const auto online = parsed[khensu::json_keys::settings::online];
         if (online.isObject()) {
             auto b = [&online](const char* k, bool def) {
                 const auto v = online[k];
@@ -35,6 +36,7 @@ OnlineSettings OnlineSettings::load(const juce::File& configDir)
             s.hfHub = b("hf_hub", true);
             s.updateCheck = b("update_check", true);
             s.lanListening = b("lan_listening", false);
+            s.audioSecondListener = b("audio_second_listener", false);
             s.referenceIndex = b("reference_index", true);
         }
         // CredentialProtector::unprotect is transparent over legacy plaintext
@@ -56,67 +58,77 @@ OnlineSettings OnlineSettings::load(const juce::File& configDir)
             }
             return juce::String(plain);
         };
-        const auto ac = parsed["acoustid"];
-        if (ac.isObject()) s.acoustidApiKey = loadSecret("acoustid.api_key", ac["api_key"]);
-        const auto llm = parsed["llm"];
+        const auto ac = parsed[khensu::json_keys::settings::acoustid];
+        if (ac.isObject()) s.acoustidApiKey = loadSecret("acoustid.api_key", ac[khensu::json_keys::settings::api_key]);
+        const auto llm = parsed[khensu::json_keys::settings::llm];
         if (llm.isObject()) {
-            s.llmProvider = llm["provider"].toString();
-            s.llmModel = llm["model"].toString();
-            s.anthropicApiKey = loadSecret("llm.anthropic_api_key", llm["anthropic_api_key"]);
-            s.geminiApiKey = loadSecret("llm.gemini_api_key", llm["gemini_api_key"]);
-            s.openaiApiKey = loadSecret("llm.openai_api_key", llm["openai_api_key"]);
-            s.deepseekApiKey = loadSecret("llm.deepseek_api_key", llm["deepseek_api_key"]);
-            s.moonshotApiKey = loadSecret("llm.moonshot_api_key", llm["moonshot_api_key"]);
-            const auto share = llm["share_session_context"];
+            s.llmProvider = llm[khensu::json_keys::settings::provider].toString();
+            s.llmModel = llm[khensu::json_keys::settings::model].toString();
+            s.anthropicApiKey = loadSecret("llm.anthropic_api_key", llm[khensu::json_keys::settings::anthropic_api_key]);
+            s.geminiApiKey = loadSecret("llm.gemini_api_key", llm[khensu::json_keys::settings::gemini_api_key]);
+            s.openaiApiKey = loadSecret("llm.openai_api_key", llm[khensu::json_keys::settings::openai_api_key]);
+            s.deepseekApiKey = loadSecret("llm.deepseek_api_key", llm[khensu::json_keys::settings::deepseek_api_key]);
+            s.moonshotApiKey = loadSecret("llm.moonshot_api_key", llm[khensu::json_keys::settings::moonshot_api_key]);
+            const auto share = llm[khensu::json_keys::settings::share_session_context];
             s.llmShareSessionContext = share.isVoid() ? true : static_cast<bool>(share);
-            s.llmGgufPath = llm["gguf_path"].toString();   // CE-AG-2
-            s.llmLocalUrl = llm["local_url"].toString();
+            s.llmGgufPath = llm[khensu::json_keys::settings::gguf_path].toString();   // CE-AG-2
+            s.llmLocalUrl = llm[khensu::json_keys::settings::local_url].toString();
         }
-        const auto midi = parsed["midi"];
-        if (midi.isObject()) s.midiInputIdentifier = midi["input_identifier"].toString();
+        const auto midi = parsed[khensu::json_keys::settings::midi];
+        if (midi.isObject()) s.midiInputIdentifier = midi[khensu::json_keys::settings::input_identifier].toString();
         const auto ui = parsed["ui"];
         if (ui.isObject()) {
-            s.showSessionHealthStrip = static_cast<bool>(ui["session_health_strip"]);
-            const auto motion = ui["reduced_motion"].toString().trim().toLowerCase(); // VIS-7
+            s.showSessionHealthStrip = static_cast<bool>(ui[khensu::json_keys::settings::session_health_strip]);
+            const auto motion = ui[khensu::json_keys::settings::reduced_motion].toString().trim().toLowerCase(); // VIS-7
             if (motion == "on" || motion == "off") s.reducedMotion = motion;
-            const auto ambient = ui["ambient_backdrop"]; // LG-4
+            const auto ambient = ui[khensu::json_keys::settings::ambient_backdrop]; // LG-4
             s.ambientBackdrop = ambient.isVoid() ? true : static_cast<bool>(ambient);
         }
-        const auto rendering = parsed["rendering"];
+        const auto rendering = parsed[khensu::json_keys::settings::rendering];
         if (rendering.isObject()) {
-            const auto v = rendering["use_direct2d"];
+            const auto v = rendering[khensu::json_keys::settings::use_direct2d];
             s.useGpuRendering = v.isVoid() ? true : static_cast<bool>(v);
         }
-        const auto compute = parsed["compute"];
+        const auto compute = parsed[khensu::json_keys::settings::compute];
         if (compute.isObject()) {
-            const auto mode = compute["accelerator"].toString().trim().toLowerCase();
+            const auto mode = compute[khensu::json_keys::settings::accelerator].toString().trim().toLowerCase();
             if (mode == "auto" || mode == "cpu" || mode == "gpu") s.accelMode = mode;
         }
-        const auto listening = parsed["listening"]; // NEW-10
+        const auto listening = parsed[khensu::json_keys::settings::listening]; // NEW-10
         if (listening.isObject()) {
-            const auto id = listening["monitoring"].toString().trim().toLowerCase();
+            const auto id = listening[khensu::json_keys::settings::monitoring].toString().trim().toLowerCase();
             if (std::string(monitoring::profile(id.toStdString()).id) == id.toStdString()) s.monitoring = id;
         }
-        const auto provenance = parsed["provenance"]; // CE-DEL-2
+        const auto provenance = parsed[khensu::json_keys::settings::provenance]; // CE-DEL-2
         if (provenance.isObject()) {
-            s.provenanceCertPath = provenance["cert_path"].toString();
-            s.provenanceKeyPath = provenance["key_path"].toString();
-            s.provenanceTsaUrl = provenance["tsa_url"].toString();
+            s.provenanceCertPath = provenance[khensu::json_keys::settings::cert_path].toString();
+            s.provenanceKeyPath = provenance[khensu::json_keys::settings::key_path].toString();
+            s.provenanceTsaUrl = provenance[khensu::json_keys::settings::tsa_url].toString();
         }
-        const auto updates = parsed["updates"];
+        const auto updates = parsed[khensu::json_keys::settings::updates];
         if (updates.isObject()) {
-            s.releasesUrl = updates["releases_url"].toString();
-            s.dismissedUpdateVersion = updates["dismissed_version"].toString();
+            s.releasesUrl = updates[khensu::json_keys::settings::releases_url].toString();
+            s.dismissedUpdateVersion = updates[khensu::json_keys::settings::dismissed_version].toString();
             if (updates.hasProperty("auto_download"))
-                s.autoDownloadUpdates = static_cast<bool>(updates["auto_download"]);
+                s.autoDownloadUpdates = static_cast<bool>(updates[khensu::json_keys::settings::auto_download]);
         }
-        const auto diagnostics = parsed["diagnostics"];
-        if (diagnostics.isObject()) s.perfTraces = static_cast<bool>(diagnostics["perf_traces"]);
-        const auto backup = parsed["backup"];
+        const auto diagnostics = parsed[khensu::json_keys::settings::diagnostics];
+        if (diagnostics.isObject()) s.perfTraces = static_cast<bool>(diagnostics[khensu::json_keys::settings::perf_traces]);
+        const auto backup = parsed[khensu::json_keys::settings::backup];
         if (backup.isObject()) {
-            s.scheduledBackup = static_cast<bool>(backup["scheduled"]);
-            s.lastScheduledBackupIso = backup["last_success_iso"].toString();
+            s.scheduledBackup = static_cast<bool>(backup[khensu::json_keys::settings::scheduled]);
+            s.lastScheduledBackupIso = backup[khensu::json_keys::settings::last_success_iso].toString();
         }
+        const auto files = parsed[khensu::json_keys::settings::files]; // AUD-UI-001
+        if (files.isObject()) {
+            s.generatedFilesDir = files[khensu::json_keys::settings::generated_dir].toString();
+            s.generatedFilesBesideSource = static_cast<bool>(files[khensu::json_keys::settings::beside_source]);
+            const auto policy = files[khensu::json_keys::settings::auto_separate_stems].toString();
+            if (policy == "always" || policy == "never" || policy == "ask") s.autoSeparateStems = policy;
+        }
+        const auto daw = parsed[khensu::json_keys::settings::daw];
+        if (daw.isObject() && daw.hasProperty("autopilot_level"))
+            s.autopilotLevel = juce::jlimit(1, 4, static_cast<int>(daw[khensu::json_keys::settings::autopilot_level]));
         if (resealWanted && resealPossible) s.save(configDir);
     } else {
         // File exists but is not valid JSON: opt-out defaults are applied
@@ -175,6 +187,7 @@ juce::var OnlineSettings::toJson(bool redactSecrets, const juce::File& configDir
     online->setProperty("hf_hub", hfHub);
     online->setProperty("update_check", updateCheck);
     online->setProperty("lan_listening", lanListening);
+    online->setProperty("audio_second_listener", audioSecondListener);
     online->setProperty("reference_index", referenceIndex);
     const auto configDirPath = configDirUtf8(configDir);
     auto encodeSecret = [redactSecrets, &configDirPath](const char* slotId, const juce::String& secret) {
@@ -234,6 +247,14 @@ juce::var OnlineSettings::toJson(bool redactSecrets, const juce::File& configDir
     updates->setProperty("dismissed_version", dismissedUpdateVersion);
     updates->setProperty("auto_download", autoDownloadUpdates);
     root->setProperty("updates", juce::var(updates));
+    auto* files = new juce::DynamicObject(); // AUD-UI-001
+    files->setProperty("generated_dir", generatedFilesDir);
+    files->setProperty("beside_source", generatedFilesBesideSource);
+    files->setProperty("auto_separate_stems", autoSeparateStems);
+    root->setProperty("files", juce::var(files));
+    auto* daw = new juce::DynamicObject();
+    daw->setProperty("autopilot_level", juce::jlimit(1, 4, autopilotLevel));
+    root->setProperty("daw", juce::var(daw));
     return juce::var(root);
 }
 

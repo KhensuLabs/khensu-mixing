@@ -62,6 +62,12 @@ TEST_CASE("RecommendationCard Apply renders a renderable finding, else says Mark
 
     CHECK(hasRenderableChain(eq));
     CHECK_FALSE(hasRenderableChain(advice));
+    // A loudness finding with no true-peak headroom carries the gain it
+    // would want, not a boost to render: advice only.
+    Recommendation noHeadroom;
+    noHeadroom.id = "lufs_too_quiet_x";
+    noHeadroom.suggested_parameters = {{"desired_gain_db", 3.0f}};
+    CHECK_FALSE(hasRenderableChain(noHeadroom));
     REQUIRE(buildRecommendationChain(eq).size() == 1);
     CHECK(buildRecommendationChain(eq)[0].effect == "PeakFilter");
 

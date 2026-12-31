@@ -3,6 +3,101 @@
 Notable changes, newest first. The service API version (`SERVICE_VERSION`)
 moves separately.
 
+## Planned - in no version yet
+
+Plans added on 2026-12-18. Nothing here is built unless [TODO.md](TODO.md) says
+so; an item moves into a version's section when it ships.
+
+- **Models (1.3):** RoFormer separation as the default, FCPE or RMVPE vocal
+  pitch, MuQ and CLAP embeddings, auraloss, ViSQOL and fadtk.
+- **Albums, EPs and LPs (1.4):** set scores, song order as advice and not
+  rules, singles and optional lyric files.
+- **Production workflow (1.5):** what the review of the mixing skills and of
+  real FL Studio projects showed the app should do.
+
+## 1.0.9 - 2026-12-30 - fixes you can see working
+
+### New features
+
+- **Fix cards:** every fix gets a card with the value before, after and the
+  target, its side effects, the processing used, Hear A/B and Undo. A finding
+  the check still raises reopens its issue.
+- **DAW bridges:** Khensu reads and sets the mixer, routing and plug-in
+  parameters of FL Studio (a controller script over loopMIDI) and Reaper (its
+  Web Interface), and can drive a plug-in window as a last resort.
+- **Autopilot:** four levels, from suggestions to a full DAW clean-up. The
+  level in Settings is the limit for the app and for agents; a plan is shown
+  before it is applied and one Undo takes it back.
+- **Restore a backup:** Settings > Data backs up and restores the database, and
+  keeps the one it replaces. A new install backs up daily.
+- An optional second listener (Gemini, off by default) comments on a short clip.
+- **Remove Reverb (experimental):** a card on the Vocal screen takes reverb off a
+  vocal by the amount you choose, with an optional model.
+- **Reference set:** says whether a mix sits inside or outside your references.
+
+### UX / UI
+
+- **Update notice:** shows the version you have, the new one and what changed
+  by kind of work, then Skip, Later or Install now.
+- **Update download:** a glass progress bar with the size, the connection's
+  speed and the time left; Install and restart finishes the job.
+- **First-run setup:** one clear choice per step, and a step for what may leave
+  your computer; the first update check waits for your answer.
+- A Liquid Glass pass over panels, motion and icons, a roomier Mix / Master
+  EQ, cover art at Intake and Export, and an Export screen that fits 900 px.
+- After a fix the tiles, meters and warnings show the fixed version's numbers,
+  and the original's are named as such.
+
+### ML models & analysis
+
+- Tuning, tempo and genre are withheld for audio that has no pitch or beat;
+  silent and too-short files get one clear finding; a dead channel is named.
+- Tonal tilt is measured at the same resolution at every sample rate.
+- Fixing a "too quiet" finding no longer raises later loudness targets, and
+  master fixes keep to the 4 dB guard rails.
+- Dark Pop joins the genre list.
+- RoFormer stem separation, with models pinned by hash, is an optional choice.
+
+### Plug-in & DAW
+
+- State stays in sync between the plug-in formats, hosted plug-in edits
+  survive a host that saves off its main thread, and automation re-arms when
+  the timeline loops.
+- Fix automation reaches the DAW in a way Touch and Latch recording accept.
+- Mix Hub removes the state files of hosts that have closed.
+- A status chip in the plug-in says what works without the app and opens it.
+
+### Performance
+
+- Full results for a new 3:44 song in 54 to 74 s (119 to 178 s before): the
+  follow-up checks run beside the deep pass and stem separation comes last.
+- Separation and renders run in their own processes, so the engine keeps
+  answering while they work.
+
+### Bug fixes
+
+- The first analysis after a launch is no longer lost to a slow start, and a
+  busy engine is shown as busy, not as stopped.
+- Stems and renders go to Khensu's data folder, not into the song's folder.
+- Deleting a session deletes its fix records; an intake queue entry keeps its
+  own status after a reorder; a crash when a MIDI device is removed is fixed.
+
+### Security & privacy
+
+- An update installs only when you choose it, only from GitHub and only when
+  it matches the published SHA-256; while a DAW has the plug-in open it installs
+  nothing, so the app and the plug-in stay on one version.
+- A normal run keeps a log on your computer, and an engine crash records how
+  the engine ended.
+
+### Known limits
+
+- The FL Studio and Reaper bridges and the plug-in's status chip pass their
+  tests but have not been checked in a live DAW session yet.
+- Remove Reverb and RoFormer separation have not been checked by ear on real
+  songs yet.
+- The installer is not signed, so Windows SmartScreen warns about it.
+
 ## 1.0.8 - 2026-11-30 - the studio instrument look
 
 - A darker, deeper studio look: recessed display wells behind every chart,
@@ -22,7 +117,7 @@ moves separately.
 
 ## 1.0.7 - 2026-11-30 - a plug-in hardened for release
 
-- The Copilot plug-in after a full release audit (docs/opus audit.md, 56
+- The Copilot plug-in after a full release audit (the Opus audit, now in git history, 56
   findings, all fixed or narrowed): a project or preset can no longer make
   it load an arbitrary plug-in file or open a network path; corrupt or
   hostile saved state is refused before parsing; a plug-in that crashed

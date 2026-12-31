@@ -142,7 +142,7 @@ TEST_CASE("Recurring issues panel: one row per result, clicking opens that sessi
 TEST_CASE("Recurring issues panel: measures each listed file once and reads its findings", "[auto5][intake][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19461);
+    FakeApplyChainServer server;
     const auto dir = freshDir("khensu_auto5_recurring");
     const auto a = dir.getChildFile("a.wav");
     const auto b = dir.getChildFile("b.wav");
@@ -239,7 +239,7 @@ TEST_CASE("Service diagnostics text: memory, queues, security, cache, registry, 
         "budget_bytes": 536870912, "hits": 5, "misses": 1, "puts": 3, "evictions": 0, "analyzers": []})"))
               .contains("12 results, 2.0 MB"));
     CHECK(sd::registryLine(juce::JSON::parse(R"({"schema": 1, "models": {
-        "a": {"license": "MIT"}, "b": {"license": "MIT"}, "c": {}}})")) == "Model registry: 3 models (MIT 2, licence not stated 1)");
+        "a": {"license": "MIT"}, "b": {"license": "MIT"}, "c": {}}})")) == "Model registry: 3 models (MIT 2, license not stated 1)");
     CHECK(sd::genreExamplesLine(juce::JSON::parse(R"({"examples": 5, "genres": {"rock": 2, "metal": 3}})")) ==
           "Your genre examples: 5 (metal 3, rock 2)");
     CHECK(sd::genreExamplesLine(juce::JSON::parse(R"({"examples": 0, "genres": {}})")).startsWith("No genre"));
@@ -248,7 +248,7 @@ TEST_CASE("Service diagnostics text: memory, queues, security, cache, registry, 
 TEST_CASE("Settings: the service diagnostics reach the Data section", "[auto4][settings][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19462);
+    FakeApplyChainServer server;
     server.setResponse("GET /diagnostics/memory",
                        {200, R"({"rss_bytes": 1048576, "result_cache_bytes": 0, "result_cache_budget_bytes": 1,
                                  "decoded_audio_bytes": 0, "decoded_audio_budget_bytes": 1, "decoded_audio_entries": 0,
@@ -283,7 +283,7 @@ TEST_CASE("Settings: the service diagnostics reach the Data section", "[auto4][s
 TEST_CASE("Settings: the theme picker applies the theme live and keeps it", "[bug6][settings]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19463);
+    FakeApplyChainServer server;
     const auto dir = freshDir("khensu_bug6_theme");
     FakeAppController controller(server.baseUrl());
     const auto before = khensu::KhensuTheme::currentTheme();
@@ -322,7 +322,7 @@ TEST_CASE("Settings: the theme picker applies the theme live and keeps it", "[bu
 TEST_CASE("AI Detection: the quick scan reuses the analysis' fast pass and offers Re-scan", "[auto1][screens][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19464);
+    FakeApplyChainServer server;
     server.setResponse("POST /analyze/artifacts_scan",
                        {200, R"({"duration_sec": 30.0, "findings": [
                             {"kind": "clipping", "summary": "Clipped peaks", "evidence": "y",

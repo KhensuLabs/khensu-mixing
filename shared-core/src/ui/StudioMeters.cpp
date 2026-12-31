@@ -195,8 +195,11 @@ void LoudnessMeter::paint(juce::Graphics& g)
         fillSegmentedBar(g, track, meter::proportion(display, minLufs_, maxLufs_), lowSplit, highSplit,
                          ink(studio::neutralFill()), ink(Palette::accentTeal), ink(Palette::statusWarn), false);
         if (hold && mHold_.value > minLufs_) {
-            g.setColour(Palette::textPrimary.withAlpha(0.8f));
-            g.fillRect(toX(mHold_.value) - 1.0f, track.getY(), 2.0f, track.getHeight());
+            const float hx = toX(mHold_.value);
+            g.setColour(Palette::accentTeal.withAlpha(0.32f));
+            g.fillRect(hx - 2.5f, track.getY(), 5.0f, track.getHeight());
+            g.setColour(Palette::textPrimary.withAlpha(0.92f));
+            g.fillRect(hx - 1.0f, track.getY(), 2.0f, track.getHeight());
         }
         g.setColour(Palette::textPrimary);
         g.setFont(numberFont(studio::kBodySize));
@@ -216,15 +219,29 @@ void LoudnessMeter::paint(juce::Graphics& g)
     if (historyCount_ >= 2 && !isStopped()) {
         juce::Path ribbon;
         const float yTop = barsArea.getY(), yBot = barsArea.getBottom();
+        float firstX = trackX, lastX = trackX;
         for (size_t i = 0; i < historyCount_; ++i) {
             const size_t idx = (historyHead_ + kHistorySize - historyCount_ + i) % kHistorySize;
             const float rx = trackX + trackW * static_cast<float>(i) / static_cast<float>(kHistorySize - 1);
             const float ry = yBot - (yBot - yTop) * meter::proportion(stHistory_[idx], minLufs_, maxLufs_);
-            if (i == 0) ribbon.startNewSubPath(rx, ry);
-            else ribbon.lineTo(rx, ry);
+            if (i == 0) {
+                firstX = rx;
+                ribbon.startNewSubPath(rx, ry);
+            } else {
+                ribbon.lineTo(rx, ry);
+            }
+            lastX = rx;
         }
-        g.setColour(Palette::accentTeal.withAlpha(0.32f));
-        g.strokePath(ribbon, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        juce::Path ribbonFill = ribbon;
+        ribbonFill.lineTo(lastX, yBot);
+        ribbonFill.lineTo(firstX, yBot);
+        ribbonFill.closeSubPath();
+        juce::ColourGradient areaGrad(Palette::accentTeal.withAlpha(0.16f), trackX, yTop,
+                                      Palette::accentTeal.withAlpha(0.0f), trackX, yBot, false);
+        g.setGradientFill(areaGrad);
+        g.fillPath(ribbonFill);
+        g.setColour(Palette::accentTeal.withAlpha(0.45f));
+        g.strokePath(ribbon, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
     auto rows = barsArea;

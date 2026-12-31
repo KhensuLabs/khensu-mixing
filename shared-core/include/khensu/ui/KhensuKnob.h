@@ -45,7 +45,7 @@ class KhensuKnobLookAndFeel final : public juce::LookAndFeel_V4 {
     PaletteListener paletteListener_{[this] { applyPalette(); }};
 };
 
-class KhensuKnob : public juce::Slider {
+class KhensuKnob : public juce::Slider, private juce::Timer {
   public:
     enum class Style { Rotary, LinearHorizontal, LinearVertical };
     /// What the value means, for the compact readout and for parsing typed
@@ -113,8 +113,15 @@ class KhensuKnob : public juce::Slider {
     /// Test seam: a drag of (dx, dy) pixels from the current value, with or
     /// without Shift; returns the new value.
     double simulateDragForTest(float dx, float dy, bool fine);
+    /// One wheel notch inside a burst's single host gesture. Public for the
+    /// plugin's controls and deterministic UI coverage.
+    void applyWheelStep(double proportionStep);
+    void endWheelGesture();
+    bool isWheelGestureOpen() const noexcept { return wheelGesture_ != nullptr; }
+    static constexpr int kWheelIdleMs = 250;
 
   private:
+    void timerCallback() override;
     void applyDragDelta(float dx, float dy, bool fine);
     void updatePopupMode();
     juce::Rectangle<int> valueEditorBounds() const;
@@ -129,6 +136,7 @@ class KhensuKnob : public juce::Slider {
     double dragProportion_ = 0.0;
     bool customDrag_ = false;
     bool resetClick_ = false; ///< this press was an Alt-click reset: no drag follows
+    std::unique_ptr<juce::Slider::ScopedDragNotification> wheelGesture_;
     Unit unit_ = Unit::None;
     std::unique_ptr<juce::TextEditor> valueEditor_;
     void applyValueEditorColours();

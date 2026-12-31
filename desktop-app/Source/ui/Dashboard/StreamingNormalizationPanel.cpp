@@ -59,7 +59,7 @@ void StreamingNormalizationPanel::runAnalysis()
         [path] {
             juce::DynamicObject::Ptr body = new juce::DynamicObject();
             body->setProperty("file_path", path);
-            return ipc::HttpServiceBridge{}.postAnalyzeJson("/analyze/streaming_normalization", juce::var(body.get()));
+            return ipc::HttpServiceBridge{}.postAnalyzeJson(khensu::api::routes::post_analyze_streaming_normalization.path, juce::var(body.get()));
         },
         [](StreamingNormalizationPanel& self, const juce::var& v) -> juce::String {
             self.controller_.analysis().recordScanResult("streaming_normalization", v); // WF-14

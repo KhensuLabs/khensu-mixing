@@ -70,13 +70,38 @@ bool AnalysisService::hasAnalysis() const noexcept { return controller_ && contr
 const AnalysisResult& AnalysisService::currentAnalysis() const noexcept
 {
     jassert(controller_ != nullptr);
+    return displayed_ ? *displayed_ : controller_->currentResult();
+}
+
+const AnalysisResult& AnalysisService::sessionAnalysis() const noexcept
+{
+    jassert(controller_ != nullptr);
     return controller_->currentResult();
+}
+
+bool AnalysisService::refreshDisplayed()
+{
+    const auto it = verifiedPath_.isEmpty() ? versionAnalyses_.end() : versionAnalyses_.find(verifiedPath_);
+    if (it == versionAnalyses_.end() || !hasAnalysis()) {
+        const bool had = displayed_.has_value();
+        displayed_.reset();
+        return had;
+    }
+    displayed_ = fix_verification::displayedResult(controller_->currentResult(), it->second,
+                                                   verifiedPath_.toStdString());
+    return true;
+}
+
+void AnalysisService::publishDisplayedIfChanged()
+{
+    if (refreshDisplayed() && hasAnalysis()) analysisModel_.setResult(currentAnalysis());
 }
 
 void AnalysisService::setStemMaskingResult(const MaskingSummary& masking)
 {
     if (!hasAnalysis()) return;
     controller_->updateMasking(masking);
+    refreshDisplayed();
     analysisModel_.setResult(currentAnalysis());
 }
 
@@ -130,6 +155,7 @@ void AnalysisService::reanalyzeIfServiceRecovered()
         if (check != nullptr && check->inputsFailed != 0 && verificationRetried_.insert(verifiedPath_).second) {
             const juce::String path = verifiedPath_; // verifyRender() clears verifiedPath_
             verifications_.erase(path);
+            versionAnalyses_.erase(path);
             verifyRender(path);
         }
     }
@@ -143,7 +169,7 @@ bool AnalysisService::rerunIfEngineInputsUnanswered()
 {
     if (analysisInFlight_ || !sessions_.hasSession()) return false;
     if (resultsGate_ != ResultsGate::Open || !hasAnalysis()) return false;
-    const auto unanswered = currentAnalysis().inputs_failed;
+    const auto unanswered = sessionAnalysis().inputs_failed;
     if (unanswered == 0 || recoveryReruns_ >= kMaxRecoveryReruns) return false;
     // After the first, only when the engine came up again since the last
     // one: a busy engine that is still Running answers no better now.
@@ -173,12 +199,12 @@ void AnalysisService::setEngineStatus(PythonStatus status)
 
 DeepPassState AnalysisService::deepPassState() const
 {
-    if (hasAnalysis() && currentAnalysis().has_python_analysis()) return DeepPassState::Complete;
+    if (hasAnalysis() && sessionAnalysis().has_python_analysis()) return DeepPassState::Complete;
     if (sessions_.state().session && !sessions_.state().session->target.run_deep_analysis)
         return DeepPassState::Off;
     if (deepSkippedByUser_) return DeepPassState::SkippedByUser;
     if (deepFailedThisRun_) return DeepPassState::Failed;
-    if (hasAnalysis() && (currentAnalysis().inputs_failed & analysis_inputs::kDeep) != 0)
+    if (hasAnalysis() && (sessionAnalysis().inputs_failed & analysis_inputs::kDeep) != 0)
         return DeepPassState::EngineUnavailable;
     return DeepPassState::Failed;
 }
@@ -212,6 +238,11 @@ void AnalysisService::startAnalysis(bool forceRerun, bool inPlace)
     }
     analysisInFlight_ = true;
     upgradeInFlight_ = inPlace;
+    // AUD-CODE-001: when it began, so the log gives every pass a duration.
+    analysisStartedMs_ = juce::Time::getMillisecondCounter();
+    juce::Logger::writeToLog(juce::String("Analysis: started") + (inPlace ? " (in-place re-run)" : "")
+                             + (forceRerun ? " (forced)" : "") + " - "
+                             + juce::String(static_cast<int>(sessions_.state().session->files.size())) + " file(s)");
     deepFailedThisRun_ = false;
     deepSkippedByUser_ = false;
     provisionalShownThisRun_ = false;
@@ -304,6 +335,8 @@ void AnalysisService::handleUpdate(const std::string& sessionId, const std::stri
     // A new analysis of the original is a new baseline: earlier checks of
     // renders compared against the old one (FEAT-1). The owner asks for the
     // current version's check again.
+    versionAnalyses_.clear();
+    displayed_.reset();
     if (!verifications_.empty() || verifiedPath_.isNotEmpty()) {
         verifications_.clear();
         verifiedPath_.clear();
@@ -345,6 +378,18 @@ void AnalysisService::handleStage(const std::string& stage, int idx, int total)
 
 void AnalysisService::setResultsGate(ResultsGate gate)
 {
+    if (gate != resultsGate_ && (gate == ResultsGate::Open || gate == ResultsGate::Failed || gate == ResultsGate::Cancelled)
+        && analysisStartedMs_ != 0) {
+        const double seconds = (juce::Time::getMillisecondCounter() - analysisStartedMs_) / 1000.0;
+        juce::Logger::writeToLog(juce::String("Analysis: ")
+                                 + (gate == ResultsGate::Open ? "results ready" : gate == ResultsGate::Failed ? "failed" : "cancelled")
+                                 + " after " + juce::String(seconds, 1) + " s"
+                                 + (gate == ResultsGate::Open && hasAnalysis()
+                                        ? " - " + juce::String(static_cast<int>(sessionAnalysis().recommendations.size()))
+                                              + " finding(s), deep pass " + (sessionAnalysis().has_python_analysis() ? "included" : "not included")
+                                        : juce::String()));
+        analysisStartedMs_ = 0;
+    }
     resultsGate_ = gate;
     if (onGateChanged) onGateChanged(gate);
 }
@@ -391,6 +436,7 @@ void AnalysisService::verifyRender(const juce::String& renderPath)
         const bool changed = verifiedPath_.isNotEmpty() || verifyingPath_.isNotEmpty();
         verifiedPath_.clear();
         verifyingPath_.clear();
+        publishDisplayedIfChanged(); // back to the original's own measurements
         if (changed) notifyVerification();
         return;
     }
@@ -398,6 +444,7 @@ void AnalysisService::verifyRender(const juce::String& renderPath)
         if (verifyingPath_.isNotEmpty() && verifyController_) verifyController_->clear();
         verifyingPath_.clear();
         verifiedPath_ = renderPath;
+        publishDisplayedIfChanged(); // this version's measurements, kept from its check
         notifyVerification();
         return;
     }
@@ -410,8 +457,13 @@ void AnalysisService::verifyRender(const juce::String& renderPath)
     copy.files.resize(1);
     copy.files.front().path = renderPath.toStdString();
     verifyController_->setReferenceFilePath(controller_ ? controller_->referenceFilePath() : std::string{});
+    // Same targets as the original: its detected blend, or none if it had none.
+    verifyController_->setTargetBlend(sessionAnalysis().genre_blend);
     verifyingPath_ = renderPath;
     verifiedPath_.clear();
+    // Until the check lands the screens show the original's measurements,
+    // and say so (measurementSource()).
+    publishDisplayedIfChanged();
     notifyVerification();
     if (onVerificationStatus) onVerificationStatus(TRANS("Checking the fix..."), true);
     verifyController_->analyzeSession(
@@ -425,15 +477,20 @@ void AnalysisService::handleVerification(juce::String renderPath, const Analysis
 {
     if (r.is_partial || renderPath != verifyingPath_) return;
     verifyingPath_.clear();
+    juce::Logger::writeToLog("Fix check: " + juce::File(renderPath).getFileName()
+                             + (r.analysis_failed ? " could not be analysed" : " analysed")); // AUD-CODE-001
     if (r.analysis_failed || !hasAnalysis()) {
         if (onVerificationStatus) onVerificationStatus(TRANS("Could not check the fix"), false);
         notifyVerification();
         return;
     }
-    auto result = fix_verification::compare(currentAnalysis(), r, renderPath.toStdString());
+    auto result = fix_verification::compare(sessionAnalysis(), r, renderPath.toStdString());
     const juce::String summary(fix_verification::summary(result));
     verifications_[renderPath] = std::move(result);
+    versionAnalyses_[renderPath] = r;
     verifiedPath_ = renderPath;
+    // AUD-FALSE-002: the tiles, meters and warnings now describe this version.
+    publishDisplayedIfChanged();
     if (onVerificationStatus) onVerificationStatus(TRANS("Fix checked:") + " " + summary, false);
     notifyVerification();
 }
@@ -472,6 +529,7 @@ void AnalysisService::refreshReferenceComparison(const juce::String& path)
     if (!hasAnalysis() || session == nullptr || session->files.empty()) return;
     if (path.isEmpty()) {
         controller_->updateReferenceDeltas(std::nullopt);
+        refreshDisplayed();
         analysisModel_.setResult(currentAnalysis());
         return;
     }
@@ -490,6 +548,7 @@ void AnalysisService::refreshReferenceComparison(const juce::String& path)
             if (s->getReferenceTrack().toStdString() != reference || !s->hasAnalysis()) return;
             if (result.is_err()) return; // the Compare card reports its own errors
             s->controller_->updateReferenceDeltas(result.value());
+            s->refreshDisplayed();
             s->analysisModel_.setResult(s->currentAnalysis());
         });
     });
@@ -545,6 +604,8 @@ void AnalysisService::resetForSession()
     scanResults_ = nullptr; // WF-14: the previous session's follow-up scans
     analysisInFlight_ = false;
     if (verifyController_) verifyController_->clear();
+    versionAnalyses_.clear();
+    displayed_.reset();
     verifications_.clear();
     verifiedPath_.clear();
     verifyingPath_.clear();

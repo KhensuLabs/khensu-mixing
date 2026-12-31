@@ -13,10 +13,11 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from typing import Any, Callable
 
 from fastapi import APIRouter
+from khensu_services.common.memory_gate import GatedThreadPoolExecutor
 
 from khensu_services.analysis.analyzer_responses import (
     GenreContextResponse, QuickStatsResponse, SignalIntegrityResponse,
@@ -61,7 +62,7 @@ class _IntakeCancelled(Exception):
 
 
 # AID-15: the five independent stages used to run on a fresh
-# ThreadPoolExecutor(4) per intake job, on top of the dsp_executor worker the
+# 4-worker pool per intake job, on top of the dsp_executor worker the
 # job already held - 3 admitted jobs meant up to 12 heavy decode/STFT threads
 # (~680 MiB each on a 3-minute track). One process-wide, bounded pool now
 # serves every job's stage fan-out, so the heavy-thread total stays at
@@ -69,16 +70,16 @@ class _IntakeCancelled(Exception):
 # dsp_executor itself could deadlock: the job holds a dsp worker while it waits
 # on its stages.)
 _STAGE_WORKERS = 4
-_stage_pool: ThreadPoolExecutor | None = None
+_stage_pool: GatedThreadPoolExecutor | None = None
 _stage_pool_lock = threading.Lock()
 
 
-def _intake_stage_pool() -> ThreadPoolExecutor:
+def _intake_stage_pool() -> GatedThreadPoolExecutor:
     global _stage_pool
     with _stage_pool_lock:
         if _stage_pool is None:
-            _stage_pool = ThreadPoolExecutor(max_workers=_STAGE_WORKERS,
-                                             thread_name_prefix="intake-stage")
+            _stage_pool = GatedThreadPoolExecutor(max_workers=_STAGE_WORKERS,
+                                                  thread_name_prefix="intake-stage")
         return _stage_pool
 
 

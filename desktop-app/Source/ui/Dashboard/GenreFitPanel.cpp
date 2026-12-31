@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Dashboard/GenreFitPanel.cpp
 #include "GenreFitPanel.h"
+#include "../../JsonSchemaKeys.h"
 #include "../shared/KhensuTheme.h"
 #include "../../BundledResources.h"
 
@@ -33,7 +34,7 @@ std::vector<GenreFitPanel::Row> GenreFitPanel::rowsFor(const juce::var& stats, c
 {
     std::vector<Row> out;
     tracks = 0;
-    const auto g = stats["genres"][juce::Identifier(genreId.isEmpty() ? juce::String("-") : genreId)];
+    const auto g = stats[khensu::json_keys::api_dyn::genres][juce::Identifier(genreId.isEmpty() ? juce::String("-") : genreId)];
     if (!g.isObject()) return out;
     tracks = (int)g["n"];
     const bool analysed = r.loudness.lufs_integrated > -90.0f;
@@ -59,9 +60,9 @@ std::vector<GenreFitPanel::Row> GenreFitPanel::rowsFor(const juce::var& stats, c
         Row row;
         row.label = juce::translate(s.label);
         row.unit = s.unit;
-        row.p10 = (double)m["p10"];
-        row.median = (double)m["median"];
-        row.p90 = (double)m["p90"];
+        row.p10 = (double)m[khensu::json_keys::api_dyn::p10];
+        row.median = (double)m[khensu::json_keys::api_dyn::median];
+        row.p90 = (double)m[khensu::json_keys::api_dyn::p90];
         row.value = s.value;
         out.push_back(row);
     }

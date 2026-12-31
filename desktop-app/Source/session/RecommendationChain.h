@@ -1,5 +1,6 @@
 // desktop-app/Source/session/RecommendationChain.h
 #pragma once
+#include <juce_core/juce_core.h>
 #include <khensu/ipc/HttpServiceBridge.h>
 #include <khensu/mixerchain/RecommendationDspMapper.h>
 #include <khensu/recommendations/Recommendation.h>
@@ -13,8 +14,9 @@ namespace khensu {
 /// eq_makeup_gain_db (EQ-FIT: minus the EQ's predicted loudness change) joins
 /// the chain's Gain. For a Master `target` the static EQ keeps the master
 /// guard rails (mixerchain::kMasterEqMaxGainDb / kMasterEqMaxQ) and its
-/// make-up shrinks with the capped gain. Nothing in a desktop session says
-/// mix or master yet, so every desktop caller passes the default (Mix).
+/// make-up shrinks with the capped gain. A desktop caller passes
+/// IRenders::fixTarget() - the session's (AUD-WIRE-001): before, every one
+/// took the Mix default, so a finished stereo file got shelves of 12-15 dB.
 std::vector<ipc::HttpServiceBridge::EffectSpec> buildRecommendationChain(
     const Recommendation& rec, mixerchain::FixTarget target = mixerchain::FixTarget::Mix);
 
@@ -22,6 +24,10 @@ std::vector<ipc::HttpServiceBridge::EffectSpec> buildRecommendationChain(
 /// every gain / drive / boost in dB scales toward 0, a compressor ratio and a
 /// stereo width toward 1 (no change); levels (thresholds) and frequencies stay.
 Recommendation scaledRecommendation(const Recommendation& rec, float amount);
+
+/// The chain in a few words, for the fix's result card (AUD-UX-002):
+/// "Low shelf 120 Hz +2.0 dB, Limiter at -1.0 dB".
+juce::String describeChain(const std::vector<ipc::HttpServiceBridge::EffectSpec>& chain);
 
 /// T3-A: whether the over_compressed finding renders its upward expander
 /// (UpwardExpander, from upexp_threshold_db / upexp_ratio) instead of its

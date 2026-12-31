@@ -37,6 +37,16 @@ bool ModalCardHost::anyModalShowing()
     return false;
 }
 
+void ModalCardHost::dismissAll()
+{
+    // dismiss() usually removes the host: work from safe copies.
+    std::vector<juce::Component::SafePointer<ModalCardHost>> showing;
+    for (auto* host : liveHosts())
+        if (host != nullptr && host->isShowing()) showing.emplace_back(host);
+    for (auto& host : showing)
+        if (auto* h = host.getComponent()) h->dismiss();
+}
+
 bool ModalCardHost::swallowsUnhandledKey(const juce::KeyPress& key) noexcept
 {
     // Tab must fall through: JUCE's peer only moves focus for a Tab nobody

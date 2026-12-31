@@ -22,9 +22,10 @@ class SettingsScreen final : public juce::Component, private juce::Timer, privat
     ~SettingsScreen() override;
     void paint(juce::Graphics& g) override;
     void resized() override;
+    /// Shows settings.json again after something else changed it (first-run setup).
+    void loadFromDisk();
 
   private:
-    void loadFromDisk();
     void writeToDisk();
     void syncEnabledState();
     void updateModelRegistryLabel();
@@ -68,11 +69,17 @@ class SettingsScreen final : public juce::Component, private juce::Timer, privat
     juce::ToggleButton updateCheck_{TRANS("Check for new versions when Khensu opens (never downloads by itself)")};
     // SHIP-4: ask GitHub now, past the hourly throttle; the answer lands in the notice bar.
     juce::TextButton checkUpdatesNowButton_{TRANS("Check now")};
-    juce::ToggleButton autoUpdate_{TRANS("Download updates automatically and install them when Khensu restarts")};
-    // CE-COL-3 (opt-in, default off) and CE-COL-4.
+    // CE-COL-3 (opt-in, default off), DAW Phase 2 (opt-in, default off), and CE-COL-4.
     juce::ToggleButton lanListening_{
         TRANS("LAN listening room (opt-in: shares chosen versions with devices on your network)")};
+    juce::ToggleButton audioSecondListener_{
+        TRANS("Gemini second listener (opt-in: uploads <=30 s clip for advisory listening notes)")};
     juce::ToggleButton referenceIndex_{TRANS("Shared reference-profile index")};
+    // DAW Phase 4: Autopilot level selector (1=Suggest .. 4=Full DAW clean-up).
+    juce::Label autopilotLabel_{{}, TRANS("DAW Autopilot level")};
+    juce::ComboBox autopilotCombo_;
+    // AUD-DAW-001: the level above is the limit the engine enforces for
+    // everyone, the khensu-mcp tools included.
     juce::Label keyLabel_{{}, TRANS("AcoustID API key")};
     juce::TextEditor keyField_;
     juce::Label restartNote_;
@@ -152,11 +159,25 @@ class SettingsScreen final : public juce::Component, private juce::Timer, privat
     void applyRenderingEnginePreference();
 #endif
 
-    // Automatic daily database backup (audit DATA-02). Opt-in; the copy runs
+    // Database backup and restore (audit DATA-02, AUD-DB-002); the daily copy runs
     // in AppController at launch/hourly when >= 24 h have passed.
     juce::Label backupSectionLabel_{{}, TRANS("Data")};
     juce::ToggleButton scheduledBackupToggle_{TRANS("Back up the database automatically (daily)")};
+    juce::TextButton backupNowButton_{TRANS("Back up now...")};
+    juce::TextButton restoreButton_{TRANS("Restore...")};
     juce::Label backupNote_;
+
+    // AUD-UI-001: where generated audio goes, and whether opening a song
+    // separates its stems.
+    juce::Label filesLabel_{{}, TRANS("Stems, renders and previews are saved")};
+    juce::ComboBox filesWhereCombo_;
+    juce::TextButton filesChooseButton_{TRANS("Choose folder...")};
+    juce::TextButton filesShowButton_{TRANS("Show folder")};
+    juce::Label filesPathLabel_;
+    juce::Label stemsPolicyLabel_{{}, TRANS("When a song opens")};
+    juce::ComboBox stemsPolicyCombo_;
+    std::unique_ptr<juce::FileChooser> filesChooser_;
+    void refreshFilesRow();
 
     // Undelivered-events diagnostics (audit ARCH-03): surfaces the outbox
     // backlog that is otherwise invisible until events silently pile up.

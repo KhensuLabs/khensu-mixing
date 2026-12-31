@@ -1,10 +1,11 @@
 // desktop-app/Source/ui/shared/IssueQueuePanel.h
 // The one issue queue (CON-1): every finding of the session with Fix, Mark
-// done, Dismiss and - once a fixed version exists - what the check of that
-// version found (FEAT-1). Open issues first, most severe first; settled ones
+// done, Dismiss and - once a fixed version exists - its result card: before,
+// after, target, side effects, the file, Hear A/B and Undo (AUD-UX-002, from
+// the check of that version, FEAT-1). Open issues first, most severe first; settled ones
 // (done, dismissed, resolved) below. The header carries the open count, the
 // mix milestone the session is on (the Assistant screen's Milestones,
-// moved here) and the latest check with "Check again".
+// moved here) and a line on the latest check.
 //
 // UI-1: above the list, the hero spectrum (HeroSpectrumView) draws every
 // finding where it lives; clicking a mark selects its row and selecting a
@@ -26,6 +27,7 @@
 #include <vector>
 #include "../../services/IIssues.h"
 #include "FixDifferenceView.h"
+#include "FixResultCard.h"
 #include "HeroSpectrumView.h"
 #include "KhensuTheme.h" // ThemeListener
 #include "ListenerHandle.h"
@@ -73,6 +75,8 @@ class IssueQueuePanel final : public PanelCard, private juce::AsyncUpdater {
     HeroSpectrumView& heroForTesting() noexcept { return hero_; }
     /// The fix amount (0..1) the issue's row is set to.
     float amountFor(const std::string& key) const;
+    /// The result shown for an issue whose fix is in the current version.
+    const fix_card::Model* resultForTesting(const std::string& key) const;
     void setAmountForTesting(const std::string& key, float amount) { amounts_[key] = amount; }
 
   private:
@@ -92,6 +96,15 @@ class IssueQueuePanel final : public PanelCard, private juce::AsyncUpdater {
     void updatePreviewCurve();
     void moveSelection(int delta);
     Row* rowFor(const std::string& key) const;
+    void scrollTo(const juce::Component& row);
+    // ---- AUD-UX-002: the fix result card's actions ----
+    void toggleAb();
+    void undoFix();
+    void toggleDifference();
+    bool hasFixCard_ = false;     ///< a fix in the current version has its card
+    bool showDifference_ = false; ///< the open card shows the difference charts
+    juce::String resultFor_;      ///< the version whose fix was brought into view
+    juce::String checkedFor_;     ///< ... and whose check was
     std::function<std::string()> monitoringSource_;
     void runFix(const std::string& recId, float amount);
     /// UXR-9: "Issue dismissed - Undo" (reopens the issue on Undo).
@@ -148,8 +161,8 @@ class IssueQueuePanel final : public PanelCard, private juce::AsyncUpdater {
     KhensuEmptyState emptyState_; // UXR-6
     HeroSpectrumView hero_;
     bool referenceRequested_ = false; ///< VIZ-N1: measuring the reference once
-    /// VIZ-3a: what the current version changed, measured (shown while a
-    /// fixed version is current).
+    /// VIZ-3a: what the current version changed, measured. A child of the
+    /// open fix card, or of the panel for a version no fix made.
     FixDifferenceView difference_;
     juce::String differenceFor_;
     void updateDifference();

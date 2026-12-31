@@ -38,6 +38,29 @@ class StereoRecommender {
             return makeRecommendation(result.file_id, code, sevVal, 0.80f, "Master", stg, pos, taste);
         };
 
+        // AUD-FALSE-005: a stereo file with one dead channel has width 1.0 by
+        // construction and used to read "stereo too wide". The fault is the
+        // missing channel: say that, and leave width and phase alone.
+        if (result.channel_layout.channel_count != 1 && s.silent_channel != AnalysisResult::StereoData::kNoSilentChannel) {
+            const bool leftDead = s.silent_channel == AnalysisResult::StereoData::kLeftSilent;
+            const std::string dead = leftDead ? "left" : "right";
+            const std::string live = leftDead ? "right" : "left";
+            auto r = make("channel_silent", 70.0f, ProcessingStage::MixChannel, 1);
+            r.confidence = r.measurement_confidence = 0.95f;
+            r.what = "The " + dead + " channel is silent: all of the audio is in the " + live + " channel.";
+            r.why_helps = "On headphones and speakers the mix plays from one side only, and a mono fold-down "
+                          "loses 3 dB. This is almost always an export or routing mistake, not a panning choice.";
+            r.suggested_action = "Check the export: the master and the bounce should be stereo, and no track or "
+                                 "bus should be hard-panned by accident. If the source is mono, export it as a "
+                                 "mono file or as two identical channels.";
+            r.engineer_note = "Usual causes are a mono source recorded onto one side of a stereo track, a "
+                              "hard-panned bus, or one leg of a stereo cable or interface input missing.";
+            r.how_to_verify = "Re-export and load the file: both channels should carry signal, and the stereo "
+                              "width reads below 1.0.";
+            out.push_back(std::move(r));
+            return out;
+        }
+
         const bool mono = isMonoSource(result);
         if (!mono && s.width < genre.stereo_width_min) {
             auto r = make("stereo_too_narrow", severityFromError(s.width, genre.stereo_width_min, severity_scale::kWidth), ProcessingStage::MixBus, 6);

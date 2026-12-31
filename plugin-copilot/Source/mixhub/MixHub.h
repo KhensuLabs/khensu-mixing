@@ -10,19 +10,11 @@
 // result as that instance's TrackFrame. Editors read snapshot() on the message
 // thread and compute masking / the summed view from it.
 //
-// Scope: instances in THIS PROCESS only. Hosts that sandbox or bridge plugins
-// into separate processes (Bitwig's per-plugin sandboxing, FL Studio's
-// bridged mode, some Reaper "run as separate process" settings) give each
-// instance its own process, so each one sees only itself. The Mix tab says so.
-//
-// LOW-19: the hub is also per plugin BINARY. SharedResourcePointer is a
-// static in the module, and the VST3, the ARA2 VST3 and the CLAP are three
-// separate DLLs, so a VST3 and a CLAP instance in one project each have
-// their own hub and do not see each other. Not bridged on purpose: a
-// cross-module channel (named shared memory or a file in the data dir) would
-// have to carry the frames, the Unmask requests and their statuses between
-// two copies of this code with no shared lifetime, versioned across builds.
-// The limitation is documented in docs/manual.md (Mix Hub).
+// Scope: every Khensu Copilot format loaded in THIS host process. Each plugin
+// binary has its own SharedResourcePointer, so publisher threads exchange
+// bounded snapshots and Unmask messages through a process-scoped, locked file
+// in the user's Khensu data directory. Hosts that sandbox or bridge formats
+// into separate processes still give each instance its own Mix Hub.
 #pragma once
 
 #include "MixHubAnalysis.h"
@@ -117,8 +109,8 @@ struct UnmaskStatus {
     juce::String note; ///< what happened, or why not
 };
 
-/// The process-wide registry. Normally reached through SharedResourcePointer
-/// (one per process); tests may also construct their own to feed frames.
+/// The per-module registry. Normally reached through SharedResourcePointer;
+/// its file-backed companion shares frames/Unmask across format binaries.
 class MixHub final : private juce::Thread {
   public:
     static constexpr double kDefaultExpiryMs = 3000.0;
@@ -181,10 +173,6 @@ class MixHub final : private juce::Thread {
     std::atomic<juce::uint64> nextId_{1};
     std::atomic<double> expiryMs_{kDefaultExpiryMs};
     std::atomic<bool> autoPublish_{true};
-    mutable juce::CriticalSection unmaskLock_;
-    std::vector<UnmaskRequest> unmaskRequests_;
-    std::map<std::pair<juce::uint64, juce::uint64>, UnmaskStatus> unmaskStatus_;
-
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MixHub)
 };
 

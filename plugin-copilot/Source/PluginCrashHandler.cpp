@@ -1,5 +1,6 @@
 // plugin-copilot/Source/PluginCrashHandler.cpp - see the header for the contract.
 #include "PluginCrashHandler.h"
+#include <khensu/common/AppPaths.h>
 #include "ModuleLifetime.h"
 
 #include <atomic>
@@ -167,15 +168,7 @@ void prepare(const char* version) noexcept
 
 juce::File crashesDir()
 {
-#if JUCE_WINDOWS
-    return juce::File::getSpecialLocation(juce::File::windowsLocalAppData)
-        .getChildFile("KhensuMixing")
-        .getChildFile("crashes");
-#else
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-        .getChildFile("KhensuMixing")
-        .getChildFile("crashes");
-#endif
+    return juce::File(juce::String(khensu::AppPaths::localDataDirectory())).getChildFile("crashes");
 }
 
 void acquire(const char* pluginVersion) noexcept

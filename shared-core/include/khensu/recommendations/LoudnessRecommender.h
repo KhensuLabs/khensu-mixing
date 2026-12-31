@@ -52,6 +52,8 @@ class LoudnessRecommender {
     /// gave both the same filter; the margin stays for what the render itself
     /// adds (the limiter's own overshoot, the written file's sample format).
     static constexpr float kTruePeakMeasurementMarginDb = 0.3f;
+    /// Headroom under this is none: the boost is not offered as a fix.
+    static constexpr float kMinBoostDb = 0.05f;
 
     std::vector<Recommendation> recommend(const AnalysisResult& result, const GenreEntry& genre,
                                           const CreativeTarget& target) const
@@ -75,6 +77,15 @@ class LoudnessRecommender {
                                               : std::string("genre");
 
         using namespace khensu::recommendations::common;
+        // AUD-FALSE-001: a window moved by the taste profile is not "the
+        // genre floor". Name the genre's own number and the learned shift.
+        const bool learned = !intent && std::abs(genre.learned_lufs_offset) >= 0.05f;
+        auto edgeName = [&](const char* edge, float genreValue) {
+            if (!learned) return windowName + " " + edge;
+            const std::string sign = genre.learned_lufs_offset > 0.0f ? "+" : "";
+            return std::string(edge) + " for you (genre " + edge + " " + f1(genreValue) + " LUFS, " + sign +
+                   f1(genre.learned_lufs_offset) + " LU from your taste profile)";
+        };
         auto make = [&](const char* code, float sevVal, ProcessingStage stg, int pos, bool taste = false) {
             return makeRecommendation(result.file_id, code, sevVal, 0.90f, "Master", stg, pos, taste);
         };
@@ -83,7 +94,7 @@ class LoudnessRecommender {
             const float delta = l.lufs_integrated - lufsMax;
             auto r = make("lufs_too_loud", severityFromError(l.lufs_integrated, lufsMax, severity_scale::kLufs), ProcessingStage::Master, 8);
             r.what = "Integrated loudness is " + f1(l.lufs_integrated) + " LUFS - " + f1(delta) + " dB above the " +
-                     f1(lufsMax) + " LUFS " + windowName + " ceiling.";
+                     f1(lufsMax) + " LUFS " + edgeName("ceiling", genre.genre_lufs_range_max) + ".";
             r.why_helps = "Content louder than the platform ceiling triggers gain-normalisation "
                           "that makes the master sound squashed. Reducing output level preserves "
                           "punch and translates cleanly across streams and broadcast.";
@@ -108,7 +119,7 @@ class LoudnessRecommender {
             auto r = make("lufs_too_quiet", quietSeverity(l.lufs_integrated, lufsMin, intent.has_value()),
                           ProcessingStage::Master, 8);
             r.what = "Integrated loudness is " + f1(l.lufs_integrated) + " LUFS - " + f1(gain_needed) +
-                     " dB below the " + f1(lufsMin) + " LUFS " + windowName + " floor.";
+                     " dB below the " + f1(lufsMin) + " LUFS " + edgeName("floor", genre.genre_lufs_range_min) + ".";
             if (!intent && l.lufs_integrated >= kQuietChoiceFloorLufs) {
                 r.why_helps = "Quieter than this genre is usually mastered, but at or above " +
                               f1(kQuietChoiceFloorLufs) +
@@ -120,7 +131,7 @@ class LoudnessRecommender {
                               "low-level noise or hiss. Raising level within the genre window improves "
                               "perceived energy and consistency on streaming platforms.";
             }
-            if (safe_gain < 0.05f) {
+            if (safe_gain < kMinBoostDb) {
                 // No headroom at all: "raise by 0.0 dB" is not advice. Peaks
                 // must be controlled before any level can be added.
                 r.suggested_action = "Control peaks first: limit or clip-gain the transients until true peak "
@@ -137,7 +148,10 @@ class LoudnessRecommender {
                               " dBTP - max safe boost is " + f1(safe_gain) + " dB before clipping risk.";
             r.how_to_verify = "Integrated LUFS should land between " + f1(lufsMin) + " and " +
                               f1(lufsMax) + " LUFS after the change.";
-            r.suggested_parameters["increase_gain_db"] = safe_gain;
+            // No headroom: no boost to render. A 0 dB "fix" wrote a file with
+            // no change and marked the issue done; without the parameter the
+            // finding is advice only and its text says what to do first.
+            if (safe_gain >= kMinBoostDb) r.suggested_parameters["increase_gain_db"] = safe_gain;
             r.suggested_parameters["desired_gain_db"] = gain_needed;
             out.push_back(std::move(r));
         }

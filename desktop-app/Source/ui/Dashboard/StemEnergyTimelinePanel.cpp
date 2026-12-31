@@ -17,7 +17,7 @@ StemEnergyTimelinePanel::StemEnergyTimelinePanel(IAppController& c) : PanelCard(
 {
     applyThemeColours();
     setExplainer(TRANS("Stem Energy Timeline"),
-                 TRANS("Each separated stem's energy across the song, stacked around a centre line - the "
+                 TRANS("Each separated stem's energy across the song, stacked around a center line - the "
                        "arrangement building and dropping: where the vocal enters, when the drums carry, the bass "
                        "drop. Below it, the masking map of a pair of stems: where both put comparable energy in the "
                        "same band at the same moment. Requires separated stems."),

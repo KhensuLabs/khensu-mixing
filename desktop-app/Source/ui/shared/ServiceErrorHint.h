@@ -101,6 +101,10 @@ inline ServiceErrorHint classifyServiceError(const ipc::BridgeError& e)
                     "Trim or downsample the file, then retry."};
         if (e.http_status == 429)
             return {"Too many jobs of this kind are already running.", "Wait for one to finish, then retry."};
+        // The DAW bridge: FL Studio closed, its script missing or old, or no
+        // answer. The service's sentence says which.
+        if ((e.http_status == 503 || e.http_status == 504) && detail.contains("FL Studio"))
+            return {detail, "Open the project in FL Studio with the Khensu Bridge script on, then retry."};
         if (e.http_status == 503) {
             if (detail.containsIgnoreCase("shutting down"))
                 return {"The analysis service is shutting down.",

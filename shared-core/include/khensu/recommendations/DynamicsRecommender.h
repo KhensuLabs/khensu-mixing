@@ -39,8 +39,20 @@ class DynamicsRecommender {
         return std::max(genre.crest_factor_target_db + kCrestToleranceDb, genre.crest_factor_ceiling_db);
     }
     static constexpr float kUnderCompressedLraRatio = 1.5f;
-    /// T3-A: the over_compressed finding's upward expansion ratio (unmeasured).
-    static constexpr float kUpwardExpansionRatio = 1.4f;
+    /// T3-A / TD-13: the most ratio the over_compressed fix's upward expander
+    /// may use; the render solves the ratio under it for the crest gain
+    /// (UpwardExpander crest_gain_db). A fixed 1.4:1 with its threshold
+    /// halfway between peak and RMS lifted the crest of a master pushed 8 dB
+    /// into a limiter by 0.4-1.1 dB against a median gap of 1.5 dB (p75 2.9,
+    /// p90 4.6; 190 dynamics tracks), so over_compressed itself cleared on
+    /// 24 of 74 (fixcheck 2026-11-29). Ratios 2-3 reach 3-5 dB on most
+    /// tracks (16-track scratch run); a master crushed flat (breaks,
+    /// brostep) stays near 1-2 dB at any ratio.
+    static constexpr float kUpwardExpansionRatio = 3.0f;
+    /// TD-13: how far over the genre floor the fix aims the crest, so the
+    /// regrade (the same crest definition, after the render's output
+    /// ceiling, which is a uniform gain) lands clear of the edge.
+    static constexpr float kUpwardExpansionCrestMarginDb = 0.5f;
     static float underCompressedLraThreshold(const GenreEntry& genre) noexcept
     {
         return genre.lra_range_max * kUnderCompressedLraRatio;
@@ -83,14 +95,18 @@ class DynamicsRecommender {
             r.suggested_parameters["comp_makeup_gain_db"] = 0.0f;
             // T3-A: the fix that acts on the cause - an upward expander
             // (UpwardExpander chain stage, level-matched) lifting the peaks
-            // back over the body, its threshold halfway between the peak and
-            // the RMS level. buildRecommendationChain renders it in place of
-            // the compressor only behind upwardExpansionFixEnabled() (default
-            // off): it has not passed the MEAS-4 fix check yet (fixcheck on the
-            // limit_+8 defect). The numbers are a starting point, not tuned.
+            // back over the body. TD-13: its threshold at the RMS level
+            // (peak - crest), and the crest gain it must add solved from the
+            // measured gap to the floor; the render picks the least ratio
+            // (up to kUpwardExpansionRatio) that reaches it.
+            // buildRecommendationChain renders it in place of the compressor
+            // only behind upwardExpansionFixEnabled() (default off) until the
+            // MEAS-4 fix check (limit_+8) clears it.
             r.suggested_parameters["upexp_threshold_db"] =
-                std::clamp(result.loudness.true_peak_dbtp - 0.5f * d.crest_factor_db, -40.0f, -1.0f);
+                std::clamp(result.loudness.true_peak_dbtp - d.crest_factor_db, -40.0f, -1.0f);
             r.suggested_parameters["upexp_ratio"] = kUpwardExpansionRatio;
+            r.suggested_parameters["upexp_crest_gain_db"] =
+                std::clamp(crestFloor - d.crest_factor_db + kUpwardExpansionCrestMarginDb, 0.0f, 12.0f);
             out.push_back(std::move(r));
         }
 

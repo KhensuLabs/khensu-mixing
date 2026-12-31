@@ -47,7 +47,7 @@ void MixCraftPanel::setSpread(const GenreSpread::Entry* entry, const juce::Strin
 juce::String MixCraftPanel::rowReadout(const ScorecardCategory& cat) const
 {
     juce::String text = juce::String(cat.name) + ": ";
-    text << (cat.available ? juce::String(juce::roundToInt(cat.score)) : TRANS("not yet analysed"));
+    text << (cat.available ? juce::String(juce::roundToInt(cat.score)) : TRANS("not yet analyzed"));
     const auto it = spread_.find(cat.id);
     if (it != spread_.end()) {
         const auto& p = it->second;
@@ -119,7 +119,7 @@ void MixCraftPanel::paint(juce::Graphics& g)
         static_cast<int>(std::round(scorecard_.completeness * static_cast<float>(total)));
     rowAreas_.clear();
     g.drawText(TRANS("Weighted score per category, 0 - 100") + "   " +
-                   TRANS("%a of %t categories analysed")
+                   TRANS("%a of %t categories analyzed")
                        .replace("%a", juce::String(analyzedCount))
                        .replace("%t", juce::String(total)),
                subtitle, juce::Justification::centredLeft, true);
@@ -171,7 +171,7 @@ void MixCraftPanel::paint(juce::Graphics& g)
         if (!available) {
             g.setFont(KhensuTheme::labelFont(KhensuTheme::kFontLabel));
             g.setColour(KhensuTheme::textTertiary);
-            g.drawText(TRANS("Not yet analysed"), row.getUnion(scoreArea),
+            g.drawText(TRANS("Not yet analyzed"), row.getUnion(scoreArea),
                        juce::Justification::centredRight, false);
             return;
         }

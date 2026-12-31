@@ -246,9 +246,22 @@ CopilotAnalysisController::~CopilotAnalysisController()
     // Never join: cancel, then give the worker a short, bounded window to
     // leave plugin code (every stage polls the flag, so this is normally a
     // few milliseconds). The State block it holds outlives this controller.
+    // An owner that already waited (HIGH-03: the processor's one unload
+    // deadline) is not made to wait again here.
+    if (!shutdownWaited_) finishShutdown(kShutdownWaitMs);
+}
+
+void CopilotAnalysisController::beginShutdown() noexcept
+{
     state_->shutdown.store(true);
+}
+
+bool CopilotAnalysisController::finishShutdown(int waitMs)
+{
+    beginShutdown();
+    shutdownWaited_ = true;
     std::unique_lock<std::mutex> lock(state_->runMutex);
-    const bool finished = state_->runCv.wait_for(lock, std::chrono::milliseconds(kShutdownWaitMs),
+    const bool finished = state_->runCv.wait_for(lock, std::chrono::milliseconds(juce::jmax(0, waitMs)),
                                                  [this] { return state_->running == 0; });
     if (!finished) {
         // A stage that cannot be interrupted (e.g. a long native decode) is
@@ -256,6 +269,7 @@ CopilotAnalysisController::~CopilotAnalysisController()
         // rather than let the host unload code the thread is executing.
         pinPluginModuleForProcessLifetime();
     }
+    return finished;
 }
 
 bool CopilotAnalysisController::hasAnalysis() const noexcept

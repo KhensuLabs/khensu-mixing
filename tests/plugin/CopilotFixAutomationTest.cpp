@@ -5,16 +5,19 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include "../../plugin-copilot/Source/PluginProcessor.h"
+#include "AllocationGuard.h"
 #include "../../plugin-copilot/Source/automation/FixAutomation.h"
 
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 using Catch::Approx;
 using khensu::KhensuCopilotProcessor;
 using khensu::automation::curveFromFix;
 using khensu::automation::FixAutomationWriter;
+using khensu::automation::GestureMailbox;
 using khensu::automation::IGestureSink;
 using khensu::automation::Lane;
 
@@ -139,6 +142,76 @@ TEST_CASE("FixAutomationWriter closes gestures on stop and re-arms for another p
     CHECK(sink.count('e', "comp_ratio") == 2);
 }
 
+TEST_CASE("Fix automation closes and reopens gestures when the audio timeline loops backwards", "[plugin][cedaw4]")
+{
+    RecordingSink sink;
+    FixAutomationWriter writer;
+    writer.arm(curveFromFix({{"eq_gain_db", -6.0f}}, 1.0, 3.0, 0.0, zeroBaseline), sink);
+    writer.tick(1.5, true, sink);
+    REQUIRE(writer.state() == FixAutomationWriter::State::Writing);
+    CHECK(sink.count('b', "eq_gain_db") == 1);
+    CHECK(sink.count('e', "eq_gain_db") == 0);
+
+    writer.tick(0.5, true, sink); // host loop/seek while still playing
+    CHECK(writer.state() == FixAutomationWriter::State::Armed);
+    CHECK(sink.count('e', "eq_gain_db") == 1);
+    writer.tick(1.5, true, sink);
+    CHECK(writer.state() == FixAutomationWriter::State::Writing);
+    CHECK(sink.count('b', "eq_gain_db") == 2);
+    writer.tick(3.5, true, sink);
+    CHECK(writer.state() == FixAutomationWriter::State::Finished);
+    CHECK(sink.count('e', "eq_gain_db") == 2);
+}
+
+TEST_CASE("Gestures reach the host in order however late the message thread is (AUD-PLUG-001)", "[plugin][cedaw4]")
+{
+    RecordingSink host;
+    GestureMailbox box;
+    khensu::automation::FixCurve curve;
+    curve.lanes = {{"a", {{0.0, 1.0f}}}, {"b", {{0.0, 1.0f}}}};
+    box.prepare(curve);
+    const auto kinds = [&] {
+        std::string out;
+        for (const auto& e : host.events)
+            if (e.id == "a") out += e.kind;
+        return out;
+    };
+
+    CHECK_FALSE(box.deliver(host)); // nothing happened: nothing sent
+    CHECK(host.events.empty());
+    CHECK_FALSE(box.beginGesture("unknown"));
+
+    REQUIRE(box.beginGesture("a"));
+    box.setValue("a", 1.0f);
+    box.setValue("a", 2.0f);
+    CHECK(box.deliver(host));
+    CHECK(box.deliver(host)); // same value: not sent again
+    CHECK(kinds() == "bs");
+    CHECK(host.values("a") == std::vector<float>{2.0f}); // only the newest
+    box.setValue("a", 0.0f);
+    box.endGesture("a");
+    CHECK_FALSE(box.deliver(host));
+    CHECK(kinds() == "bsse"); // lands on the last value, then releases
+
+    // A whole pass between two deliveries, then one that stays open.
+    host.events.clear();
+    box.beginGesture("a");
+    box.setValue("a", 3.0f);
+    box.endGesture("a");
+    CHECK_FALSE(box.deliver(host));
+    CHECK(kinds() == "bse");
+    host.events.clear();
+    box.beginGesture("a");
+    box.setValue("a", 4.0f);
+    CHECK(box.deliver(host));
+    box.endGesture("a"); // loop: the old gesture closes, a new one opens
+    box.beginGesture("a");
+    box.setValue("a", 5.0f);
+    CHECK(box.deliver(host));
+    CHECK(kinds() == "bsebs");
+    CHECK(host.count('b', "b") == 0);
+}
+
 TEST_CASE("The processor arms a fix on its own exposed parameters with host gestures", "[plugin][cedaw4]")
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -148,8 +221,13 @@ TEST_CASE("The processor arms a fix on its own exposed parameters with host gest
 
     struct GestureListener final : juce::AudioProcessorParameter::Listener {
         int begins = 0, ends = 0, changes = 0;
-        void parameterValueChanged(int, float) override { ++changes; }
-        void parameterGestureChanged(int, bool starting) override { (starting ? begins : ends) += 1; }
+        int offMessageThread = 0;
+        void note()
+        {
+            if (!juce::MessageManager::getInstance()->isThisTheMessageThread()) ++offMessageThread;
+        }
+        void parameterValueChanged(int, float) override { note(); ++changes; }
+        void parameterGestureChanged(int, bool starting) override { note(); (starting ? begins : ends) += 1; }
     } listener;
     auto* gain = proc.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::eqGainDb);
     REQUIRE(gain != nullptr);
@@ -172,8 +250,8 @@ TEST_CASE("The processor arms a fix on its own exposed parameters with host gest
     CHECK_FALSE(proc.armFixAutomation(none, noneMessage));
     CHECK(noneMessage.isNotEmpty());
 
-    // Drive the host: play through the span; the writer's 30 Hz timer runs
-    // on the message thread and must wrap its writes in gestures.
+    // Drive exact host block positions through processBlock; automation writes
+    // must follow the audio timeline and wrap each pass in host gestures.
     struct PlayHead final : juce::AudioPlayHead {
         double t = 0.5;
         juce::Optional<PositionInfo> getPosition() const override
@@ -188,18 +266,30 @@ TEST_CASE("The processor arms a fix on its own exposed parameters with host gest
     juce::AudioBuffer<float> buf(2, 512);
     juce::MidiBuffer midi;
     buf.clear();
-    proc.processBlock(buf, midi); // telemetry now reports t = 0.5, playing
+    // AUD-PLUG-001: as in a host, blocks run on another thread; the host still
+    // hears every gesture and value from the message thread.
+    const auto block = [&] { std::thread([&] { proc.processBlock(buf, midi); }).join(); };
+    block(); // telemetry now reports t = 0.5, playing
+    CHECK(listener.begins == 0); // nothing reaches the host from the audio thread
     juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
     CHECK(proc.getFixAutomationState() == FixAutomationWriter::State::Writing);
     CHECK(listener.begins == 1);
     CHECK(listener.changes >= 1);
     CHECK(proc.getParamPlain("eq_gain_db") == Approx(-4.0f).margin(0.05f));
 
+    playHead.t = 0.25; // a loop/seek during playback starts a fresh pass
+    block();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
+    CHECK(proc.getFixAutomationState() == FixAutomationWriter::State::Writing);
+    CHECK(listener.begins == 2);
+    CHECK(listener.ends == 1);
+
     playHead.t = 2.0; // past the span (end + ramp = 1.25 s)
-    proc.processBlock(buf, midi);
+    block();
     juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
     CHECK(proc.getFixAutomationState() == FixAutomationWriter::State::Finished);
-    CHECK(listener.ends == 1);
+    CHECK(listener.ends == 2);
+    CHECK(listener.offMessageThread == 0);
     CHECK(proc.getParamPlain("eq_gain_db") == Approx(0.0f).margin(0.05f));
 
     REQUIRE(proc.armFixAutomation(issue, message));
@@ -207,4 +297,133 @@ TEST_CASE("The processor arms a fix on its own exposed parameters with host gest
     CHECK(proc.getFixAutomationState() == FixAutomationWriter::State::Idle);
     gain->removeListener(&listener);
     proc.setPlayHead(nullptr);
+}
+
+TEST_CASE("Audit M-2 & M-4: armed fix automation allocates nothing on audio thread; latency/meta params are non-automatable",
+          "[plugin][automation][audit]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    KhensuCopilotProcessor proc;
+    proc.setPlayConfigDetails(2, 2, 48000.0, 512);
+    proc.prepareToPlay(48000.0, 512);
+
+    // M-4: satOversampling and fixAmount must not be host-automatable.
+    auto* satOs = proc.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::satOversampling);
+    auto* fixAmt = proc.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::fixAmount);
+    REQUIRE(satOs != nullptr);
+    REQUIRE(fixAmt != nullptr);
+    CHECK_FALSE(satOs->isAutomatable());
+    CHECK_FALSE(fixAmt->isAutomatable());
+    CHECK(fixAmt->isMetaParameter());
+
+    // M-2: processBlock with an armed fix must not allocate on the audio thread.
+    khensu::timeline::TimedIssue issue;
+    issue.startSec = 0.0;
+    issue.endSec = 1.0;
+    issue.title = "Cut 300 Hz";
+    issue.suggestedParameters = {{"eq_gain_db", -3.0f}};
+    juce::String message;
+    REQUIRE(proc.armFixAutomation(issue, message));
+
+    struct PlayHead final : juce::AudioPlayHead {
+        double t = 0.5;
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            info.setTimeInSeconds(t);
+            info.setIsPlaying(true);
+            return info;
+        }
+    } playHead;
+    proc.setPlayHead(&playHead);
+    juce::AudioBuffer<float> buf(2, 512);
+    juce::MidiBuffer midi;
+    buf.clear();
+
+    // Warm up one non-writing block before arming the allocation guard.
+    playHead.t = 0.0;
+    proc.processBlock(buf, midi);
+
+    khensu::test::resetViolations();
+    {
+        const khensu::test::ScopedAllocationGuard guard;
+        playHead.t = 0.5;
+        proc.processBlock(buf, midi);
+        playHead.t = 0.75;
+        proc.processBlock(buf, midi);
+        playHead.t = 2.0;
+        proc.processBlock(buf, midi);
+    }
+    CHECK(khensu::test::violationCount() == 0);
+    CHECK(proc.getFixAutomationState() == FixAutomationWriter::State::Finished);
+    proc.setPlayHead(nullptr);
+}
+
+TEST_CASE("Audit L-11 & M-5: AU parameter version hints are monotonic and stale hosted chain is skipped during restore",
+          "[plugin][automation][audit]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    KhensuCopilotProcessor proc;
+    proc.setPlayConfigDetails(2, 2, 48000.0, 512);
+    proc.prepareToPlay(48000.0, 512);
+
+    // L-11: parameters added in later state versions carry higher AU version hints.
+    auto* v1 = dynamic_cast<juce::RangedAudioParameter*>(proc.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::hpfOn));
+    auto* v3 = dynamic_cast<juce::RangedAudioParameter*>(proc.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::eqType));
+    auto* v5 = dynamic_cast<juce::RangedAudioParameter*>(proc.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::tsOn));
+    auto* v6 = dynamic_cast<juce::RangedAudioParameter*>(proc.getAPVTS().getParameter(KhensuCopilotProcessor::ParamIDs::satOversampling));
+    REQUIRE(v1 != nullptr);
+    REQUIRE(v3 != nullptr);
+    REQUIRE(v5 != nullptr);
+    REQUIRE(v6 != nullptr);
+    CHECK(v1->getVersionHint() == 1);
+    CHECK(v3->getVersionHint() == 3);
+    CHECK(v5->getVersionHint() == 5);
+    CHECK(v6->getVersionHint() == 6);
+
+    // M-5: capture an empty state, then insert a hosted plugin that silences audio.
+    // After setStateInformation(emptyState) with NO message-loop turn, processBlock
+    // must pass audio through rather than running the stale pre-restore plugin.
+    juce::MemoryBlock emptyState;
+    proc.getStateInformation(emptyState);
+
+    struct MuteInstance final : juce::AudioPluginInstance {
+        const juce::String getName() const override { return "Mute"; }
+        void prepareToPlay(double, int) override {}
+        void releaseResources() override {}
+        void processBlock(juce::AudioBuffer<float>& b, juce::MidiBuffer&) override { b.clear(); }
+        double getTailLengthSeconds() const override { return 0.0; }
+        bool acceptsMidi() const override { return false; }
+        bool producesMidi() const override { return false; }
+        juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+        bool hasEditor() const override { return false; }
+        int getNumPrograms() override { return 1; }
+        int getCurrentProgram() override { return 0; }
+        void setCurrentProgram(int) override {}
+        const juce::String getProgramName(int) override { return {}; }
+        void changeProgramName(int, const juce::String&) override {}
+        void getStateInformation(juce::MemoryBlock&) override {}
+        void setStateInformation(const void*, int) override {}
+        void fillInPluginDescription(juce::PluginDescription& d) const override { d.name = "Mute"; }
+    };
+    REQUIRE(proc.addPluginInstanceToChain(std::make_unique<MuteInstance>(), "Mute", ""));
+
+    // Confirm the hosted plugin actively silences audio before restore.
+    juce::AudioBuffer<float> buf(2, 128);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < 128; ++i) {
+        buf.setSample(0, i, 0.5f);
+        buf.setSample(1, i, 0.5f);
+    }
+    proc.processBlock(buf, midi);
+    CHECK(buf.getMagnitude(0, 0, 128) < 1.0e-5f);
+
+    // Restore empty state without pumping the message loop: stale MuteInstance must NOT run.
+    proc.setStateInformation(emptyState.getData(), static_cast<int>(emptyState.getSize()));
+    for (int i = 0; i < 128; ++i) {
+        buf.setSample(0, i, 0.5f);
+        buf.setSample(1, i, 0.5f);
+    }
+    proc.processBlock(buf, midi);
+    CHECK(buf.getMagnitude(0, 0, 128) > 0.25f);
 }

@@ -9,6 +9,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "../shared/KhensuTheme.h"
+#include "../shared/KhensuLookAndFeel.h"
 #include "../shared/ButtonRole.h"
 #include "../shared/ValueAnimator.h"
 #include "VerdictModel.h"
@@ -108,21 +109,16 @@ class KhensuVerdictCard final : public juce::Component {
 
     void paint(juce::Graphics& g) override
     {
-        auto b = getLocalBounds().toFloat().reduced(0.5f);
         const bool light = KhensuTheme::currentTheme() == KhensuTheme::Theme::Light;
-        g.setColour(KhensuTheme::bgSurface);
-        g.fillRoundedRectangle(b, KhensuTheme::radiusCard);
-
-        // Top specular sheen for studio instrument deck feel.
-        juce::ColourGradient topSheen(juce::Colours::white.withAlpha(light ? 0.35f : 0.06f), b.getCentreX(), b.getY(), // theme-exempt(specular sheen is white light in every theme)
-                                      juce::Colours::transparentBlack, b.getCentreX(), b.getY() + 34.0f, false);
-        g.setGradientFill(topSheen);
-        g.fillRoundedRectangle(b, KhensuTheme::radiusCard);
-
-        juce::ColourGradient borderGrad(KhensuTheme::borderActive, b.getTopLeft(), KhensuTheme::borderSubtle,
-                                        b.getBottomRight(), false);
-        g.setGradientFill(borderGrad);
-        g.drawRoundedRectangle(b, KhensuTheme::radiusCard, 1.0f);
+        auto* root = getTopLevelComponent();
+        if (root != nullptr && root != this) {
+            KhensuLookAndFeel::drawGlassPanel(
+                g, getLocalBounds(), GlassPanelVariant::Raised,
+                KhensuLookAndFeel::glassBackdrop(root->getLocalBounds(), GlassPanelVariant::Raised),
+                root->getLocalArea(this, getLocalBounds()));
+        } else {
+            KhensuLookAndFeel::drawGlassPanel(g, getLocalBounds(), GlassPanelVariant::Raised);
+        }
 
         auto inner = getLocalBounds().reduced(KhensuTheme::panelPadding, KhensuTheme::sp3);
         if (!hasData_) {
@@ -143,6 +139,15 @@ class KhensuVerdictCard final : public juce::Component {
         const float stroke = 5.0f;
         const float scoreVal = juce::jlimit(0.0f, 100.0f, score_.value());
         const auto gradeCol = verdict::colourFor(score_.target());
+
+        // Soft ambient radial halo behind the readiness ring tinted by tier colour.
+        if (!light) {
+            const float haloR = ringSize * 0.85f;
+            juce::ColourGradient halo(gradeCol.withAlpha(0.14f), centre.x, centre.y,
+                                      gradeCol.withAlpha(0.0f), centre.x + haloR, centre.y, true);
+            g.setGradientFill(halo);
+            g.fillEllipse(centre.x - haloR, centre.y - haloR, haloR * 2.0f, haloR * 2.0f);
+        }
 
         // Recessed OLED dial well inside the ring.
         g.setColour(light ? KhensuTheme::bgVoid : KhensuTheme::bgVoid.darker(0.35f));

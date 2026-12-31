@@ -88,7 +88,7 @@ void PhaseHeatmapPanel::runAnalysis()
         [path] {
             juce::DynamicObject::Ptr body = new juce::DynamicObject();
             body->setProperty("file_path", path);
-            return ipc::HttpServiceBridge{}.postAnalyzeJson("/analyze/phase_heatmap", juce::var(body.get()));
+            return ipc::HttpServiceBridge{}.postAnalyzeJson(khensu::api::routes::post_analyze_phase_heatmap.path, juce::var(body.get()));
         },
         [](PhaseHeatmapPanel& self, const juce::var& v) -> juce::String {
             self.stereo_ = (bool)v[af::PhaseHeatmapResponse::is_stereo];

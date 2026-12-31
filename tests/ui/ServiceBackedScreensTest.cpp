@@ -12,6 +12,7 @@
 #include "ui/ReferenceLibrary/ReferenceLibraryScreen.h"
 #include "ui/ReferenceLibrary/SimilarReferencesPanel.h"
 #include "ui/Settings/SettingsScreen.h"
+#include "ui/VocalWorkspace/DereverbPanel.h"
 #include <khensu/session/Session.h>
 
 using khensu::test::FakeAppController;
@@ -110,7 +111,7 @@ const char* kScanResponse = R"({
 TEST_CASE("AI Detection: a scan result reaches the screen and asks for the deep pass", "[ver6][screens][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19981);
+    FakeApplyChainServer server;
     server.setResponse("POST /analyze/artifacts_scan", {200, kScanResponse});
     server.setResponse("POST /analyze/mix_quality", {200, R"({"available": false, "reason": "no model trained"})"});
     FakeAppController controller(server.baseUrl());
@@ -135,7 +136,7 @@ TEST_CASE("AI Detection: a scan result reaches the screen and asks for the deep 
 TEST_CASE("AI Detection: a failed scan says so and re-enables the button", "[ver6][screens][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19982);
+    FakeApplyChainServer server;
     server.setResponse("POST /analyze/artifacts_scan", {500, R"({"detail": "Internal error"})"});
     FakeAppController controller(server.baseUrl());
     controller.session = sessionWithFile("C:/ver6/song.wav");
@@ -155,7 +156,7 @@ TEST_CASE("Reference Library: the cloud shows the selected genre's points and dr
           "[ver6][screens][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19983); // the profiles bar asks it for the user's own profiles
+    FakeApplyChainServer server; // the profiles bar asks it for the user's own profiles
     FakeAppController controller(server.baseUrl());
     REQUIRE(controller.genreDb
                 .loadFromString(R"({"genres": [
@@ -206,7 +207,7 @@ TEST_CASE("Reference Library: the cloud shows the selected genre's points and dr
 TEST_CASE("Reference Library: a genre with no reference data says so", "[ver6][screens][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19984);
+    FakeApplyChainServer server;
     FakeAppController controller(server.baseUrl());
     REQUIRE(controller.genreDb.loadFromString(R"({"genres": [{"id": "pop", "name": "Pop", "lufs_target": -9.0}]})")
                 .is_ok());
@@ -224,7 +225,7 @@ TEST_CASE("Reference Library: a genre with no reference data says so", "[ver6][s
 TEST_CASE("Similar references: results fill the list and the backend is named", "[ver6][screens][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19985);
+    FakeApplyChainServer server;
     server.setResponse("POST /embeddings/similar", {200, R"({
         "results": [
           {"id": "r1", "path": "C:/refs/one.wav", "label": "One", "similarity": 0.91, "exists": true},
@@ -251,10 +252,22 @@ TEST_CASE("Similar references: results fill the list and the backend is named", 
     }
 }
 
+TEST_CASE("Similar references: says where the mix sits among the references", "[ver6][screens]")
+{
+    const auto text = [](int closerThan) {
+        return khensu::SimilarReferencesPanel::closenessText(
+            juce::JSON::parse(R"({"references": 12, "closer_than": )" + juce::String(closerThan) + "}"));
+    };
+    CHECK(text(3) == "Inside your references: closer to the set than 3 of the 12 are.");
+    CHECK(text(0).startsWith("Outside your references"));
+    CHECK(text(12) == "Right at the centre of your 12 references.");
+    CHECK(khensu::SimilarReferencesPanel::closenessText({}).isEmpty()); // fewer than five references
+}
+
 TEST_CASE("Similar references: an empty index asks for references first", "[ver6][screens][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19986);
+    FakeApplyChainServer server;
     server.setResponse("POST /embeddings/similar",
                        {200, R"({"results": [], "index_size": 0, "backend": {"backend": "handcrafted"}})"});
     FakeAppController controller(server.baseUrl());
@@ -268,13 +281,47 @@ TEST_CASE("Similar references: an empty index asks for references first", "[ver6
     }
 }
 
+// ---- Remove Reverb ---------------------------------------------------------
+
+TEST_CASE("Remove Reverb: says what the job found", "[ver6][screens]")
+{
+    using khensu::DereverbPanel;
+    CHECK(DereverbPanel::resultText(juce::JSON::parse(R"({"reverb_level_db": -12.3})")).contains("12 dB below"));
+    CHECK(DereverbPanel::resultText(juce::JSON::parse(R"({"reverb_level_db": -55.0})")).contains("already dry"));
+}
+
+TEST_CASE("Remove Reverb: sends the amount and reports a failed job", "[ver6][screens][service]")
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    FakeApplyChainServer server;
+    server.setResponse("POST /dereverb/start", {200, R"({"job_id": "d1", "status": "pending"})"});
+    server.setResponse("GET /dereverb/status/d1",
+                       {200, R"({"status": "failed", "result": null, "error": "out of memory", "progress": 0.4})"});
+    FakeAppController controller(server.baseUrl());
+    controller.session = sessionWithFile("C:/ver6/song.wav");
+    {
+        khensu::DereverbPanel panel(controller, server.baseUrl());
+        panel.setSize(800, 110);
+        findAll<juce::Slider>(panel)[0]->setValue(60.0);
+        auto* run = findButton(panel, "Remove Reverb");
+        REQUIRE(run != nullptr);
+        run->triggerClick();
+        REQUIRE(pumpUntil([&] { return anyLabelContains(panel, "out of memory"); }));
+        CHECK(run->isEnabled());
+        const auto sent = juce::JSON::parse(server.lastBody("POST /dereverb/start"));
+        CHECK(sent["file_path"].toString() == "C:/ver6/song.wav");
+        CHECK(static_cast<double>(sent["amount"]) == 0.6);
+        CHECK(sent["output_path"].toString().contains("song_dry"));
+    }
+}
+
 // ---- Settings ------------------------------------------------------------------
 
 TEST_CASE("Settings: the master switch writes settings.json and keeps fields it does not own",
           "[ver6][screens][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19987);
+    FakeApplyChainServer server;
     const auto dir = freshConfigDir("khensu_ver6_settings");
     {
         khensu::OnlineSettings seed;
@@ -314,7 +361,7 @@ TEST_CASE("Settings: the master switch writes settings.json and keeps fields it 
 TEST_CASE("Settings: every row is reachable in a short window (UI-SET-1)", "[screens][settings]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19990);
+    FakeApplyChainServer server;
     const auto dir = freshConfigDir("khensu_ui_set1_settings");
     FakeAppController controller(server.baseUrl());
     {
@@ -345,7 +392,7 @@ TEST_CASE("Settings: every row is reachable in a short window (UI-SET-1)", "[scr
 TEST_CASE("Settings: compute devices and cache clearing show the service's answer", "[ver6][screens][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19988);
+    FakeApplyChainServer server;
     server.setResponse("GET /diagnostics/accel", {200, R"({
         "onnxruntime": {"installed": true, "chosen_providers": ["CPUExecutionProvider"]},
         "torch": {"installed": true, "chosen_device": "cpu", "device_name": ""},
@@ -374,7 +421,7 @@ TEST_CASE("Settings: compute devices and cache clearing show the service's answe
 TEST_CASE("Settings: a failed cache clear offers a retry", "[ver6][screens][service]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19989);
+    FakeApplyChainServer server;
     server.setResponse("POST /analysis/cache/clear", {500, R"({"detail": "Internal error"})"});
     const auto dir = freshConfigDir("khensu_ver6_settings_retry");
     FakeAppController controller(server.baseUrl());
@@ -395,7 +442,7 @@ TEST_CASE("Settings: a failed cache clear offers a retry", "[ver6][screens][serv
 TEST_CASE("Reference Library: the folder scan fills the counts, the picker and the list", "[screens][service][refs1]")
 {
     juce::ScopedJuceInitialiser_GUI init;
-    FakeApplyChainServer server(19971);
+    FakeApplyChainServer server;
     server.setResponse("GET /references/scan/roots", {200, R"({"roots": [{"path": "C:/Music", "added_at": "x",
         "last_scan_at": "y", "rescan_on_launch": true, "exists": true, "items": 3}]})"});
     server.setResponse("GET /references/scan/summary", {200, R"({"songs": 2, "samples": 1, "packs": 1,

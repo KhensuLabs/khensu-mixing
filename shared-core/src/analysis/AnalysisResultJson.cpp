@@ -50,6 +50,7 @@ juce::var measuredToVar(const AnalysisResult& r)
     juce::DynamicObject::Ptr root = new juce::DynamicObject();
     root->setProperty("version", kMeasuredVersion);
     root->setProperty("sample_rate", r.sample_rate);
+    root->setProperty("duration_seconds", r.duration_seconds);
     root->setProperty("layout", object({{"name", juce::String(r.channel_layout.layout_name)},
                                         {"channels", r.channel_layout.channel_count},
                                         {"lfe_excluded", r.channel_layout.lfe_excluded}}));
@@ -77,7 +78,8 @@ juce::var measuredToVar(const AnalysisResult& r)
                                           {"peak_to_rms_db", r.dynamics.peak_to_rms_db}}));
     root->setProperty("stereo", object({{"width", r.stereo.width},
                                         {"correlation", r.stereo.correlation},
-                                        {"ms_balance", r.stereo.ms_balance}}));
+                                        {"ms_balance", r.stereo.ms_balance},
+                                        {"silent_channel", r.stereo.silent_channel}}));
     root->setProperty("phase", object({{"overall_correlation", r.phase.overall_correlation},
                                        {"has_polarity_issue", r.phase.has_polarity_issue},
                                        {"has_anti_phase_energy", r.phase.has_anti_phase_energy}}));
@@ -105,6 +107,7 @@ bool measuredFromVar(const juce::var& v, AnalysisResult& out)
     if (v.getDynamicObject() == nullptr || static_cast<int>(v["version"]) != kMeasuredVersion) return false;
     AnalysisResult r = out;
     r.sample_rate = static_cast<double>(v["sample_rate"]);
+    r.duration_seconds = static_cast<double>(v["duration_seconds"]); // 0 in an older block: not measured
     const auto layout = v["layout"];
     r.channel_layout.layout_name = layout["name"].toString().toStdString();
     r.channel_layout.channel_count = static_cast<int>(layout["channels"]);
@@ -136,6 +139,7 @@ bool measuredFromVar(const juce::var& v, AnalysisResult& out)
     r.stereo.width = f(st, "width", 0.0f);
     r.stereo.correlation = f(st, "correlation", 0.0f);
     r.stereo.ms_balance = f(st, "ms_balance", 0.0f);
+    r.stereo.silent_channel = static_cast<int>(st["silent_channel"]);
     const auto p = v["phase"];
     r.phase.overall_correlation = f(p, "overall_correlation", 0.0f);
     r.phase.has_polarity_issue = b(p, "has_polarity_issue", false);

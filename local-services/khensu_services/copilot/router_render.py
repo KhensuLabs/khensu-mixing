@@ -6,13 +6,14 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import os
-from typing import Callable
+from typing import Any, Callable
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
 from khensu_services.common.api_models import RequestModel, ResponseModel
+from khensu_services.common.memory_gate import GatedThreadPoolExecutor
 from khensu_services.common.job_status import JobStatus
 
 from khensu_services.copilot.dsp import apply_pedalboard_chain, apply_graph
@@ -79,10 +80,21 @@ class PostRenderGuardrailError(RuntimeError):
         self.kind = kind
         self.quarantine_path = quarantine_path
         self.measurements = measurements
+        # What the render itself reported, for a caller that lists rejects.
+        self.render_result: dict = {}
+
+    def __reduce__(self) -> tuple:      # raised in the render worker process
+        return _restore_guardrail_error, (str(self), self.__dict__)
 
     @property
     def render_state(self) -> str:
         return render_state_for_kind(self.kind)
+
+
+def _restore_guardrail_error(message: str, state: dict) -> PostRenderGuardrailError:
+    exc = PostRenderGuardrailError(message, kind=state["kind"])
+    exc.__dict__.update(state)
+    return exc
 
 
 # First-class terminal render states (audit AI-01), a single normalized
@@ -171,7 +183,7 @@ def _require_passing_guardrail(source_path: str, output_path: str) -> dict:
         # deadline. A truly-hung blocking call can't be killed in Python, so on
         # timeout the request is failed and the render quarantined while the
         # orphaned thread is left to finish on its own (shutdown(wait=False)).
-        _ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        _ex = GatedThreadPoolExecutor(max_workers=1)
         try:
             # The deadline grows with the track (a fixed 60 s failed every fix
             # of a long one); KHENSU_GUARDRAIL_TIMEOUT_SEC is the floor.
@@ -208,13 +220,50 @@ class RenderBlocked(Exception):
         super().__init__("Render blocked: " + "; ".join(validation.get("blocks") or []))
         self.validation = validation
 
+    def __reduce__(self) -> tuple:
+        return RenderBlocked, (self.validation,)
+
 
 class RenderCancelled(Exception):
     """The job was cancelled/interrupted mid-render; the quarantined output
     was discarded and must not be promoted, logged or reported."""
 
 
+class RenderCall:
+    """``fn(source, quarantine, *args, **kwargs)`` as a pipeline ``render_fn``
+    that can be sent to the render worker process (a closure cannot)."""
+
+    def __init__(self, fn: Callable[..., dict], source: str, *args: Any, **kwargs: Any) -> None:
+        self.fn, self.source, self.args, self.kwargs = fn, source, args, kwargs
+
+    def __call__(self, quarantine: str) -> dict:
+        return self.fn(self.source, quarantine, *self.args, **self.kwargs)
+
+
 def render_through_pipeline(source_path: str, output_path: str,
+                            render_fn: Callable[[str], dict], *,
+                            effects: list[dict] | None = None, graph: dict | None = None,
+                            validate: bool = True,
+                            should_cancel: Callable[[], bool] | None = None,
+                            guardrail_fn: Callable[[str, str], dict] | None = None,
+                            ) -> tuple[dict, dict, dict | None]:
+    """Run one render through the shared safety pipeline (``_render_pipeline``,
+    which documents the steps). Blocking.
+
+    A ``RenderCall`` runs - validation, render and guardrail - in the render
+    worker process, so a long render leaves the service answering
+    (AUD-CONC-001); any other ``render_fn`` runs on the calling thread."""
+    if guardrail_fn is not None or not isinstance(render_fn, RenderCall):
+        return _render_pipeline(source_path, output_path, render_fn, effects=effects, graph=graph,
+                                validate=validate, should_cancel=should_cancel, guardrail_fn=guardrail_fn)
+    from khensu_services.common import worker_process
+    return worker_process.call(
+        worker_process.render_lane(), _render_pipeline, source_path, output_path, render_fn,
+        effects=effects, graph=graph, validate=validate,
+        cancel=("should_cancel", should_cancel), audio_path=source_path)
+
+
+def _render_pipeline(source_path: str, output_path: str,
                             render_fn: Callable[[str], dict], *,
                             effects: list[dict] | None = None, graph: dict | None = None,
                             validate: bool = True,
@@ -262,7 +311,11 @@ def render_through_pipeline(source_path: str, output_path: str,
             _discard_quarantined_render(quarantine_path)
             raise RenderCancelled()
         if guardrail_fn is None:
-            guardrail = _require_passing_guardrail(source_path, quarantine_path)
+            try:
+                guardrail = _require_passing_guardrail(source_path, quarantine_path)
+            except PostRenderGuardrailError as exc:
+                exc.render_result = result if isinstance(result, dict) else {}
+                raise
         else:
             guardrail = guardrail_fn(source_path, quarantine_path)
         if should_cancel is not None and should_cancel():
@@ -495,17 +548,19 @@ def _chain_render_fn(file_path: str, effects: list[dict], graph: dict | None,
     (ENH-6) is only passed when set, so patched renderers without it work."""
     kw = {"key_path": key_path} if key_path else {}
     if graph:
-        return lambda quarantine: apply_graph(file_path, quarantine, graph, normalize=normalize, **kw)
-    return lambda quarantine: apply_pedalboard_chain(file_path, quarantine, effects, normalize=normalize,
-                                                     **kw)
+        return RenderCall(apply_graph, file_path, graph, normalize=normalize, **kw)
+    return RenderCall(apply_pedalboard_chain, file_path, effects, normalize=normalize, **kw)
 
 
-def _guardrail_conflict(exc: PostRenderGuardrailError, source_path: str, output_path: str) -> HTTPException:
-    return HTTPException(status_code=409, detail={
-        "message": str(exc), "kind": exc.kind, "render_state": exc.render_state,
-        "quarantine_path": exc.quarantine_path, "measurements": exc.measurements,
-        "source_path": source_path, "output_path": output_path,
-    })
+def _raise_guardrail_conflict(exc: PostRenderGuardrailError, source_path: str, output_path: str) -> None:
+    conflict(
+        {
+            "message": str(exc), "kind": exc.kind, "render_state": exc.render_state,
+            "quarantine_path": exc.quarantine_path, "measurements": exc.measurements,
+            "source_path": source_path, "output_path": output_path,
+        },
+        cause=exc,
+    )
 
 
 @router.post("/apply_chain", response_model=ApplyChainResponse, response_model_exclude_unset=True)
@@ -547,7 +602,7 @@ async def apply_chain(req: ApplyChainRequest) -> ApplyChainResponse:
                                   guardrail={"pre_render": blocked.validation})
     except PostRenderGuardrailError as exc:
         _log.warning("Render rejected by post-render guardrail for %s: %s", req.output_path, exc)
-        raise _guardrail_conflict(exc, req.file_path, req.output_path) from exc
+        _raise_guardrail_conflict(exc, req.file_path, req.output_path)
     except Exception as exc:
         from khensu_services.copilot.render_validator import InvalidRenderParameter
         if isinstance(exc, InvalidRenderParameter):

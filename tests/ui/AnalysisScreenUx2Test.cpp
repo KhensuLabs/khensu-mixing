@@ -7,6 +7,7 @@
 #include <set>
 #include "ui/Dashboard/MixCraftPanel.h"
 #include "ui/shared/SessionStateStrip.h"
+#include "session/RenderNaming.h"
 #include "ui/shared/NavIcons.h"
 #include "ui/shared/ServiceHealthWidget.h"
 #include "ui/shared/ServiceStatusText.h"
@@ -72,9 +73,6 @@ TEST_CASE("The session strip drops the least useful figure instead of truncating
     st.versionCount = 4;
     st.severe = 2;
     st.moderate = 5;
-    st.checked = true;
-    st.resolved = 2;
-    st.worse = 1;
     st.target = "Glitch Hop, Streaming";
     st.analysis = SessionStateStrip::State::Analysis::Ready;
     SessionStateStrip strip;
@@ -143,4 +141,15 @@ TEST_CASE("The readiness breakdown lays its rows and weighting inside the card (
     juce::Graphics g(img);
     panel.paint(g); // draws without asserting at its preferred height
     SUCCEED();
+}
+
+TEST_CASE("A fix render's name keeps whole words of the finding id (AUD-UI-003)", "[ux2][render-name]")
+{
+    using khensu::render_naming::idToken;
+    CHECK(idToken("true_peak_above_ceiling_ab12cd34") == "true_peak_above");
+    CHECK(idToken("dc_offset_f1") == "dc_offset_f1");                // short: whole
+    CHECK(idToken("stereo_too_wide_f1") == "stereo_too_wide");       // cut lands on a boundary
+    CHECK(idToken("lufs_below_range_file") == "lufs_below_range");   // exactly at the limit
+    CHECK(idToken("abcdefghijklmnopqrstuvwxyz") == "abcdefghijklmnop"); // no boundary to keep
+    CHECK(idToken("true_peak_above_ceiling", 8) == "true");
 }

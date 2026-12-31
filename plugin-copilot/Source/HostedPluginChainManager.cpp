@@ -143,26 +143,45 @@ bool runInstance(HostedPluginChainManager::Slot& slot, juce::AudioBuffer<float>&
 
 } // namespace
 
-class HostedPluginChainManager::LatencyListener final : public juce::AudioProcessorListener {
+/// Runs on whichever thread changes the plugin, the audio thread included:
+/// only counts edits and forwards latency changes.
+class HostedPluginChainManager::InstanceListener final : public juce::AudioProcessorListener {
   public:
-    explicit LatencyListener(HostedPluginChainManager& owner) : owner_(owner) {}
-    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+    InstanceListener(HostedPluginChainManager& owner, Slot& slot) : owner_(owner), slot_(slot) {}
+
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override { countEdit(); }
     void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override
     {
         if (details.latencyChanged) owner_.notifyLatencyChanged();
+        if (details.programChanged || details.nonParameterStateChanged) countEdit();
+    }
+
+    /// Set around a state read: some plugins report a change from their own
+    /// save, which would ask for the next read forever.
+    void setReading(bool reading) noexcept
+    {
+        readingThread_.store(reading ? juce::Thread::getCurrentThreadId() : nullptr);
     }
 
   private:
+    void countEdit() noexcept
+    {
+        if (readingThread_.load() != juce::Thread::getCurrentThreadId()) slot_.stateEdits.fetch_add(1);
+    }
+
     HostedPluginChainManager& owner_;
+    Slot& slot_;
+    std::atomic<juce::Thread::ThreadID> readingThread_{nullptr};
 };
+
+HostedPluginChainManager::Slot::Slot() = default;
 
 HostedPluginChainManager::Slot::~Slot()
 {
-    if (instance != nullptr && listener != nullptr) instance->removeListener(listener);
+    if (instance != nullptr && listener != nullptr) instance->removeListener(listener.get());
 }
 
-HostedPluginChainManager::HostedPluginChainManager()
-    : alive_(std::make_shared<AliveToken>()), latencyListener_(std::make_unique<LatencyListener>(*this))
+HostedPluginChainManager::HostedPluginChainManager() : alive_(std::make_shared<AliveToken>())
 {
     alive_->owner = this;
 }
@@ -202,10 +221,8 @@ HostedPluginChainManager::~HostedPluginChainManager()
         const auto detach = [](const std::shared_ptr<Chain>& chain) {
             if (chain == nullptr) return;
             for (const auto& slot : *chain)
-                if (slot != nullptr && slot->instance != nullptr && slot->listener != nullptr) {
-                    slot->instance->removeListener(slot->listener);
-                    slot->listener = nullptr;
-                }
+                if (slot != nullptr && slot->instance != nullptr && slot->listener != nullptr)
+                    slot->instance->removeListener(slot->listener.get());
         };
         detach(chainToClear);
         for (const auto& retired : retiredToClear) detach(retired.chain);
@@ -223,9 +240,9 @@ HostedPluginChainManager::~HostedPluginChainManager()
 HostedPluginChainManager::PrepareParams HostedPluginChainManager::prepareParamsLocked() const
 {
     PrepareParams params;
-    params.sampleRate = sampleRate_;
-    params.blockSize = blockSize_;
-    params.channels = preparedChannels_;
+    params.sampleRate = sampleRate_.load(std::memory_order_relaxed);
+    params.blockSize = blockSize_.load(std::memory_order_relaxed);
+    params.channels = preparedChannels_.load(std::memory_order_relaxed);
     params.generation = prepareGeneration_;
     return params;
 }
@@ -279,11 +296,14 @@ void HostedPluginChainManager::prepareToPlay(double sampleRate, int samplesPerBl
         // add/remove (audit L10); the audio thread never takes it. No hosted
         // instance is called while it is held (CRIT-01).
         const juce::ScopedLock sl(mutex_);
-        sampleRate_ = sampleRate > 0.0 ? sampleRate : 44100.0;
-        blockSize_ = juce::jmax(1, samplesPerBlock);
-        preparedChannels_ = juce::jlimit(1, 2, preparedChannels);
+        const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+        const int bs = juce::jmax(1, samplesPerBlock);
+        const int ch = juce::jlimit(1, 2, preparedChannels);
+        sampleRate_.store(sr, std::memory_order_release);
+        blockSize_.store(bs, std::memory_order_release);
+        preparedChannels_.store(ch, std::memory_order_release);
         nonRealtime_.store(nonRealtime, std::memory_order_relaxed);
-        partialWetDry_.setSize(preparedChannels_, blockSize_);
+        partialWetDry_.setSize(ch, bs);
         midi_.ensureSize(kMidiReserveBytes);
         ++prepareGeneration_;
         released_ = false;
@@ -391,14 +411,12 @@ void HostedPluginChainManager::setNonRealtime(bool nonRealtime) noexcept
 
 int HostedPluginChainManager::getPreparedBlockSize() const noexcept
 {
-    const juce::ScopedLock sl(mutex_);
-    return blockSize_;
+    return blockSize_.load(std::memory_order_acquire);
 }
 
 double HostedPluginChainManager::getPreparedSampleRate() const noexcept
 {
-    const juce::ScopedLock sl(mutex_);
-    return sampleRate_;
+    return sampleRate_.load(std::memory_order_acquire);
 }
 
 bool configureHostedLayout(juce::AudioPluginInstance& instance, int channels)
@@ -453,8 +471,9 @@ int HostedPluginChainManager::processBlock(juce::AudioBuffer<float>& buffer, boo
         }
 
         const int numChannels = buffer.getNumChannels();
-        const int maxBlock = juce::jmax(1, blockSize_);
-        const int mixChans = juce::jmin(numChannels, preparedChannels_, partialWetDry_.getNumChannels(), 2);
+        const int maxBlock = juce::jmax(1, blockSize_.load(std::memory_order_acquire));
+        const int mixChans = juce::jmin(numChannels, preparedChannels_.load(std::memory_order_acquire),
+                                        partialWetDry_.getNumChannels(), 2);
 
         // A host block larger than the prepared size is split into sub-blocks
         // of at most blockSize_ (audit M4): hosted instances must never see
@@ -600,14 +619,63 @@ uint64_t HostedPluginChainManager::readyNewSlot(Slot& slot, const juce::MemoryBl
         params = prepareParamsLocked();
     }
     prepareSlotUnlocked(slot, params);
-    slot.listener = latencyListener_.get();
-    slot.instance->addListener(slot.listener);
+    slot.listener = std::make_unique<InstanceListener>(*this, slot);
+    slot.instance->addListener(slot.listener.get());
 
     // A hosted plugin owns its opaque state contract. It must be restored only
     // after prepareToPlay(), and only from the message/control thread.
     if (pluginState != nullptr && pluginState->getSize() != 0)
         slot.instance->setStateInformation(pluginState->getData(), static_cast<int>(pluginState->getSize()));
+
+    // Audit L-1: seed the message-thread state cache right after load/restore
+    // so an off-thread getStateInformation() always has a valid snapshot.
+    readState(slot);
     return params.generation;
+}
+
+void HostedPluginChainManager::readState(Slot& slot)
+{
+    // Counted before the read: an edit made while it runs asks for another.
+    const auto edits = slot.stateEdits.load();
+    juce::MemoryBlock state;
+    if (slot.listener != nullptr) slot.listener->setReading(true);
+    slot.instance->getStateInformation(state);
+    if (slot.listener != nullptr) slot.listener->setReading(false);
+    {
+        const juce::SpinLock::ScopedLockType stateLock(slot.cachedStateLock);
+        slot.cachedState.swapWith(state);
+    }
+    slot.cachedEdits.store(edits);
+    slot.editedSinceRead = false;
+    slot.lastStateReadMs = juce::Time::getMillisecondCounter();
+}
+
+void HostedPluginChainManager::refreshEditedState()
+{
+    if (nonRealtime_.load(std::memory_order_relaxed)) return; // a bounce: nothing is edited by hand
+    std::vector<std::shared_ptr<Slot>> slots;
+    {
+        const juce::ScopedLock sl(mutex_);
+        for (const auto& slot : *activeChainOwner_)
+            if (slot != nullptr && slot->instance != nullptr) slots.push_back(slot);
+    }
+    bool hasRead = false;
+    for (const auto& slot : slots) {
+        const bool paused = slot->stateEdits.load() == slot->editsAtLastTick;
+        if (!paused) slot->editedSinceRead = true;
+        // Not every plugin reports what its own window changes: with the
+        // window open it counts as being edited, until one read after it closes.
+        const bool editorOpen = slot->instance->getActiveEditor() != nullptr;
+        if (editorOpen || slot->editorWasOpen) slot->stateEdits.fetch_add(1);
+        slot->editorWasOpen = editorOpen;
+        slot->editsAtLastTick = slot->stateEdits.load();
+
+        if (hasRead || !slot->hasUnsavedEdits()) continue;
+        const bool ready = paused && (slot->editedSinceRead || !editorOpen);
+        if (!ready && juce::Time::getMillisecondCounter() - slot->lastStateReadMs < kBusyStateReadMs) continue;
+        readState(*slot);
+        hasRead = true;
+    }
 }
 
 void HostedPluginChainManager::addPlaceholder(const PersistedSlot& saved)
@@ -648,6 +716,8 @@ HostedPluginChainManager::confirmPlaceholder(int slotIndex)
     if (slotIndex < 0 || slotIndex >= static_cast<int>(activeChainOwner_->size())) return std::nullopt;
     const auto& slot = (*activeChainOwner_)[static_cast<size_t>(slotIndex)];
     if (slot == nullptr || !slot->isPlaceholder() || slot->placeholderLoadRequested) return std::nullopt;
+    // MED-08: the restore already has this one queued.
+    if (slot->placeholderReason == PlaceholderReason::Loading) return std::nullopt;
     slot->placeholderLoadRequested = true;
 
     PlaceholderLoadRequest request;
@@ -671,6 +741,15 @@ bool HostedPluginChainManager::setPlaceholderReason(uint64_t slotId, Placeholder
     slot->placeholderDetail = detail;
     slot->placeholderLoadRequested = false;
     return true;
+}
+
+std::optional<HostedPluginChainManager::PlaceholderReason>
+HostedPluginChainManager::getPlaceholderReason(uint64_t slotId) const
+{
+    const juce::ScopedLock sl(mutex_);
+    const auto slot = findSlotLocked(slotId);
+    if (slot == nullptr || !slot->isPlaceholder()) return std::nullopt;
+    return slot->placeholderReason;
 }
 
 bool HostedPluginChainManager::replacePlaceholder(uint64_t slotId, std::unique_ptr<juce::AudioPluginInstance> instance,
@@ -784,6 +863,52 @@ void HostedPluginChainManager::clear()
     if (chainToClear != nullptr && !chainToClear->empty()) releaseOnMessageThread(std::move(chainToClear));
 }
 
+std::vector<uint64_t> HostedPluginChainManager::resetToPlaceholders(const std::vector<PersistedSlot>& saved,
+                                                                    PlaceholderReason reason,
+                                                                    const juce::String& detail)
+{
+    // Built (allocated) before the lock; published as ONE snapshot, so a
+    // save on another thread never sees half of the restored chain and the
+    // retirement list grows by one entry, not one per slot.
+    auto replacement = std::make_shared<Chain>();
+    replacement->reserve(saved.size());
+    for (const auto& entry : saved) {
+        auto slot = std::make_shared<Slot>();
+        slot->name = entry.name.isNotEmpty() ? entry.name : juce::File(entry.filePath).getFileNameWithoutExtension();
+        slot->filePath = entry.filePath;
+        slot->placeholderState = entry.pluginState;
+        slot->placeholderReason = reason;
+        slot->placeholderDetail = detail;
+        slot->bypassed.store(entry.bypassed, std::memory_order_relaxed);
+        slot->wetMix.store(sanitizeWetMix(entry.wetMix), std::memory_order_relaxed);
+        replacement->push_back(std::move(slot));
+    }
+
+    std::vector<uint64_t> ids;
+    ids.reserve(saved.size());
+    std::shared_ptr<Chain> previous;
+    {
+        const juce::ScopedLock sl(mutex_);
+        for (auto& slot : *replacement) {
+            slot->id = nextSlotId_++;
+            ids.push_back(slot->id);
+        }
+        const auto completedEpoch = epoch_.load(std::memory_order_acquire);
+        if (activeChainOwner_->empty() && replacement->empty()) return ids;
+        if (activeChainOwner_->empty()) {
+            // Nothing to retire (see clear()).
+            activeChainOwner_ = std::move(replacement);
+            activeChain_.store(activeChainOwner_.get());
+        } else {
+            pruneCompletedRetirements(completedEpoch);
+            previous = activeChainOwner_;
+            publishReplacement(std::move(replacement), completedEpoch);
+        }
+    }
+    if (previous != nullptr) releaseOnMessageThread(std::move(previous));
+    return ids;
+}
+
 void HostedPluginChainManager::setBypass(int slotIndex, bool bypassed)
 {
     const juce::ScopedLock sl(mutex_);
@@ -812,7 +937,7 @@ void HostedPluginChainManager::reserveDryLines()
 {
     const juce::ScopedLock sl(mutex_);
     if (activeChainOwner_ == nullptr) return;
-    const int cap = static_cast<int>(std::ceil(sampleRate_ * kMaxCompensatedLatencySeconds));
+    const int cap = static_cast<int>(std::ceil(sampleRate_.load(std::memory_order_acquire) * kMaxCompensatedLatencySeconds));
     for (const auto& slot : *activeChainOwner_)
         if (slot != nullptr && slot->instance != nullptr && !slot->needsPrepare.load(std::memory_order_acquire))
             slot->dryCompDelay.reserve(juce::jmin(cap, juce::jmax(0, slot->instance->getLatencySamples())));
@@ -825,7 +950,7 @@ int HostedPluginChainManager::getActiveLatency() const noexcept
     for (const auto& slot : *activeChainOwner_) {
         // A slot waiting for its message-thread prepare runs dry (CRIT-01).
         if (slot != nullptr && !slot->needsPrepare.load(std::memory_order_acquire)
-            && canRunAt(*slot, preparedChannels_, blockSize_))
+            && canRunAt(*slot, preparedChannels_.load(std::memory_order_acquire), blockSize_.load(std::memory_order_acquire)))
             totalLatency += compensatedLatency(*slot);
     }
     return totalLatency;
@@ -840,7 +965,8 @@ double HostedPluginChainManager::getTailLengthSeconds() const
     double tail = 0.0;
     for (const auto& slot : *activeChainOwner_) {
         if (slot == nullptr || slot->bypassed.load(std::memory_order_relaxed)
-            || slot->needsPrepare.load(std::memory_order_acquire) || !canRunAt(*slot, preparedChannels_, blockSize_))
+            || slot->needsPrepare.load(std::memory_order_acquire)
+            || !canRunAt(*slot, preparedChannels_.load(std::memory_order_acquire), blockSize_.load(std::memory_order_acquire)))
             continue;
         const double slotTail = slot->instance->getTailLengthSeconds();
         if (!std::isfinite(slotTail) || slotTail > kInfiniteThresholdSeconds) return kInfiniteTailFallbackSeconds;
@@ -861,6 +987,27 @@ std::vector<HostedPluginChainManager::PersistedSlot> HostedPluginChainManager::c
         slots.assign(activeChainOwner_->begin(), activeChainOwner_->end());
     }
 
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    const bool canQueryLive = (mm == nullptr || mm->currentThreadHasLockedMessageManager());
+    if (!canQueryLive) {
+        // Audit L-1: never a hosted state call on this thread. The message
+        // thread reads what was edited since it last did.
+        struct Request {
+            std::vector<std::shared_ptr<Slot>> slots;
+            juce::WaitableEvent done;
+        };
+        const auto request = std::make_shared<Request>();
+        for (const auto& slot : slots)
+            if (slot != nullptr && slot->instance != nullptr && slot->hasUnsavedEdits()) request->slots.push_back(slot);
+        if (!request->slots.empty() && juce::MessageManager::callAsync([request] {
+                for (const auto& slot : request->slots)
+                    if (slot->hasUnsavedEdits()) readState(*slot);
+                request->slots.clear();
+                request->done.signal();
+            }))
+            request->done.wait(kSaveWaitMs);
+    }
+
     std::vector<PersistedSlot> result;
     result.reserve(slots.size());
     for (const auto& slot : slots) {
@@ -873,10 +1020,13 @@ std::vector<HostedPluginChainManager::PersistedSlot> HostedPluginChainManager::c
         persisted.wetMix = slot->wetMix.load(std::memory_order_relaxed);
         // A placeholder keeps the state it was saved with (audit M5): saving
         // on a machine that lacks the plugin must not drop it from the project.
-        if (slot->instance != nullptr)
-            slot->instance->getStateInformation(persisted.pluginState);
-        else
+        if (slot->instance != nullptr) {
+            if (canQueryLive) readState(*slot);
+            const juce::SpinLock::ScopedLockType stateLock(slot->cachedStateLock);
+            persisted.pluginState = slot->cachedState;
+        } else {
             persisted.pluginState = slot->placeholderState;
+        }
         result.push_back(std::move(persisted));
     }
     // Our references may be the last ones to a slot removed meanwhile; hosted
@@ -904,6 +1054,7 @@ std::vector<HostedPluginChainManager::SlotInfo> HostedPluginChainManager::getSlo
             if (info.missing) {
                 info.quarantined = slot->placeholderReason == PlaceholderReason::Quarantined;
                 info.needsConfirmation = slot->placeholderReason == PlaceholderReason::NeedsConfirmation;
+                info.loading = slot->placeholderReason == PlaceholderReason::Loading;
                 info.loadRequested = slot->placeholderLoadRequested;
                 info.placeholderDetail = slot->placeholderDetail;
             } else {
@@ -948,6 +1099,7 @@ void HostedPluginChainManager::reap()
         jassert(retiredChains_.size() <= kMaxRetiredChains);
     }
     toFree.clear();
+    refreshEditedState();
 }
 
 } // namespace khensu

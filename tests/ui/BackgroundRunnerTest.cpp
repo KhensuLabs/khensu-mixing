@@ -78,16 +78,20 @@ TEST_CASE("BackgroundRunner: a job queued before a session change is stale after
 TEST_CASE("BackgroundRunner raises isShuttingDown before draining", "[split][runner]")
 {
     BackgroundRunner runner;
+    std::atomic<bool> started{false};
     std::atomic<bool> sawShutdown{false};
     // A long job that only finishes once it sees the flag: if shutdown()
     // drained first, this would hang until the drain timeout.
     runner.runLong([&] {
+        started = true;
         const auto start = juce::Time::getMillisecondCounter();
         while (!runner.isShuttingDown() && juce::Time::getMillisecondCounter() - start < 10000)
             juce::Thread::sleep(1);
         sawShutdown = runner.isShuttingDown();
     });
-    juce::Thread::sleep(20);
+    // Wait for the job to be running: shutdown() removes a job that is still
+    // queued, and on a loaded machine 20 ms was not always enough to start it.
+    REQUIRE(waitFor([&] { return started.load(); }));
     CHECK_FALSE(runner.isShuttingDown());
     runner.shutdown();
     CHECK(sawShutdown.load());

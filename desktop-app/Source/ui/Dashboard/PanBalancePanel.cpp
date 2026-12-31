@@ -159,7 +159,7 @@ void PanBalancePanel::paint(juce::Graphics& g)
                     hover_.addColumn(x - w * 0.5f, x + w * 0.5f, lane,
                                      band.name + " " + juce::String(juce::roundToInt(100.0f * (float)i / (float)(n - 1)))
                                          + " % " + TRANS("through") + ": "
-                                         + (std::abs(bias) < 0.02f ? TRANS("centred")
+                                         + (std::abs(bias) < 0.02f ? TRANS("centered")
                                             : juce::String(juce::roundToInt(std::abs(bias) * 100.0f)) + " % "
                                                   + (bias > 0.0f ? TRANS("right") : TRANS("left")))
                                          + ", " + TRANS("side") + " " + juce::String(juce::roundToInt(band.sideShare * 100.0f))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import logging
+import math
 from pathlib import Path
 
 import numpy as np
@@ -14,22 +15,38 @@ _log = logging.getLogger(__name__)
 
 # Bump this when the BPM/centroid heuristic thresholds are changed so analysis
 # results can be tied to the exact genre-detection version that produced them.
-GENRE_HEURISTIC_VERSION = "1.0.0"
+GENRE_HEURISTIC_VERSION = "1.1.0"
 
 
 # Share of power below 120 Hz above which a dark, half-time-read track is
 # treated as 808-driven trap rather than lo-fi.
 _TRAP_SUB_WEIGHT = 0.45
+# -80 dBFS RMS: under it the file is silence, whatever tempo it was given.
+_SILENT_RMS = 1e-4
 
 
-def estimate_genre_and_subgenre(y: np.ndarray, sr: int, bpm: float) -> tuple[str, str]:
+def estimate_genre_and_subgenre(y: np.ndarray, sr: int, bpm: float,
+                                bpm_confidence: float | None = None) -> tuple[str, str]:
     """Estimate genre and subgenre based on tempo and spectral features.
 
     The tempo bands below span roughly 60-200 BPM (the genre_targets.json
     tempo convention), so a beat tracker's octave error outside that window
     (a 55 BPM half-time read, a 240 BPM double-time read) is folded back
     into it before the bands are applied.
+
+    Returns ``("", "")`` when there is nothing to go on (AUD-FALSE-004): no
+    tempo, a tempo with no beat behind it (``bpm_confidence`` 0), or silence.
+    The tree's first question is the tempo, and a tempo
+    of 0 used to fall into the slow branch, so silence and a sine tone were
+    both "hiphop / lofi".
     """
+    if not math.isfinite(float(bpm)) or bpm <= 0.0:
+        return "", ""
+    if bpm_confidence is not None and bpm_confidence <= 0.0:
+        return "", ""
+    samples = np.asarray(y, dtype=float)
+    if samples.size == 0 or float(np.sqrt(np.mean(np.square(samples)))) < _SILENT_RMS:
+        return "", ""
     bpm = fold_bpm_to_window(bpm, 60.0, 200.0)
     try:
         from khensu_services.analysis import _lean_spectral as _lean

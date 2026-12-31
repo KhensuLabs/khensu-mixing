@@ -29,6 +29,13 @@ DDL_015 = _MIGRATIONS[15]  # genre_examples
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
 _conn_path: str | None = None
+_on_close_hooks: list = []
+
+
+def register_close_hook(fn) -> None:
+    with _lock:
+        if fn not in _on_close_hooks:
+            _on_close_hooks.append(fn)
 
 
 def _db_path() -> str:
@@ -77,7 +84,14 @@ def connection() -> Iterator[sqlite3.Connection]:
                     pass
             _conn = _open(path)
             _conn_path = path
-        yield _conn
+        try:
+            yield _conn
+        except BaseException:
+            try:
+                _conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
 
 
 def close() -> None:
@@ -87,3 +101,8 @@ def close() -> None:
             _conn.close()
         _conn = None
         _conn_path = None
+        for hook in list(_on_close_hooks):
+            try:
+                hook()
+            except Exception:
+                pass

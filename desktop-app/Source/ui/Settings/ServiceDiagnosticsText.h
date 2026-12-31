@@ -150,7 +150,7 @@ inline juce::String registryLine(const juce::var& v)
         for (const auto& p : obj->getProperties()) {
             ++n;
             auto lic = p.value[api::fields::ModelRegistryEntry::license].toString().trim();
-            if (lic.isEmpty()) lic = TRANS("licence not stated");
+            if (lic.isEmpty()) lic = TRANS("license not stated");
             auto it = std::find_if(licences.begin(), licences.end(), [&](const auto& e) { return e.first == lic; });
             if (it == licences.end())
                 licences.emplace_back(lic, 1);

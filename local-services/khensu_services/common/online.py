@@ -180,6 +180,9 @@ _DEFAULT_ONLINE = {
     # port to the local network, so it is off until the user turns it on
     # (and the master switch must be on too).
     "lan_listening": False,
+    # DAW Phase 2: optional Gemini second listener. Uploads short audio clips
+    # (<= 30 s), so it is opt-in (off by default) and also gated by the master switch.
+    "audio_second_listener": False,
 }
 
 

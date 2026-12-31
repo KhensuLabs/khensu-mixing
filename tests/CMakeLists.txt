@@ -1,4 +1,5 @@
 add_executable(KhensuCoreTests
+    support/IsolatedDataDir.cpp  # AUD-DB-001: never the real profile
     shared-core/test_event_hub.cpp
     shared-core/test_version.cpp
     shared-core/test_session_model.cpp
@@ -108,6 +109,7 @@ catch_discover_tests(KhensuCoreTests PROPERTIES LABELS "KhensuCoreTests" SKIP_RE
 
 # ── UI tests (KhensuTests) ────────────────────────────────────────────────────
 add_executable(KhensuTests
+    support/IsolatedDataDir.cpp  # AUD-DB-001: never the real profile
     ui/support/JuceGuiTestListener.cpp
     ui/ModalFocusTest.cpp
     ui/UiPaintBenchTest.cpp
@@ -182,6 +184,7 @@ add_executable(KhensuTests
     ui/AnalysisServiceTest.cpp
     ui/AnalysisControllerTest.cpp
     ui/FixVerificationTest.cpp
+    ui/FixCardTest.cpp
     ui/IssueServiceTest.cpp
     ui/WorkflowEnhancementsTest.cpp  # ENH-1/ENH-2/AUTO-3/UXR-9/UXR-10
     ui/HeroSpectrumModelTest.cpp  # UI-1 / OVH-6
@@ -212,6 +215,8 @@ add_executable(KhensuTests
     ui/MasteringAgentPanelTest.cpp
     ui/SectionIntensityPanelTest.cpp
     ui/ExportDeliveryPanelsTest.cpp
+    ui/AudioArtworkLoaderTest.cpp
+    ui/AutopilotPanelTest.cpp
     ui/CeDeliveryPanelsTest.cpp  # CE-DEL-1..4
     ui/HttpBridgeDynamicJobRoutesTest.cpp
     ui/ServiceContractRegressionTest.cpp
@@ -258,6 +263,7 @@ add_executable(KhensuTests
     ui/CoachMarkCardTest.cpp  # UX-15
     ui/IntakeTextTest.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/session/PlaybackEngine.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/diagnostics/RunProfile.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/session/LivePreviewStage.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/session/SessionService.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/session/PlaybackService.cpp
@@ -287,6 +293,7 @@ add_executable(KhensuTests
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/analysis/DeepAnalysisJobRunner.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Copilot/MasteringAgentPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Copilot/AutoMixPanel.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Copilot/AutopilotPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Settings/LlmProviderPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/NlCommandOverlay.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/VoiceRecorder.cpp  # CE-AG-4
@@ -305,6 +312,7 @@ add_executable(KhensuTests
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/StemViz.cpp  # VIZ-5
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Dashboard/SongTimelineCard.cpp  # VIZ-2
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Dashboard/MultiLaneHeatmap.cpp  # VIS-1 heatmap on ChartKit
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/SessionIntake/IntakeQueueList.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/SessionIntake/TargetSetupPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/SessionIntake/TargetOverrideEditor.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/Milestones.cpp
@@ -312,7 +320,9 @@ add_executable(KhensuTests
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/ExportDelivery/PlatformMastersPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/ExportDelivery/DeliveryQaPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/ExportDelivery/DeliveryQaPanel_CeDelivery.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/ExportDelivery/ReportPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/ExportDelivery/DeliveryPackagePanel.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/VocalWorkspace/DereverbPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/ExportDelivery/ProjectBoardPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/ExportDelivery/AlbumConsistencyView.cpp  # VIZ-N2
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/ExportDelivery/VisualReport.cpp  # VIZ-N5
@@ -352,6 +362,8 @@ add_executable(KhensuTests
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/AnalysisPendingOverlay.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/CrashReporter.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/UpdateInstaller.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/FilesInUse.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/UpdatePanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/diagnostics/DiagnosticsBundle.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/OnboardingWizard.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/shared/PanelDockManager.cpp
@@ -365,6 +377,7 @@ add_executable(KhensuTests
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/ReferenceLibrary/ReferenceScanPanel.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/ReferenceLibrary/GenreFitChart.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Settings/SettingsScreen.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Settings/SettingsScreen_Layout.cpp
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Settings/CalibrationPanel.cpp  # CUT-10
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Settings/ComponentsPanel.cpp  # FEAT-10
     ${CMAKE_SOURCE_DIR}/desktop-app/Source/ui/Dashboard/GenreFitPanel.cpp  # NEW-3
@@ -413,6 +426,7 @@ catch_discover_tests(KhensuTests PROPERTIES LABELS "KhensuTests" SKIP_RETURN_COD
 # AllocationGuard.cpp replaces global operator new/delete binary-wide - kept
 # in its own target so the counting operators never leak into KhensuTests.
 add_executable(KhensuPluginTests
+    support/IsolatedDataDir.cpp  # AUD-DB-001: never the real profile
     plugin/AllocationGuard.cpp
     plugin/PluginLatencyCompTest.cpp
     plugin/PluginRetirementTest.cpp
@@ -441,6 +455,7 @@ add_executable(KhensuPluginTests
     # CE-DAW-3 / CE-DAW-4
     plugin/CopilotLiveAnalysisTest.cpp
     plugin/CopilotFixAutomationTest.cpp
+    plugin/EngineStatusChipTest.cpp
     # CE-ENG-4
     plugin/PluginCrashHandlerTest.cpp
     # CON-1: the Suggestions tab shares the issue queue's state
@@ -515,6 +530,7 @@ catch_discover_tests(KhensuPluginTests PROPERTIES LABELS "KhensuPluginTests" SKI
 # the genre corridor, the error banner hold, Delta states, Cancel stems and
 # the saved window bounds.
 target_sources(KhensuTests PRIVATE ui/PortedUxTest.cpp)
+target_sources(KhensuTests PRIVATE ui/RunProfileTest.cpp)  # AUD-CODE-001 app log, AUD-CI-002 window size
 
 # Opus audit LOW-03 / LOW-04 / LOW-05 / LOW-06 / MED-11 / LOW-24: EQ switch
 # crossfades, the dry line's delay crossfade and history carry, monitor solo
@@ -547,3 +563,7 @@ khensu_conversion_warnings(
 target_sources(KhensuPluginTests PRIVATE plugin/HostedChainThreadedPrepareTest.cpp plugin/HostedPlaceholderSlotTest.cpp plugin/HostedLoadQuarantineTest.cpp plugin/SelfHostingGuardTest.cpp)  # CRIT-01, MED-08, LOW-18
 target_sources(KhensuPluginTests PRIVATE plugin/StatePathPolicyTest.cpp plugin/OpusAuditStateTest.cpp plugin/OpusAuditRuntimeTest.cpp)  # Opus audit CRIT-02/04, HIGH-02/03, MED-01/02/04/05/06/15-18/20, LOW-01/02/04/09/20-22
 khensu_conversion_warnings(plugin/StatePathPolicyTest.cpp plugin/OpusAuditStateTest.cpp plugin/OpusAuditRuntimeTest.cpp)
+# Opus audit HIGH-03 (one unload budget, the UnloadReaper) and MED-08 (hosted
+# restore one slot per message-loop turn, supersede, destroy mid-restore).
+target_sources(KhensuPluginTests PRIVATE plugin/UnloadAndRestoreTest.cpp)
+khensu_conversion_warnings(plugin/UnloadAndRestoreTest.cpp)

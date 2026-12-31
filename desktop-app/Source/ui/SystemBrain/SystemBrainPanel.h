@@ -43,6 +43,7 @@ class SystemBrainPanel final : public juce::Component, private juce::Timer {
     // "what is the brain actually running" is answerable from inside the app.
     juce::Label serviceInfoLabel_;
     void fetchServiceInfo();
+    bool serviceInfoWaitingForEngine_ = false;
 
     juce::TextEditor searchInput_;
     juce::String searchText_;

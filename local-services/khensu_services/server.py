@@ -17,7 +17,9 @@ from concurrent librosa loads), a 1-worker separation pool, and a dedicated
 LLM pool so a slow model call can never starve DSP work.
 """
 import asyncio
+import contextlib
 import os
+import re
 import threading
 from contextlib import asynccontextmanager
 
@@ -55,9 +57,20 @@ from khensu_services.version import SERVICE_VERSION
 #: cold launch. Requests other than /health wait for this (bounded), so the
 #: first imports happen on one thread. Not done in the lifespan itself: these
 #: imports take 1-5 s and /health must answer at once.
-_heavy_imports_ready = threading.Event()
-_warm_start_started = threading.Event()
+from khensu_services.common.warm_start import (  # noqa: E402
+    heavy_imports_ready as _heavy_imports_ready,
+    warm_start_started as _warm_start_started,
+)
 _HEAVY_IMPORT_WAIT_S = 30.0
+
+#: Registering, polling and cancelling an analysis job import nothing, so
+#: they answer during warm-start; the job's worker waits for the imports
+#: (common/warm_start.py, AUD-FEAT-001).
+_JOB_CONTROL_PATH = re.compile(r"^/analyze/(?:start|status/[^/]+|[^/]+/cancel)$")
+
+
+def _waits_for_heavy_imports(path: str) -> bool:
+    return path not in {"/health", "/shutdown"} and _JOB_CONTROL_PATH.match(path) is None
 
 
 def _import_heavy_stacks() -> None:
@@ -65,6 +78,12 @@ def _import_heavy_stacks() -> None:
     for name in ("numpy", "scipy", "scipy.signal", "scipy.stats", "librosa", "librosa.beat",
                  "librosa.feature", "librosa.onset", "pyloudnorm"):
         importlib.import_module(name)
+    # The two stacks both the DSP scans (librosa.segment) and the genre model
+    # (laion_clap) import, which run on separate threads from the first
+    # analysis on (AUD-PERF-001): loaded here, neither is first to it.
+    for name in ("pandas", "sklearn.metrics", "sklearn.preprocessing"):
+        with contextlib.suppress(ImportError):
+            importlib.import_module(name)
 
 
 async def _await_heavy_imports() -> None:
@@ -143,6 +162,20 @@ async def _lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001 - shutdown must continue
             pass
         shutdown_executors()
+        # Close shared SQLite handles cleanly so WAL -shm files are removed when
+        # the last handle exits.
+        import sys as _sys
+        for _mod_name in (
+            "khensu_services.collab.db",
+            "khensu_services.events.db",
+            "khensu_services.feedback.db",
+        ):
+            try:
+                _mod = _sys.modules.get(_mod_name)
+                if _mod is not None and hasattr(_mod, "close"):
+                    _mod.close()
+            except Exception:  # noqa: BLE001 - shutdown must continue
+                pass
 
 
 # Interactive API docs and the schema route are a development aid, not part of
@@ -209,6 +242,20 @@ class _RequestGateMiddleware:
         self.app = app_
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "websocket":
+            # Audit L-5: authenticate websocket scopes with the same bearer token
+            # rule as HTTP so any future websocket route is never exposed unauthenticated.
+            fastapi_app = scope.get("app", app)
+            if verify_token not in fastapi_app.dependency_overrides:
+                headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                           for k, v in scope.get("headers", [])}
+                try:
+                    check_bearer_token(bearer_from_header(headers.get("authorization")))
+                except HTTPException:
+                    await send({"type": "websocket.close", "code": 1008})
+                    return
+            await self.app(scope, receive, send)
+            return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -229,7 +276,7 @@ class _RequestGateMiddleware:
                 await _reply(scope, receive, send, exc.status_code, exc.detail)
                 return
 
-        if path not in {"/health", "/shutdown"}:
+        if _waits_for_heavy_imports(path):
             await _await_heavy_imports()
 
         content_length = headers.get("content-length")
@@ -366,6 +413,9 @@ app.include_router(collab_router, dependencies=_PROTECTED)
 # has 12 - the route applies its own channel-at-a-time working-set budget.
 from khensu_services.analysis.router_immersive import router as _immersive_router  # noqa: E402
 app.include_router(_immersive_router, dependencies=_PROTECTED)
+# DAW control Phase 1: FL Studio SysEx bridge over loopMIDI.
+from khensu_services.daw.router_daw import router as _daw_router  # noqa: E402
+app.include_router(_daw_router, dependencies=_PROTECTED)
 
 
 from typing import Any as _Any  # noqa: E402

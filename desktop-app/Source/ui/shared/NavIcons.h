@@ -31,6 +31,21 @@ enum class Icon {
     References, ///< a record
     Help,       ///< a question mark in a circle
     Settings,   ///< a cog
+    // Extended studio chrome & transport icons (same 24x24 1.5px vector family)
+    Play,
+    Pause,
+    Stop,
+    VolumeHigh,
+    VolumeMid,
+    VolumeLow,
+    VolumeMute,
+    Undo,
+    Redo,
+    Monitor,
+    ChevronDown,
+    ChevronRight,
+    PopOut,
+    BrandMark,  ///< geometric wave-prism emblem for the Khensu wordmark
 };
 
 namespace detail {
@@ -195,13 +210,112 @@ inline juce::Path path(Icon icon)
         p.addEllipse(9.0f, 9.0f, 6.0f, 6.0f);
         break;
     }
+    case Icon::Play:
+        p.startNewSubPath(7.5f, 4.5f);
+        p.lineTo(19.5f, 12.0f);
+        p.lineTo(7.5f, 19.5f);
+        p.closeSubPath();
+        break;
+    case Icon::Pause:
+        p.addRoundedRectangle(6.5f, 5.0f, 3.5f, 14.0f, 1.2f);
+        p.addRoundedRectangle(14.0f, 5.0f, 3.5f, 14.0f, 1.2f);
+        break;
+    case Icon::Stop:
+        p.addRoundedRectangle(6.0f, 6.0f, 12.0f, 12.0f, 2.0f);
+        break;
+    case Icon::VolumeHigh:
+    case Icon::VolumeMid:
+    case Icon::VolumeLow:
+    case Icon::VolumeMute:
+        // Speaker cone
+        p.startNewSubPath(3.5f, 9.5f);
+        p.lineTo(7.5f, 9.5f);
+        p.lineTo(12.0f, 5.5f);
+        p.lineTo(12.0f, 18.5f);
+        p.lineTo(7.5f, 14.5f);
+        p.lineTo(3.5f, 14.5f);
+        p.closeSubPath();
+        if (icon == Icon::VolumeMute) {
+            line(p, 15.5f, 9.0f, 20.5f, 15.0f);
+            line(p, 20.5f, 9.0f, 15.5f, 15.0f);
+        } else {
+            p.addCentredArc(12.0f, 12.0f, 4.0f, 4.0f, 0.0f, 0.7f, 2.44f, true);
+            if (icon == Icon::VolumeMid || icon == Icon::VolumeHigh)
+                p.addCentredArc(12.0f, 12.0f, 7.0f, 7.0f, 0.0f, 0.62f, 2.52f, true);
+            if (icon == Icon::VolumeHigh)
+                p.addCentredArc(12.0f, 12.0f, 9.6f, 9.6f, 0.0f, 0.56f, 2.58f, true);
+        }
+        break;
+    case Icon::Undo:
+        p.startNewSubPath(8.0f, 8.5f);
+        p.lineTo(4.0f, 12.0f);
+        p.lineTo(8.0f, 15.5f);
+        p.startNewSubPath(4.5f, 12.0f);
+        p.lineTo(14.5f, 12.0f);
+        p.quadraticTo(20.0f, 12.0f, 20.0f, 16.5f);
+        p.quadraticTo(20.0f, 20.0f, 15.5f, 20.0f);
+        break;
+    case Icon::Redo:
+        p.startNewSubPath(16.0f, 8.5f);
+        p.lineTo(20.0f, 12.0f);
+        p.lineTo(16.0f, 15.5f);
+        p.startNewSubPath(19.5f, 12.0f);
+        p.lineTo(9.5f, 12.0f);
+        p.quadraticTo(4.0f, 12.0f, 4.0f, 16.5f);
+        p.quadraticTo(4.0f, 20.0f, 8.5f, 20.0f);
+        break;
+    case Icon::Monitor:
+        // Studio headphones
+        p.addCentredArc(12.0f, 13.0f, 8.0f, 8.5f, 0.0f, -1.57f, 1.57f, true);
+        p.addRoundedRectangle(3.2f, 12.5f, 3.6f, 7.0f, 1.6f);
+        p.addRoundedRectangle(17.2f, 12.5f, 3.6f, 7.0f, 1.6f);
+        break;
+    case Icon::ChevronDown:
+        p.startNewSubPath(6.0f, 9.0f);
+        p.lineTo(12.0f, 15.0f);
+        p.lineTo(18.0f, 9.0f);
+        break;
+    case Icon::ChevronRight:
+        p.startNewSubPath(9.0f, 6.0f);
+        p.lineTo(15.0f, 12.0f);
+        p.lineTo(9.0f, 18.0f);
+        break;
+    case Icon::PopOut:
+        p.startNewSubPath(14.0f, 4.0f);
+        p.lineTo(20.0f, 4.0f);
+        p.lineTo(20.0f, 10.0f);
+        line(p, 11.5f, 12.5f, 20.0f, 4.0f);
+        p.startNewSubPath(18.0f, 13.5f);
+        p.lineTo(18.0f, 18.5f);
+        p.quadraticTo(18.0f, 20.0f, 16.5f, 20.0f);
+        p.lineTo(5.5f, 20.0f);
+        p.quadraticTo(4.0f, 20.0f, 4.0f, 18.5f);
+        p.lineTo(4.0f, 7.5f);
+        p.quadraticTo(4.0f, 6.0f, 5.5f, 6.0f);
+        p.lineTo(10.5f, 6.0f);
+        break;
+    case Icon::BrandMark:
+        // Geometric diamond prism enclosing a crisp audio impulse wave
+        p.startNewSubPath(12.0f, 2.5f);
+        p.lineTo(21.5f, 12.0f);
+        p.lineTo(12.0f, 21.5f);
+        p.lineTo(2.5f, 12.0f);
+        p.closeSubPath();
+        p.startNewSubPath(5.5f, 12.0f);
+        p.lineTo(8.5f, 12.0f);
+        p.lineTo(10.2f, 7.2f);
+        p.lineTo(13.8f, 16.8f);
+        p.lineTo(15.5f, 12.0f);
+        p.lineTo(18.5f, 12.0f);
+        break;
     }
     return p;
 }
 
 /// Strokes `icon` into `area` (centred, square, scaled from the 24 grid)
-/// at kStroke pixels whatever the size.
-inline void draw(juce::Graphics& g, Icon icon, juce::Rectangle<float> area, juce::Colour colour)
+/// at `strokeWidth` pixels whatever the size.
+inline void draw(juce::Graphics& g, Icon icon, juce::Rectangle<float> area, juce::Colour colour,
+                 float strokeWidth = kStroke)
 {
     if (icon == Icon::None || area.isEmpty()) return;
     auto p = path(icon);
@@ -209,7 +323,7 @@ inline void draw(juce::Graphics& g, Icon icon, juce::Rectangle<float> area, juce
     const auto box = area.withSizeKeepingCentre(side, side);
     p.applyTransform(juce::AffineTransform::scale(side / kGrid).translated(box.getX(), box.getY()));
     g.setColour(colour);
-    g.strokePath(p, juce::PathStrokeType(kStroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath(p, juce::PathStrokeType(strokeWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
 } // namespace khensu::nav_icons

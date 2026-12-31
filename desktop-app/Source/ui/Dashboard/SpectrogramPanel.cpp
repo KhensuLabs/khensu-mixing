@@ -25,7 +25,7 @@ SpectrogramPanel::SpectrogramPanel(IAppController& c) : PanelCard(c, "Spectrogra
 {
     setExplainer(TRANS("Spectrogram"),
                  TRANS("The whole song as level over time and frequency, measured in fine detail. Brighter is louder; the "
-                       "colours span the range shown on the button (0 dB is the song's loudest point). The panel at the "
+                       "colors span the range shown on the button (0 dB is the song's loudest point). The panel at the "
                        "right is the spectrum at the cursor or playhead against the song's average (dashed). Sections run "
                        "along the top and findings mark their frequency range at the left edge. Scroll to zoom, drag to "
                        "pan, double-click for the whole song, click to play from there. 3D Waterfall shows the same data "
@@ -622,6 +622,7 @@ void SpectrogramPanel::updateModeVisibility()
 
 void SpectrogramPanel::resized()
 {
+    PanelCard::resized();
     {
         auto body = bodyArea();
         body.removeFromTop(24);

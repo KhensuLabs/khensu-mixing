@@ -17,6 +17,10 @@ What keeps this from deadlocking:
 * only pool threads are gated (a test or a synchronous caller never waits);
 * a job that already holds a charge is never made to wait for more (a job
   comparing two files charges both but blocks only before its first);
+* a job submitted from inside another job (the intake's stages) shares what
+  its parent holds while the parent is running: audio the parent was charged
+  for costs it nothing, and it never waits, since the parent is usually
+  waiting for it;
 * a single job larger than the budget is admitted once nothing else runs;
 * a wait gives up after ``MAX_WAIT_S`` and proceeds, with a log line.
 
@@ -24,6 +28,7 @@ What keeps this from deadlocking:
 """
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import sys
@@ -86,6 +91,27 @@ def _default_budget() -> int:
     return max(_MIN_BUDGET_BYTES, ram - _RESERVED_BYTES)
 
 
+class _JobScope:
+    """What one pool job holds: ``{audio key: charged bytes}``, plus the job
+    that submitted it. Closed (and emptied) when the job ends."""
+
+    __slots__ = ("held", "open", "parent")
+
+    def __init__(self, parent: "_JobScope | None" = None) -> None:
+        self.held: dict[Any, int] = {}
+        self.open = True
+        self.parent = parent
+
+    def running_ancestors(self) -> "list[_JobScope]":
+        found: list[_JobScope] = []
+        scope = self.parent
+        while scope is not None:
+            if scope.open:
+                found.append(scope)
+            scope = scope.parent
+        return found
+
+
 class MemoryGate:
     """A byte budget shared by the pool threads (see the module docstring)."""
 
@@ -101,32 +127,42 @@ class MemoryGate:
         self.overcommits = 0
 
     # -- per-job scope (entered by the pool wrapper) --------------------------
-    def begin_job(self) -> None:
-        self._local.held = {}
-        self._local.in_job = True
+    def current_scope(self) -> _JobScope | None:
+        """The calling thread's job, to hand to the jobs it submits."""
+        return getattr(self._local, "scope", None)
+
+    def begin_job(self, parent: _JobScope | None = None) -> None:
+        self._local.scope = _JobScope(parent)
 
     def end_job(self) -> None:
-        held = getattr(self._local, "held", None) or {}
-        self._local.held = {}
-        self._local.in_job = False
-        total = sum(held.values())
-        if total:
-            with self._cond:
+        scope = self.current_scope()
+        self._local.scope = None
+        if scope is None:
+            return
+        with self._cond:
+            scope.open = False
+            total = sum(scope.held.values())
+            scope.held = {}
+            scope.parent = None      # a job that resubmits itself must not grow a chain
+            if total:
                 self._used -= total
                 self._cond.notify_all()
 
     # -- charging ---------------------------------------------------------------
     def charge(self, key: Any, decoded_bytes: int) -> None:
-        """Charge this job for audio ``key`` (once per key per job)."""
-        if not self.enabled or not getattr(self._local, "in_job", False):
+        """Charge this job for audio ``key`` (once per key per job, and not at
+        all for what a running parent job already holds)."""
+        scope = self.current_scope()
+        if not self.enabled or scope is None:
             return
-        held: dict = self._local.held
+        held = scope.held
         cost = int(decoded_bytes * WEIGHT_PER_DECODED_BYTE)
-        extra = cost - held.get(key, 0)
-        if extra <= 0:
-            return
         with self._cond:
-            if held:
+            ancestors = scope.running_ancestors()
+            extra = cost - held.get(key, 0) - max((a.held.get(key, 0) for a in ancestors), default=0)
+            if extra <= 0:
+                return
+            if held or any(a.held for a in ancestors):
                 # Already holding: never wait (no hold-and-wait, no deadlock).
                 if self._used + extra > self._budget:
                     self.overcommits += 1
@@ -146,7 +182,7 @@ class MemoryGate:
                 if waited:
                     self.waits += 1
             self._used += extra
-        held[key] = cost
+            held[key] = held.get(key, 0) + extra
 
     def stats(self) -> dict[str, Any]:
         with self._cond:
@@ -157,14 +193,30 @@ class MemoryGate:
 gate = MemoryGate()
 
 
+def _task_name(fn: Any) -> str:
+    while isinstance(fn, functools.partial):
+        fn = fn.func
+    return str(getattr(fn, "__qualname__", None) or type(fn).__name__)
+
+
 class GatedThreadPoolExecutor(ThreadPoolExecutor):
-    """A ThreadPoolExecutor whose jobs release their memory charge on exit."""
+    """A ThreadPoolExecutor whose jobs release their memory charge on exit.
+    A job submitted from inside another job is tied to it (``_JobScope``)."""
 
     def submit(self, fn, /, *args, **kwargs):  # type: ignore[override]
+        parent = gate.current_scope()
+        pool = self._thread_name_prefix
+        submitted = time.perf_counter()
+
         def run(*a: Any, **k: Any) -> Any:
-            gate.begin_job()
+            # One opt-in trace span per pool task (CE-ENG-4), with how long it
+            # queued: what competed with what is then readable in one picture.
+            from khensu_services.common.perf_trace import span
+            gate.begin_job(parent)
             try:
-                return fn(*a, **k)
+                with span(f"pool.{_task_name(fn)}", cat="pool", pool=pool,
+                          queued_ms=round((time.perf_counter() - submitted) * 1000.0, 1)):
+                    return fn(*a, **k)
             finally:
                 gate.end_job()
 

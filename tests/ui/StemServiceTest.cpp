@@ -4,6 +4,7 @@
 // existing folder), stemFilesExist / hasStemsAvailable against a real vs HPSS
 // separation.json (AID-07), getStemFile for missing stems and the session
 // reset - without an AppController. Background work is counted, not run.
+#include "ui/shared/RenderPaths.h"
 #include <thread>
 #include <catch2/catch_test_macros.hpp>
 #include "IBackgroundWork.h"
@@ -82,8 +83,48 @@ TEST_CASE("StemService has no stems without a session", "[split][stems]")
     CHECK(f.work.jobs == 0);
 }
 
+TEST_CASE("StemService keeps new stems out of the song's folder (AUD-UI-001)", "[split][stems][ui001]")
+{
+    Fixture f;
+    const auto filesRoot = f.dir.getChildFile("khensu-files");
+    const khensu::generated_files::ScopedConfig folder(khensu::generated_files::Mode::Folder, filesRoot);
+    const auto source = f.openSession("My Song.wav");
+
+    const auto stemsDir = f.stems.getStemsDirectory();
+    CHECK(stemsDir.isAChildOf(filesRoot));
+    CHECK(stemsDir.getFileName() == "stems");
+    CHECK(stemsDir.getParentDirectory() == khensu::generated_files::folderFor(source));
+    CHECK(stemsDir.getParentDirectory().getFileName().startsWith("My Song_"));
+    CHECK(stemsDir.getParentDirectory() != source.getParentDirectory());
+
+    // Two songs with one name in different folders never share a folder.
+    const auto other = f.dir.getChildFile("album-b").getChildFile("My Song.wav");
+    CHECK(khensu::generated_files::folderFor(other) != khensu::generated_files::folderFor(source));
+
+    // A render is written there too, and recognised as this app's own.
+    const auto render = khensu::uniqueRenderFile(source, "_fix");
+    CHECK(render.getParentDirectory() == khensu::generated_files::folderFor(source));
+    CHECK(render.getParentDirectory().isDirectory());
+    CHECK(khensu::isAppRenderFileFor(render, source));
+    // A render of that render stays in the same folder.
+    CHECK(khensu::uniqueRenderFile(render, "_again").getParentDirectory() == render.getParentDirectory());
+
+    // Nothing was created beside the song.
+    CHECK(source.getParentDirectory().findChildFiles(juce::File::findDirectories, false, "AMAS_*").isEmpty());
+
+    // An emptied session folder is removed; one that still holds a file stays.
+    render.create();
+    khensu::generated_files::removeFolderIfEmpty(source);
+    CHECK(render.getParentDirectory().isDirectory());
+    render.deleteFile();
+    khensu::generated_files::removeFolderIfEmpty(source);
+    CHECK_FALSE(render.getParentDirectory().exists());
+}
+
 TEST_CASE("StemService derives the AMAS_ stems directory next to the source", "[split][stems]")
 {
+    // The layout before AUD-UI-001, still a Settings choice.
+    const khensu::generated_files::ScopedConfig beside(khensu::generated_files::Mode::BesideSource);
     SECTION("plain title")
     {
         Fixture f;
@@ -100,8 +141,29 @@ TEST_CASE("StemService derives the AMAS_ stems directory next to the source", "[
         Fixture f;
         const auto existing = f.dir.getChildFile("AMAS_1_2_2020_MySong");
         REQUIRE(existing.createDirectory());
+        REQUIRE(existing.getChildFile("vocals.wav").create());
         f.openSession("My Song.wav");
         CHECK(f.stems.getStemsDirectory() == existing);
+    }
+    SECTION("an existing folder with stems is reused in the one-folder layout too")
+    {
+        Fixture f;
+        const khensu::generated_files::ScopedConfig folder(khensu::generated_files::Mode::Folder,
+                                                           f.dir.getChildFile("khensu-files"));
+        const auto existing = f.dir.getChildFile("AMAS_1_2_2020_MySong");
+        REQUIRE(existing.createDirectory());
+        REQUIRE(existing.getChildFile("vocals.wav").create());
+        f.openSession("My Song.wav");
+        CHECK(f.stems.getStemsDirectory() == existing); // a cache: no second separation
+    }
+    SECTION("an emptied folder is not reused")
+    {
+        Fixture f;
+        const khensu::generated_files::ScopedConfig folder(khensu::generated_files::Mode::Folder,
+                                                           f.dir.getChildFile("khensu-files"));
+        REQUIRE(f.dir.getChildFile("AMAS_1_2_2020_MySong").createDirectory());
+        f.openSession("My Song.wav");
+        CHECK(f.stems.getStemsDirectory().isAChildOf(f.dir.getChildFile("khensu-files")));
     }
     SECTION("a lossy sanitisation gets a hash suffix (AUDIT-074)")
     {

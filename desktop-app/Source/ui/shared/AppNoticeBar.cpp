@@ -31,6 +31,10 @@ void AppNoticeBar::post(Notice notice)
 {
     for (const auto& queued : queue_)
         if (notice.id.isNotEmpty() && queued.id == notice.id) return;
+    // AUD-CODE-001: what the user was told is in the log, so a report of
+    // "it said something and went away" can be read back.
+    juce::Logger::writeToLog("Notice shown: " + notice.text
+                             + (notice.actionLabel.isNotEmpty() ? " [" + notice.actionLabel + "]" : juce::String()));
     queue_.push_back(std::move(notice));
     if (queue_.size() == 1) showFront();
 }

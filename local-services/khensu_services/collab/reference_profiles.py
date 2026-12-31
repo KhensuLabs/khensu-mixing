@@ -65,6 +65,11 @@ def _canonical(obj: Any) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
+def profiles_sha256(profiles: list[dict[str, Any]]) -> str:
+    """The `sha256` a profile file carries over its `profiles` list."""
+    return hashlib.sha256(_canonical(profiles)).hexdigest()
+
+
 def profile_hash(profile: dict[str, Any]) -> str:
     """Hash of the content that matters (name, genre, metrics) - stable across
     key order and whitespace."""
@@ -203,7 +208,7 @@ def build_export(profile_ids: list[str] | None = None) -> dict[str, Any]:
             p["notes"] = x["notes"]
         profiles.append(p)
     return {"format": FILE_FORMAT, "version": FORMAT_VERSION, "exported_at": utc_now(),
-            "profiles": profiles, "sha256": hashlib.sha256(_canonical(profiles)).hexdigest()}
+            "profiles": profiles, "sha256": profiles_sha256(profiles)}
 
 
 def export_profiles(output_path: str, profile_ids: list[str] | None = None) -> dict[str, Any]:
@@ -233,7 +238,7 @@ def parse_profile_file(data: bytes) -> list[dict[str, Any]]:
     if not isinstance(raw, list) or not raw or len(raw) > MAX_PROFILES_PER_FILE:
         raise ProfileError(f"A profile file holds 1-{MAX_PROFILES_PER_FILE} profiles.")
     claimed = doc.get("sha256")
-    if not isinstance(claimed, str) or claimed != hashlib.sha256(_canonical(raw)).hexdigest():
+    if not isinstance(claimed, str) or claimed != profiles_sha256(raw):
         raise ProfileError("The profile file does not match its hash (edited or damaged).")
     return [validate_profile(p) for p in raw]
 

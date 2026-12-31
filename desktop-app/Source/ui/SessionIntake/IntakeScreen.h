@@ -46,6 +46,10 @@ class IntakeScreen final : public juce::Component {
     /// panel (P0-4: the onboarding profile used to be read only as a flag).
     void presetGenre(const juce::String& genreId);
 
+    /// Preselects the playback intent that goes with the onboarding platform
+    /// (AUD-FEAT-002); an empty or unknown id leaves the choice alone.
+    void presetPlaybackIntent(const juce::String& intentId);
+
     /// The screenshot run's drop (diagnostics only): as if `files` were dropped.
     void dropFilesForDiagnostics(const std::vector<juce::File>& files) { onFilesChosen(files); }
     /// Create Session is enabled (the first file is analysed) - diagnostics.

@@ -64,6 +64,23 @@ struct KhensuTheme {
     static juce::Colour highlight;    ///< top-edge sheen on glass panels
     static juce::Colour focusRing;    ///< keyboard-focus ring (accessibility)
 
+    // Theme-independent optical/perceptual tokens (specular highlights, dark-plot overlays,
+    // heat-spectrum perceptual stops, and extended categorical slots).
+    static juce::Colour specularWhite() noexcept { return juce::Colour(0xffffffff); }
+    static juce::Colour overlayInk() noexcept { return juce::Colour(0xff000000); }
+    static juce::Colour categoricalIndigo() noexcept { return juce::Colour(0xff5b8def); }
+    static juce::Colour categoricalOrange() noexcept { return juce::Colour(0xffe67e22); }
+    static juce::Colour heatRampStop(int idx) noexcept
+    {
+        switch (idx) {
+            case 0: return juce::Colour(0xff2255aa);
+            case 1: return juce::Colour(0xff00d4aa);
+            case 2: return juce::Colour(0xfff5c842);
+            case 3: return juce::Colour(0xffff8c00);
+            default: return juce::Colour(0xffff3030);
+        }
+    }
+
     // ── Text ─────────────────────────────────────────────────────────
     // Roles only, as above - values are per-theme, set in setTheme().
     static juce::Colour textPrimary;   // body / headings

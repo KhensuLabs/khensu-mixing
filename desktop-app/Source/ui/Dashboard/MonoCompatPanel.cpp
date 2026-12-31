@@ -1,5 +1,6 @@
 // desktop-app/Source/ui/Dashboard/MonoCompatPanel.cpp
 #include "MonoCompatPanel.h"
+#include "../../JsonSchemaKeys.h"
 #include "../shared/SessionEpoch.h"
 #include "../shared/KhensuTheme.h"
 #include <khensu/ipc/HttpServiceBridge.h>
@@ -69,7 +70,7 @@ void MonoCompatPanel::runAnalysis()
         [path] {
             juce::DynamicObject::Ptr body = new juce::DynamicObject();
             body->setProperty(af::MonoCompatRequest::file_path, path);
-            return ipc::HttpServiceBridge{}.postAnalyzeJson("/analyze/mono_compat", juce::var(body.get()));
+            return ipc::HttpServiceBridge{}.postAnalyzeJson(khensu::api::routes::post_analyze_mono_compat.path, juce::var(body.get()));
         },
         [](MonoCompatPanel& self, const juce::var& v) -> juce::String {
             self.controller_.analysis().recordScanResult("mono_compat", v); // WF-14
@@ -78,9 +79,9 @@ void MonoCompatPanel::runAnalysis()
             if (auto* arr = v[af::MonoCompatResponse::systems].getArray())
                 for (const auto& sy : *arr) {
                     Sys s2;
-                    s2.name = sy["name"].toString();
-                    s2.score = (int)sy["score"];
-                    if (auto* wb = sy["worst_band_hz"].getArray())
+                    s2.name = sy[khensu::json_keys::api_dyn::name].toString();
+                    s2.score = (int)sy[khensu::json_keys::api_dyn::score];
+                    if (auto* wb = sy[khensu::json_keys::api_dyn::worst_band_hz].getArray())
                         if (wb->size() >= 2)
                             s2.worst =
                                 juce::String((int)(double)(*wb)[0]) + "-" + juce::String((int)(double)(*wb)[1]) + " Hz";

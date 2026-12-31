@@ -90,7 +90,8 @@ def start_service(appdata: Path, extra_env: dict[str, str] | None = None) -> sub
     cfg = appdata / "KhensuMixing"
     cfg.mkdir(parents=True, exist_ok=True)
     (cfg / "token.txt").write_text(secrets.token_hex(32), encoding="utf-8")
-    env = dict(os.environ, APPDATA=str(appdata), KHENSU_DISABLE_GENRE_PROBE="1", **(extra_env or {}))
+    env = dict(os.environ, APPDATA=str(appdata), KHENSU_DATA_DIR=str(cfg), KHENSU_DISABLE_GENRE_PROBE="1",
+               **(extra_env or {}))
     log = open(appdata / "service.log", "w", encoding="utf-8")  # noqa: SIM115 - lives as long as the process
     return subprocess.Popen([str(PY), "-m", "uvicorn", "khensu_services.server:app", "--host", "127.0.0.1",
                              "--port", str(PORT)], cwd=SERVICE, env=env, stdout=log, stderr=subprocess.STDOUT)

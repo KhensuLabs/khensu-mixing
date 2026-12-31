@@ -291,7 +291,10 @@ khensu::Result<StemMaskingResult, BridgeError> HttpServiceBridge::analyzeStemMas
     reqObj->setProperty(apif::MaskingRequest::bass_path, juce::String(bass_path));
     reqObj->setProperty(apif::MaskingRequest::other_path, juce::String(other_path));
 
-    const auto resp = postJson("/analyze/masking", juce::var(reqObj.get()));
+    BridgeRequestOptions opts;
+    opts.timeoutMs = heavyTimeoutMs(heavy_timeout::kStemAnalysisMs, timeout_ms_);
+    opts.readDeadlineMs = opts.timeoutMs;
+    const auto resp = postJson("/analyze/masking", juce::var(reqObj.get()), opts);
     if (resp.is_err()) return forwardError<StemMaskingResult>(resp);
     auto* obj = resp.value().getDynamicObject();
     if (!obj) return shapeError<StemMaskingResult>("Response JSON is not an object");
@@ -975,7 +978,8 @@ khensu::Result<juce::var, BridgeError> AnalysisApi::analyzeStemTaxonomy(const st
     reqObj->setProperty(apif::StemTaxonomyRequest::other_path, juce::String(other_path));
     if (!genre_id.empty()) reqObj->setProperty(apif::StemTaxonomyRequest::genre_id, juce::String(genre_id));
 
-    return postJson("/analyze/stem_taxonomy", juce::var(reqObj.get()), objectResponse());
+    return postJson("/analyze/stem_taxonomy", juce::var(reqObj.get()),
+                    objectResponse(heavyTimeoutMs(heavy_timeout::kStemAnalysisMs, timeout_ms_)));
 }
 
 
@@ -1054,10 +1058,43 @@ khensu::Result<juce::var, BridgeError> AnalysisApi::analyzeArrangement(const std
     reqObj->setProperty(apif::ArrangementRequest::bass_path, juce::String(bass_path));
     reqObj->setProperty(apif::ArrangementRequest::other_path, juce::String(other_path));
 
-    return postJson("/analyze/arrangement", juce::var(reqObj.get()), objectResponse());
+    return postJson("/analyze/arrangement", juce::var(reqObj.get()),
+                    objectResponse(heavyTimeoutMs(heavy_timeout::kStemAnalysisMs, timeout_ms_)));
 }
 
 
+
+khensu::Result<juce::String, BridgeError> AnalysisApi::startDereverbJob(const juce::String& filePath,
+                                                                        const juce::String& outputPath, double amount)
+{
+    namespace Req = khensu::api::fields::DereverbRequest;
+    juce::DynamicObject::Ptr o = new juce::DynamicObject();
+    o->setProperty(Req::file_path, filePath);
+    o->setProperty(Req::output_path, outputPath);
+    o->setProperty(Req::amount, amount);
+    return extractJobId(postJson("/dereverb/start", juce::var(o.get())));
+}
+
+khensu::Result<HttpServiceBridge::DereverbJobStatus, BridgeError>
+AnalysisApi::getDereverbJobStatus(const juce::String& jobId)
+{
+    namespace Res = khensu::api::fields::DereverbStatusResponse;
+    const auto resp = getJson("/dereverb/status/" + jobId, pollOptions());
+    if (resp.is_err()) return forwardError<DereverbJobStatus>(resp);
+    if (!resp.value().isObject()) return shapeError<DereverbJobStatus>("Status response is not valid JSON");
+    const juce::var& v = resp.value();
+    DereverbJobStatus s;
+    s.status = v[Res::status].toString();
+    s.progress = static_cast<double>(v[Res::progress]);
+    if (v[Res::error].isString()) s.error = v[Res::error].toString();
+    s.result = v[Res::result];
+    return khensu::Result<DereverbJobStatus, BridgeError>::ok(std::move(s));
+}
+
+void AnalysisApi::cancelDereverbJob(const juce::String& jobId)
+{
+    postIgnoringResult("/dereverb/" + jobId + "/cancel");
+}
 
 khensu::Result<juce::var, BridgeError> AnalysisApi::analyzeGainRider(const std::string& file_path,
                                                                            float target_rms_db, bool render)
@@ -1067,7 +1104,9 @@ khensu::Result<juce::var, BridgeError> AnalysisApi::analyzeGainRider(const std::
     reqObj->setProperty(apif::GainRiderRequest::target_rms_db, target_rms_db);
     reqObj->setProperty(apif::GainRiderRequest::render, render);
 
-    return postJson("/analyze/gain_rider", juce::var(reqObj.get()), objectResponse());
+    const int floorMs = render ? heavy_timeout::kRenderMs : heavy_timeout::kMainPipelineScanMs;
+    return postJson("/analyze/gain_rider", juce::var(reqObj.get()),
+                    objectResponse(heavyTimeoutMs(floorMs, timeout_ms_)));
 }
 
 
@@ -1080,7 +1119,8 @@ khensu::Result<juce::var, BridgeError> AnalysisApi::analyzeDepth(const std::map<
     juce::DynamicObject::Ptr reqObj = new juce::DynamicObject();
     reqObj->setProperty(apif::DepthRequest::stems, juce::var(stemsObj.get()));
 
-    return postJson("/analyze/depth", juce::var(reqObj.get()), objectResponse());
+    return postJson("/analyze/depth", juce::var(reqObj.get()),
+                    objectResponse(heavyTimeoutMs(heavy_timeout::kStemAnalysisMs, timeout_ms_)));
 }
 
 
@@ -1092,7 +1132,8 @@ khensu::Result<juce::var, BridgeError> AnalysisApi::analyzeGainXray(const std::s
     reqObj->setProperty(apif::GainXrayRequest::original_path, juce::String(original_path));
     reqObj->setProperty(apif::GainXrayRequest::processed_path, juce::String(processed_path));
 
-    return postJson("/analyze/gain_xray", juce::var(reqObj.get()), objectResponse());
+    return postJson("/analyze/gain_xray", juce::var(reqObj.get()),
+                    objectResponse(heavyTimeoutMs(heavy_timeout::kMainPipelineScanMs, timeout_ms_)));
 }
 
 

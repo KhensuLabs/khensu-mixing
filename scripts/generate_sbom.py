@@ -35,19 +35,20 @@ import json
 import re
 import subprocess
 import sys
-import tomllib
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 CMAKE_SOURCES = ("cmake", "CMakeLists.txt", "shared-core/CMakeLists.txt",
                  "desktop-app/CMakeLists.txt", "plugin-copilot/CMakeLists.txt",
                  "tests/CMakeLists.txt")
 
-_DECLARE_RE = re.compile(r"FetchContent_Declare\s*\((.*?)\)", re.S | re.I)
-_SET_RE = re.compile(r'\bset\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s+"([^"]*)"', re.I)
-_PIN_RE = re.compile(r"khensu_verify_pin\s*\(\s*(\S+)\s+\S+\s+([0-9a-f]{40})\s*\)", re.I)
+_DECLARE_RE = re.compile(r"FetchContent_Declare\s*\((.*?)\)", re.DOTALL | re.IGNORECASE)
+_SET_RE = re.compile(r'\bset\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s+"([^"]*)"', re.IGNORECASE)
+_PIN_RE = re.compile(r"khensu_verify_pin\s*\(\s*(\S+)\s+\S+\s+([0-9a-f]{40})\s*\)", re.IGNORECASE)
 _VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 # SPDX licence of each FetchContent dependency (by lower-cased declare name).
@@ -134,7 +135,7 @@ def python_components(lock_path: Path) -> list[dict]:
             # One hash per component keeps the file small; all artifacts of
             # a release share a version, and the hashed requirement exports
             # carry the full set.
-            comp["hashes"] = [{"alg": "SHA-256", "content": sorted(hashes)[0]}]
+            comp["hashes"] = [{"alg": "SHA-256", "content": min(hashes)}]
         out.append(comp)
     return out
 
@@ -238,7 +239,7 @@ def bundled_components(*, plugin_only: bool = False) -> list[dict]:
 
 def _git(args: list[str], cwd: Path) -> str | None:
     try:
-        r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.strip() if r.returncode == 0 else None

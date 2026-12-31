@@ -104,7 +104,7 @@ void ReferenceBandsPanel::runAnalysis()
             juce::DynamicObject::Ptr body = new juce::DynamicObject();
             body->setProperty(af::ReferenceCompareRequest::target_path, target);
             body->setProperty(af::ReferenceCompareRequest::reference_path, ref);
-            return ipc::HttpServiceBridge{}.postAnalyzeJson("/analyze/reference_compare", juce::var(body.get()));
+            return ipc::HttpServiceBridge{}.postAnalyzeJson(khensu::api::routes::post_analyze_reference_compare.path, juce::var(body.get()));
         },
         [](ReferenceBandsPanel& self, const juce::var& v) -> juce::String {
             self.controller_.analysis().recordScanResult("reference_compare", v); // WF-14

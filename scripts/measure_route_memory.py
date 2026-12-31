@@ -60,7 +60,7 @@ def main() -> int:
         # A scratch config dir: no disk-cache hits from earlier runs, and
         # nothing written into the user's own config dir.
         with tempfile.TemporaryDirectory(prefix="khensu_mem_") as appdata:
-            env = dict(os.environ, APPDATA=appdata)
+            env = dict(os.environ, APPDATA=appdata, KHENSU_DATA_DIR=appdata)
             p = subprocess.run([str(PY), "-c", CHILD, route, a.file], cwd=ROOT / "local-services", env=env,
                                capture_output=True, text=True, check=False, timeout=900)
         line = next((ln for ln in reversed(p.stdout.splitlines()) if ln.startswith("{")), None)

@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
@@ -224,6 +225,9 @@ class TransportState:
         self.seek_position = 0.0
         self.seek_pending = False          # legacy consume-on-read flag
         self.params_generation = 0
+        # Stable for one service process, different after every restart. The
+        # plugin uses this to distinguish a restarted counter from an old push.
+        self.service_epoch = uuid.uuid4().hex
         # target key (_LEGACY = untargeted) -> {"params", "generation"}
         self.param_pushes: dict[str, dict[str, Any]] = {}
 
@@ -307,6 +311,7 @@ class SeekGetResponse(ResponseModel):
     position_sec: float
     pending: bool
     generation: int
+    service_epoch: str
 
 
 class PlayheadResponse(ResponseModel):
@@ -337,6 +342,7 @@ class ParamsGetResponse(ResponseModel):
     # Keys are plugin parameter ids pushed by the desktop: data, not schema.
     params: dict[str, Any]
     generation: int
+    service_epoch: str
     # The push's target (None = every instance).
     target_instance_id: str | None = None
 
@@ -373,7 +379,7 @@ async def get_seek(request: Request, since: int | None = Query(default=None, ge=
         pending = state.seek_pending
         state.seek_pending = False
     return {"position_sec": state.seek_position, "pending": pending,
-            "generation": state.seek_generation}
+            "generation": state.seek_generation, "service_epoch": state.service_epoch}
 
 
 @router.post("/transport/playhead", response_model=PlayheadPostResponse,
@@ -468,7 +474,8 @@ async def get_params(request: Request,
     candidates = [_LEGACY] + ([instance_id] if instance_id else [])
     pushes = [(k, state.param_pushes[k]) for k in candidates if k in state.param_pushes]
     if not pushes:
-        return {"params": {}, "generation": 0, "target_instance_id": None}
+        return {"params": {}, "generation": 0, "target_instance_id": None,
+                "service_epoch": state.service_epoch}
     key, push = max(pushes, key=lambda item: item[1]["generation"])
     return {"params": push["params"], "generation": push["generation"],
-            "target_instance_id": _public_id(key)}
+            "target_instance_id": _public_id(key), "service_epoch": state.service_epoch}

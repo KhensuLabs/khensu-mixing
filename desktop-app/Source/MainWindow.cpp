@@ -3,6 +3,7 @@
 #include "ui/shared/KhensuTheme.h"
 #include "settings/OnlineSettings.h"
 #include "ui/shared/WindowBounds.h"
+#include "diagnostics/RunProfile.h"
 #include <khensu/common/AppPaths.h>
 
 namespace khensu {
@@ -19,6 +20,9 @@ MainWindow::MainWindow(const juce::String& name)
     // Dashboard grid get negative / zero bounds.
     setResizeLimits(1024, 640, 16384, 16384);
     centreWithSize(1440, 900);
+    // AUD-CI-002: --window-size=WxH for a harness run (1024 x 640, 2560 x 1440...).
+    if (const auto wanted = run_profile::requestedWindowSize(); !wanted.isEmpty())
+        centreWithSize(wanted.getWidth(), wanted.getHeight());
     // The size and place it had when it last closed (clamped onto a display
     // that still exists); 1440x900 in the middle on the first launch.
     if (!isDiagnosticLaunch()) restoreWindowState();
@@ -50,9 +54,9 @@ void MainWindow::closeButtonPressed()
 
 bool MainWindow::isDiagnosticLaunch()
 {
-    for (const auto& arg : juce::JUCEApplicationBase::getCommandLineParameterArray())
-        if (arg.startsWith("--")) return true;
-    return false;
+    // A harness run - not any flag: --data-dir alone is an ordinary launch
+    // with its data elsewhere, and keeps its own window place.
+    return run_profile::isDiagnosticsRun();
 }
 
 juce::File MainWindow::windowStateFile()

@@ -176,6 +176,17 @@ def check_todo_links(errors: list[str]) -> None:
         if not rel:
             continue
         if not (ROOT / rel).exists():
+            # Allow links to explicitly gitignored local audit reports so CI
+            # (which does not check out gitignored files) does not false-fail.
+            ign = subprocess.run(
+                ["git", "check-ignore", "-q", rel],
+                cwd=ROOT,
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if ign.returncode == 0:
+                continue
             errors.append(f"TODO.md: broken link target '{target}' (no file at {rel}).")
 
 
@@ -492,6 +503,7 @@ def check_hashed_requirements_sync(errors: list[str]) -> None:
         cwd=ROOT,
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.returncode:
         detail = "\n".join(
@@ -513,6 +525,7 @@ def check_hashed_requirements_sync(errors: list[str]) -> None:
         cwd=ROOT,
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.returncode:
         detail = "\n".join(
@@ -857,6 +870,65 @@ def check_generated_delivery_targets(errors: list[str]) -> None:
                       "`python scripts/gen_delivery_targets.py`.")
 
 
+def check_generated_null_services(errors: list[str]) -> None:
+    """ENG-1: the tests' NullServices.h must implement every desktop service
+    interface; a stale copy is a compile error only on the next C++ build."""
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "gen_null_services.py"), "--check"], cwd=ROOT,
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode:
+        errors.append("tests/ui/support/NullServices.h is stale - run "
+                      "`python scripts/gen_null_services.py`.")
+
+
+def _version_fields(text: str) -> tuple[str, str]:
+    v = re.search(r'SERVICE_VERSION\s*=\s*"([^"]+)"', text)
+    h = re.search(r'SCHEMA_SHA256\s*=\s*"([0-9a-f]*)"', text)
+    return (v.group(1) if v else "", h.group(1) if h else "")
+
+
+def check_schema_version_bump(errors: list[str]) -> None:
+    """A route or model change must bump SERVICE_VERSION (the desktop's exact
+    handshake). openapi.json omits the version, so its hash moves only with the
+    API; version.py pins the hash its SERVICE_VERSION describes."""
+    import hashlib
+    schema = ROOT / "resources" / "api" / "openapi.json"
+    actual = hashlib.sha256(schema.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    rel = "local-services/khensu_services/version.py"
+    version, pinned = _version_fields((ROOT / rel).read_text(encoding="utf-8"))
+    if pinned != actual:
+        errors.append(
+            f"The service API schema changed (resources/api/openapi.json): bump SERVICE_VERSION "
+            f"in {rel} and kExpectedServiceVersion in desktop-app/Source/PythonServiceManager.h, "
+            f'then set SCHEMA_SHA256 = "{actual}".')
+        return
+    # The pin must not move without the version: compare with the last commit
+    # (or its parent once the change is committed).
+    for ref in ("HEAD", "HEAD^"):
+        old = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=ROOT, capture_output=True,
+                             text=True, check=False)
+        if old.returncode:
+            return
+        old_version, old_pin = _version_fields(old.stdout)
+        if (old_version, old_pin) == (version, pinned):
+            continue
+        if old_pin and old_pin != pinned and old_version == version:
+            errors.append(f"SCHEMA_SHA256 changed but SERVICE_VERSION is still {version!r}: "
+                          "bump it (and kExpectedServiceVersion) with the schema.")
+        return
+
+
+def check_agent_rules(errors: list[str]) -> None:
+    """Coding rules formerly kept as prose in CLAUDE.md (scripts/agent_rules.py)."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import agent_rules
+    finally:
+        sys.path.pop(0)
+    agent_rules.check(errors, ROOT)
+
+
 def main() -> int:
     errors: list[str] = []
 
@@ -923,6 +995,9 @@ def main() -> int:
     check_hand_rolled_fetches(errors)
     check_benchmark_report(errors)
     check_measured_loudness(errors)
+    check_generated_null_services(errors)
+    check_agent_rules(errors)
+    check_schema_version_bump(errors)
 
     if errors:
         print("Documentation drift detected:\n")

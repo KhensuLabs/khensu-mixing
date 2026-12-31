@@ -6,6 +6,15 @@
 
 namespace khensu {
 
+namespace {
+/// Why a deep job was given up, for the app log: the caller only learns that
+/// the engine did not answer.
+void logGivenUp(const juce::String& why, unsigned int elapsedMs)
+{
+    juce::Logger::writeToLog("DeepAnalysisJob: given up after " + juce::String(elapsedMs / 1000.0, 1) + " s - " + why);
+}
+} // namespace
+
 DeepAnalysisJobResult runDeepAnalysisJob(ipc::ILocalServiceBridge& bridge, const std::string& filePath,
                                          const DeepAnalysisJobHooks& hooksIn, const DeepAnalysisPollConfig& cfg)
 {
@@ -16,8 +25,33 @@ DeepAnalysisJobResult runDeepAnalysisJob(ipc::ILocalServiceBridge& bridge, const
 
     DeepAnalysisJobResult result;
 
+    const unsigned int askedMs = hooks.now();
     auto jobStart = bridge.startAnalysisJob(filePath, hooks.mode);
+    // AUD-FEAT-001: an engine that took the request and has not answered in
+    // time is still loading, not failed. Ask again inside the same start-up
+    // allowance a queued job gets; the engine returns the same job for the
+    // same file, so a start it did receive is joined, not doubled. Before,
+    // one 30 s timeout threw the pass away and the whole analysis re-ran.
+    // An engine that is down (connection refused) still fails at once: the
+    // fast results show, and the pass re-runs when the engine is back.
+    int startAttempts = 1;
+    while (!jobStart.is_ok() && jobStart.error().kind == ipc::BridgeError::Kind::Timeout && !hooks.shouldCancel() &&
+           hooks.now() - askedMs < static_cast<unsigned int>(std::max(cfg.deadlineMs, cfg.startupDeadlineMs))) {
+        juce::Logger::writeToLog("DeepAnalysisJob: start not answered after " +
+                                 juce::String((hooks.now() - askedMs) / 1000.0, 1) + " s (" +
+                                 juce::String(jobStart.error().message) + ") - asking again");
+        hooks.sleep(cfg.startRetryDelayMs);
+        jobStart = bridge.startAnalysisJob(filePath, hooks.mode);
+        ++startAttempts;
+    }
     if (!jobStart.is_ok()) {
+        if (hooks.shouldCancel()) {
+            result.outcome = DeepAnalysisOutcome::Cancelled;
+            return result;
+        }
+        logGivenUp("it did not start (" + juce::String(startAttempts) + " attempts): " +
+                       juce::String(jobStart.error().message),
+                   hooks.now() - askedMs);
         result.outcome = DeepAnalysisOutcome::JobStartFailed;
         // Down or shedding load is "ask again later"; a 4xx is an answer.
         result.engineDidNotAnswer = ipc::engineDidNotAnswer(jobStart.error());
@@ -32,6 +66,7 @@ DeepAnalysisJobResult runDeepAnalysisJob(ipc::ILocalServiceBridge& bridge, const
     std::string lastStatus, lastStage;
     int lastStageIndex = -1;
     int consecutiveErrors = 0;
+    unsigned int firstErrorMs = 0;
     bool timedOutOrErrored = false;
     bool cancelledLocally = false;
     bool failedServerSide = false;
@@ -54,6 +89,8 @@ DeepAnalysisJobResult runDeepAnalysisJob(ipc::ILocalServiceBridge& bridge, const
         const int stallMs = started ? cfg.deadlineMs : std::max(cfg.deadlineMs, cfg.startupDeadlineMs);
         if (nowMs - lastProgressMs > static_cast<unsigned int>(stallMs) ||
             nowMs - startMs > static_cast<unsigned int>(cfg.maxTotalMs)) {
+            logGivenUp("no progress since stage " + juce::String(lastStageIndex) + " (" + juce::String(lastStage) + ")",
+                       nowMs - startMs);
             timedOutOrErrored = true;
             break;
         }
@@ -64,7 +101,14 @@ DeepAnalysisJobResult runDeepAnalysisJob(ipc::ILocalServiceBridge& bridge, const
             // Consecutive poll failures are budgeted separately from the
             // deadline so a service outage mid-analysis doesn't spin for the
             // full deadline before giving up.
-            if (++consecutiveErrors >= cfg.maxConsecutiveErrors) {
+            // Both counts: polls refused while the engine's identity is
+            // being re-proved fail at once, so twenty of them used to spend
+            // the whole budget in two seconds and cancel a job that was
+            // still running (AUD-FEAT-001, "first deep pass lost early").
+            if (consecutiveErrors == 0) firstErrorMs = hooks.now();
+            if (++consecutiveErrors >= cfg.maxConsecutiveErrors &&
+                hooks.now() - firstErrorMs >= static_cast<unsigned int>(std::max(0, cfg.minErrorWindowMs))) {
+                logGivenUp("its status could not be read: " + juce::String(poll.error().message), hooks.now() - startMs);
                 timedOutOrErrored = true;
                 break;
             }
@@ -86,6 +130,8 @@ DeepAnalysisJobResult runDeepAnalysisJob(ipc::ILocalServiceBridge& bridge, const
             jobStatus.status == khensu::api::job_status::interrupted) {
             failedServerSide = true;
             interrupted = jobStatus.status == khensu::api::job_status::interrupted;
+            logGivenUp("the service reports it " + juce::String(jobStatus.status) + ": " + juce::String(jobStatus.error),
+                       hooks.now() - startMs);
             break;
         }
         if (khensu::api::isTerminalStatus(jobStatus.status)) break; // completed / cancelled

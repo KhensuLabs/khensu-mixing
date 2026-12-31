@@ -200,6 +200,14 @@ class AnalysisCache:
             except OSError:
                 continue
             for f in files:
+                if f.suffix == ".tmp":
+                    # Sweep orphaned temp files left behind by a hard crash (>1 h old).
+                    try:
+                        if time.time() - f.stat().st_mtime > 3600.0:
+                            f.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    continue
                 if f.suffix != ".json":
                     continue
                 try:
@@ -364,6 +372,20 @@ class AnalysisCache:
                 removed += 1
             except OSError:
                 continue
+        # Also remove any orphaned .tmp files left behind by interrupted writes.
+        if self.root.is_dir():
+            try:
+                for sub in self.root.iterdir():
+                    if not sub.is_dir():
+                        continue
+                    for f in sub.iterdir():
+                        if f.suffix == ".tmp":
+                            try:
+                                f.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+            except OSError:
+                pass
         with self._lock:
             self._approx_bytes = 0
             self._puts_since_scan = 0

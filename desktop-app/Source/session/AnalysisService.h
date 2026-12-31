@@ -104,6 +104,7 @@ class AnalysisService final : public IAnalysisHub {
     void removeAnalysisListener(void* key) override { analysisModel_.removeListener(key); }
     bool hasAnalysis() const noexcept override;
     const AnalysisResult& currentAnalysis() const noexcept override;
+    const AnalysisResult& sessionAnalysis() const noexcept override;
     uint64_t analysisVersion() const noexcept override { return analysisModel_.version(); }
     void recordScanResult(const juce::String& scan, const juce::var& result) override;
     juce::var scanResults() const override;
@@ -275,6 +276,16 @@ class AnalysisService final : public IAnalysisHub {
     // per render path for this session's analysis (undo/redo reuse them).
     std::unique_ptr<AnalysisController> verifyController_;
     std::map<juce::String, fix_verification::Result> verifications_;
+    /// AUD-FALSE-002: each checked render's own analysis, and the result the
+    /// screens show while one of them is the current version (the session's
+    /// analysis with that render's measurements). Empty = the original's.
+    std::map<juce::String, AnalysisResult> versionAnalyses_;
+    std::optional<AnalysisResult> displayed_;
+    /// Rebuilds displayed_ for the current version; true if what the screens
+    /// should show changed.
+    bool refreshDisplayed();
+    /// refreshDisplayed(), then tells every analysis listener if it changed.
+    void publishDisplayedIfChanged();
     juce::String verifiedPath_;  ///< the version whose check is current ("" = none)
     juce::String verifyingPath_; ///< the render being re-analysed ("" = idle)
 
@@ -302,6 +313,7 @@ class AnalysisService final : public IAnalysisHub {
     bool analysisInFlight_ = false; // true between beginAnalysis() and its final/failed result
     bool skipPipelineForTesting_ = false;
     ResultsGate resultsGate_ = ResultsGate::Open;
+    juce::uint32 analysisStartedMs_ = 0; ///< AUD-CODE-001: for the log's duration; 0 = none running
     int followUpToken_ = 0;
     int analysisRunToken_ = 0;
     int followUpPending_ = 0;

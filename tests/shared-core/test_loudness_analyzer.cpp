@@ -746,3 +746,59 @@ TEST_CASE("Default KWeightingFilter passes audio through", "[loudness][kweightin
     CHECK(f.process(0.5) == 0.5);
     CHECK(f.process(-0.25) == -0.25);
 }
+
+TEST_CASE("Audit L-2: LoudnessAnalyzer ignores non-finite samples instead of poisoning filter state", "[loudness][audit]")
+{
+    const double fs = 48000.0;
+    const int dur = static_cast<int>(fs * 3.0);
+
+    std::vector<float> L, R;
+    generateSine(L, R, 997.0, 0.5, fs, dur);
+    LoudnessAnalyzer clean;
+    clean.reset(fs, 2);
+    const float* cleanPtrs[] = {L.data(), R.data()};
+    clean.process(cleanPtrs, 2, dur);
+    const auto cleanRes = clean.getResult();
+
+    // Inject NaN and +/-Inf into the stream.
+    L[100] = std::numeric_limits<float>::quiet_NaN();
+    R[500] = std::numeric_limits<float>::infinity();
+    L[1000] = -std::numeric_limits<float>::infinity();
+
+    LoudnessAnalyzer dirty;
+    dirty.reset(fs, 2);
+    const float* dirtyPtrs[] = {L.data(), R.data()};
+    dirty.process(dirtyPtrs, 2, dur);
+    const auto dirtyRes = dirty.getResult();
+
+    CHECK(std::isfinite(dirtyRes.lufs_integrated));
+    CHECK(std::isfinite(dirtyRes.true_peak_dbtp));
+    CHECK(dirtyRes.lufs_integrated == Catch::Approx(cleanRes.lufs_integrated).margin(0.1f));
+    // Zeroing a single sample in a sine wave creates a step whose 4x sinc
+    // interpolation rings slightly (~1.6 dB), but remains bounded and finite.
+    CHECK(dirtyRes.true_peak_dbtp < 0.0f);
+    CHECK(dirtyRes.true_peak_dbtp >= cleanRes.true_peak_dbtp - 0.1f);
+}
+
+TEST_CASE("Audit L-3: LoudnessAnalyzer ignores partial trailing <100 ms block for >=400 ms files", "[loudness][audit]")
+{
+    const double fs = 48000.0;
+    const int dur = static_cast<int>(fs * 1.0); // 10 complete 100 ms blocks
+    std::vector<float> L, R;
+    generateSine(L, R, 997.0, 0.1, fs, dur);
+
+    LoudnessAnalyzer exact;
+    exact.reset(fs, 2);
+    const float* exactPtrs[] = {L.data(), R.data()};
+    exact.process(exactPtrs, 2, dur);
+
+    // Append 10 samples (< 1 ms) of full-scale signal: must not form a gating block.
+    L.insert(L.end(), 10, 1.0f);
+    R.insert(R.end(), 10, 1.0f);
+    LoudnessAnalyzer withTail;
+    withTail.reset(fs, 2);
+    const float* tailPtrs[] = {L.data(), R.data()};
+    withTail.process(tailPtrs, 2, static_cast<int>(L.size()));
+
+    CHECK(withTail.getResult().lufs_integrated == Catch::Approx(exact.getResult().lufs_integrated).margin(1e-6f));
+}

@@ -280,3 +280,47 @@ TEST_CASE("instances share one seek poll per window (MED-10)", "[plugin][transpo
     CHECK(b.seeks == 1);
     CHECK(group.fetchCount() == 2);
 }
+
+TEST_CASE("Audit M-3: SharedSeekPoll does not block other callers while an HTTP poll is in flight",
+          "[plugin][transport][audit]")
+{
+    struct SlowBridge final : ITransportBridge {
+        std::atomic<bool> entered{false};
+        std::atomic<bool> release{false};
+        bool postPlayhead(const PlayheadState&) override { return true; }
+        SeekResult pollSeek(int) override
+        {
+            entered.store(true, std::memory_order_release);
+            while (!release.load(std::memory_order_acquire))
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            SeekState s;
+            s.generation = 7;
+            s.position_sec = 42.0f;
+            return SeekResult::ok(s);
+        }
+        PluginParamsResult pollPluginParams(const juce::String&) override
+        {
+            return PluginParamsResult::ok(PluginParams{});
+        }
+    } slowBridge;
+
+    SharedSeekPoll shared;
+    std::thread first([&] { (void) shared.poll(slowBridge, 0); });
+    while (!slowBridge.entered.load(std::memory_order_acquire))
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+
+    // A second caller must return immediately without waiting for `first`.
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto secondRes = shared.poll(slowBridge, 0);
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(secondRes.is_ok());
+    CHECK(elapsedMs < 100);
+
+    slowBridge.release.store(true, std::memory_order_release);
+    first.join();
+    CHECK(shared.fetchCount() == 1);
+    const auto after = shared.poll(slowBridge, 0);
+    REQUIRE(after.is_ok());
+    CHECK(after.value().generation == 7);
+}

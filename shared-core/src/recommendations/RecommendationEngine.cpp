@@ -17,6 +17,7 @@
 #include <khensu/recommendations/MidSideImbalanceRecommender.h>
 #include <khensu/recommendations/SectionFlowRecommender.h>
 #include <khensu/recommendations/MaskingRecommender.h>
+#include <khensu/recommendations/MeasurabilityRecommender.h>
 #include <khensu/recommendations/StrengthRecommender.h>
 #include <khensu/recommendations/MixReportBuilder.h>
 #include <khensu/recommendations/RecommendationEvidence.h>
@@ -103,6 +104,9 @@ std::vector<Recommendation> RecommendationEngine::generate(const AnalysisResult&
 {
 
     namespace in = analysis_inputs;
+    // AUD-FALSE-003: a silent or sub-block file gets the one finding that
+    // says so. Nothing else is judged, and with no parameters it has no fix.
+    if (auto nothing = MeasurabilityRecommender{}.recommend(result, genre, target); !nothing.empty()) return nothing;
     std::vector<Recommendation> out;
     // `needs` (REF-1): the optional inputs the recommender reads. Without
     // them it raises nothing, so the fix check must not read a missing
@@ -158,6 +162,13 @@ std::vector<Recommendation> RecommendationEngine::generate(const AnalysisResult&
     // position rather than leaving a "shaky" recommendation ranked as if its
     // measurement were solid.
     applyMeasurementTrust(out, result);
+    // AUD-FALSE-006: after the trust scaling, so a down-weighted finding that
+    // no longer amounts to anything is dropped too.
+    out.erase(std::remove_if(out.begin(), out.end(),
+                             [](const Recommendation& r) {
+                                 return r.type != RecommendationType::Strength && r.severity < kMinFindingSeverity;
+                             }),
+              out.end());
     // CE-TRU-3: the measurements, thresholds and threshold sources behind
     // every card, for the finding card and the evidence report.
     attachEvidence(out, result, genre);

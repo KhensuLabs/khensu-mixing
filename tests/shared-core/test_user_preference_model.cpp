@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 #include <khensu/targets/UserPreferenceModel.h>
 #include <khensu/feedback/FeedbackManager.h>
 #include <khensu/targets/GenreEntry.h>
@@ -51,4 +52,33 @@ TEST_CASE("UserPreferenceModel load save adapt and learn", "[preference]")
     genre2.lufs_target = -14.0f;
     loadedModel.adapt(genre2);
     REQUIRE(genre2.lufs_target > -14.0f); // target should be pushed louder (closer to 0)
+}
+
+TEST_CASE("UserPreferenceModel: the loudness rule is symmetric (AUD-FALSE-001)", "[prefs]")
+{
+    UserPreferenceModel model;
+    // Dismissing "too loud" and then keeping the quieter version cancel.
+    REQUIRE(model.learnFromAction("lufs_too_loud_a", false));
+    CHECK(model.getLufsOffset() == Catch::Approx(0.2f));
+    REQUIRE(model.learnFromAction("lufs_too_loud_a", true));
+    CHECK(model.getLufsOffset() == Catch::Approx(0.0f).margin(1e-6));
+    // And the quiet side moves by the same step.
+    REQUIRE(model.learnFromAction("lufs_too_quiet_b", false));
+    CHECK(model.getLufsOffset() == Catch::Approx(-0.2f));
+    REQUIRE(model.learnFromAction("lufs_too_quiet_b", true));
+    CHECK(model.getLufsOffset() == Catch::Approx(0.0f).margin(1e-6));
+}
+
+TEST_CASE("UserPreferenceModel::adapt records the genre's own window and the learned shift", "[prefs]")
+{
+    UserPreferenceModel model;
+    model.setLufsOffset(1.5f);
+    GenreEntry genre;
+    genre.lufs_range_min = -16.0f;
+    genre.lufs_range_max = -11.0f;
+    model.adapt(genre);
+    CHECK(genre.lufs_range_min == Catch::Approx(-14.5f));
+    CHECK(genre.genre_lufs_range_min == Catch::Approx(-16.0f));
+    CHECK(genre.genre_lufs_range_max == Catch::Approx(-11.0f));
+    CHECK(genre.learned_lufs_offset == Catch::Approx(1.5f));
 }

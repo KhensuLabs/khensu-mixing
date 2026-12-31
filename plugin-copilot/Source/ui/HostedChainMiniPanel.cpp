@@ -26,6 +26,8 @@ HostedChainMiniPanel::Row::Row(HostedChainMiniPanel& owner, int slotIndex, int n
     missing = info.missing;
     const bool quarantined = missing && info.quarantined;
     const bool needsConfirmation = missing && info.needsConfirmation && !quarantined;
+    // MED-08: restored, queued to load on a later message-loop turn.
+    const bool loading = missing && info.loading;
     showLoad = quarantined || needsConfirmation;
 
     // A placeholder (plugin not found on this machine) keeps its saved state
@@ -35,16 +37,22 @@ HostedChainMiniPanel::Row::Row(HostedChainMiniPanel& owner, int slotIndex, int n
     juce::String nameText = juce::String(slotIndex + 1) + ". ";
     if (quarantined)
         nameText += displayName + " - " + TRANS("Crashed while loading");
+    else if (loading)
+        nameText += TRANS("loading:") + " " + displayName;
     else
         nameText += missing ? "missing: " + displayName : displayName;
     nameLabel.setText(nameText, juce::dontSendNotification);
     nameLabel.setFont(ui::Palette::uiFont(type::secondary, juce::Font::bold));
     nameLabel.setColour(juce::Label::textColourId,
                         quarantined || needsConfirmation ? PluginLookAndFeel::statusWarn
+                        : loading                        ? PluginLookAndFeel::textMuted
                         : missing                        ? PluginLookAndFeel::statusBad
                                                          : PluginLookAndFeel::textPrimary);
     juce::String nameTip;
-    if (quarantined)
+    if (loading)
+        nameTip = TRANS("Loading from the project: ") + info.filePath
+                  + TRANS(" - audio passes through this slot until it has loaded.");
+    else if (quarantined)
         nameTip = TRANS("Loading this plug-in crashed or hung the host last time, so it was skipped: ") + info.filePath
                   + TRANS(" - its saved settings are kept with the project. Try again to load it, or remove it.");
     else if (needsConfirmation)
@@ -58,6 +66,7 @@ HostedChainMiniPanel::Row::Row(HostedChainMiniPanel& owner, int slotIndex, int n
     if (missing && info.placeholderDetail.isNotEmpty()) nameTip += "\n" + info.placeholderDetail;
     nameLabel.setTooltip(nameTip);
     nameLabel.setTitle(quarantined ? slotLabel + " " + TRANS("crashed while loading")
+                       : loading   ? slotLabel + " " + TRANS("loading")
                        : missing   ? slotLabel + " missing"
                                    : slotLabel);
     addAndMakeVisible(nameLabel);
@@ -307,6 +316,7 @@ void HostedChainMiniPanel::refreshFromProcessor()
         structural = slots[i].id != lastSlots_[i].id || slots[i].missing != lastSlots_[i].missing
                      || slots[i].quarantined != lastSlots_[i].quarantined
                      || slots[i].needsConfirmation != lastSlots_[i].needsConfirmation
+                     || slots[i].loading != lastSlots_[i].loading
                      || slots[i].placeholderDetail != lastSlots_[i].placeholderDetail
                      || slots[i].name != lastSlots_[i].name || slots[i].filePath != lastSlots_[i].filePath;
 

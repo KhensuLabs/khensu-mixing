@@ -13,18 +13,22 @@
 //   4. switches sessions repeatedly (resetSessionScopedState + republish)
 //      and reports working-set growth.
 // Writes JSON to <file>; exit code 0 = within budget, 1 = over.
-// Budgets and baseline: docs/archive/2026-10-17-performance-baseline.md.
 //
 // `--a11y-audit`, `--screenshot` and `--screenshot-audio`: see AppDiagnostics.h.
 #include "AppDiagnostics.h"
 #include "../ui/shared/TimelineCache.h"
+#include "RunProfile.h"
 #include "../ui/Dashboard/CardGroup.h"
+#include "../ui/MixMasterEngine/SectionTabs.h"
+#include "../ui/shared/ModalCardHost.h"
+#include "../ui/shared/SegmentedControl.h"
 #include "../ui/shared/AccessibilityCoverage.h"
 #include "../ui/shared/KhensuLookAndFeel.h"
 #include "../ui/shared/KhensuTheme.h"
 #include <khensu/analysis/AnalysisResult.h>
 #include <khensu/analysis/AudioAnalyzer.h>
 #include <algorithm>
+#include <iostream>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -55,6 +59,9 @@ namespace {
 // (~9-10 ms mean, occasional ~19 ms worst).
 constexpr double kWorstFrameBudgetMs = 150.0; // any one screen paint
 constexpr double kMeanFrameBudgetMs = 100.0;  // per-screen mean paint
+/// After an Intake drop the capture waits this long: the instant meters
+/// decode and measure the whole file (a few seconds for a full song).
+constexpr double kIntakeSettleSeconds = 6.0;
 constexpr double kFirstVisitBudgetMs = 250.0; // showScreen() incl. lazy content
 constexpr double kDashboardUpdateBudgetMs = 50.0;
 constexpr double kSessionSwitchGrowthBudgetMiB = 64.0;
@@ -302,6 +309,8 @@ namespace {
 /// step, ask the Copilot a question and play the song, so the full pass shows
 /// every feature's result rather than its "press to run" state.
 bool gExerciseAll = false;
+/// --screenshot-genre=<id>: the genre a user would confirm at Intake.
+juce::String gScreenshotGenre;
 
 bool isExerciseButton(const juce::String& text)
 {
@@ -342,7 +351,10 @@ void pressIn(juce::Component& root, const juce::String& where, PressedList& foun
     collectButtons(root, buttons);
     for (auto* b : buttons) {
         const auto text = b->getButtonText();
-        if (!isExerciseButton(text)) continue;
+        // Diagnostic screens share one component tree. Only exercise the
+        // current page (and the selected card tab) so the log records where
+        // a user can actually see and run each control.
+        if (!b->isShowing() || !isExerciseButton(text)) continue;
         const bool seen = std::any_of(found.begin(), found.end(),
                                       [b](const auto& p) { return p.second.getComponent() == b; });
         if (seen) continue;
@@ -444,19 +456,164 @@ bool writePng(juce::Component& c, const juce::File& file)
     return out.openedOk() && png.writeImageToStream(img, out);
 }
 
-/// The screenshot run's copy of the app log (juce::Logger): the service
-/// manager and health monitor write there, so a run that loses the engine
-/// says why (RUN-14).
-std::unique_ptr<juce::FileLogger> gRunLog;
+/// AUD-CI-002: what a capture run found wrong by itself - a dialog over a
+/// screenshot, an overlay that would not open. Any entry fails the run: 100
+/// images of the first-run dialog used to exit 0.
+juce::StringArray gCaptureProblems;
+juce::File gShotDir;      ///< the --screenshot folder (capture-problems.txt goes there)
+juce::File gA11yReport;   ///< --a11y-audit given together with --screenshot: runs once the song is loaded
+
+bool coveredByDialog()
+{
+    return ModalCardHost::anyModalShowing() || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
+}
+
+void closeDialogs()
+{
+    ModalCardHost::dismissAll();
+    juce::ModalComponentManager::getInstance()->cancelAllModalComponents();
+    for (int i = juce::TopLevelWindow::getNumTopLevelWindows(); --i >= 0;)
+        if (auto* box = dynamic_cast<juce::CallOutBox*>(juce::TopLevelWindow::getTopLevelWindow(i))) box->dismiss();
+}
+
+/// A screen capture (not one of the dialog captures): nothing may cover it.
+bool writeScreenPng(juce::Component& c, const juce::File& file)
+{
+    if (coveredByDialog()) {
+        gCaptureProblems.add("a dialog covered " + file.getFileName());
+        juce::Logger::writeToLog("Diagnostics: FAIL - a dialog covered " + file.getFileName() + "; closing it");
+        closeDialogs();
+    }
+    return writePng(c, file);
+}
 
 void quitWith(int code)
 {
-    if (gRunLog != nullptr) {
-        juce::Logger::setCurrentLogger(nullptr);
-        gRunLog.reset();
+    if (!gCaptureProblems.isEmpty()) {
+        if (gShotDir != juce::File())
+            gShotDir.getChildFile("capture-problems.txt").replaceWithText(gCaptureProblems.joinIntoString("\n") + "\n");
+        if (code == 0) code = 1;
     }
+    juce::Logger::writeToLog("Diagnostics: run ends with exit code " + juce::String(code));
+    // The run's copy of the app log (juce::Logger): the service manager and
+    // health monitor write there, so a run that loses the engine says why
+    // (RUN-14). The app's own log (run_profile) keeps going.
+    run_profile::removeLogCopy();
     juce::JUCEApplicationBase::getInstance()->setApplicationReturnValue(code);
     juce::JUCEApplicationBase::quit();
+}
+
+/// UI reach: each dialog and overlay the host can open, captured on its own
+/// ("<prefix>-<name>.png", plus one image per extra window it opened).
+void captureOverlays(IDiagnosticsHost& host, const juce::File& dir, const juce::String& prefix, juce::String* log)
+{
+    closeDialogs();
+    for (const auto& overlay : host.diagnosticOverlays()) {
+        if (overlay.close) overlay.close(); // nothing left over from the app's own first-run prompts
+        const int windowsBefore = juce::TopLevelWindow::getNumTopLevelWindows();
+        if (!overlay.open || !overlay.open()) {
+            if (log != nullptr) *log << "overlay " << overlay.shotName << ": not available now\n";
+            continue;
+        }
+        host.finishScreenTransition();
+        const bool opened = overlay.close != nullptr || coveredByDialog() ||
+                            juce::TopLevelWindow::getNumTopLevelWindows() > windowsBefore;
+        if (!opened) {
+            gCaptureProblems.add("the " + overlay.shotName + " dialog did not open");
+            continue;
+        }
+        writePng(host.window(), dir.getChildFile(prefix + "-" + overlay.shotName + ".png"));
+        for (int i = windowsBefore, n = juce::TopLevelWindow::getNumTopLevelWindows(); i < n; ++i)
+            if (auto* w = juce::TopLevelWindow::getTopLevelWindow(i))
+                writePng(*w, dir.getChildFile(prefix + "-" + overlay.shotName + "-window" + juce::String(i - windowsBefore + 1) + ".png"));
+        if (log != nullptr) *log << "overlay " << overlay.shotName << ": captured\n";
+        if (overlay.close) overlay.close();
+        closeDialogs();
+        if (coveredByDialog()) gCaptureProblems.add("the " + overlay.shotName + " dialog did not close");
+    }
+}
+
+template <typename T>
+void collectShowing(juce::Component& c, std::vector<juce::Component::SafePointer<T>>& out)
+{
+    if (auto* t = dynamic_cast<T*>(&c); t != nullptr && c.isShowing()) out.emplace_back(t);
+    for (auto* child : c.getChildren())
+        if (child != nullptr) collectShowing(*child, out);
+}
+
+juce::String fileSafe(const juce::String& text)
+{
+    const auto kept = text.toLowerCase().retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789 -").trim().replaceCharacter(' ', '-');
+    return kept.isEmpty() ? juce::String("tab") : kept.substring(0, 28);
+}
+
+/// UI reach: every tab of every tab row on a screen, one image each
+/// ("<prefix>-<screen>-<row>-<tab>.png"). One row is moved at a time and put
+/// back, so each image differs from the screen's own by one choice.
+int captureTabs(IDiagnosticsHost& host, const juce::File& dir, const juce::String& prefix)
+{
+    int written = 0;
+    for (const auto& sc : host.diagnosticScreens()) {
+        if (sc.component == nullptr || sc.drawer) continue;
+        host.showScreen(sc.type);
+        host.finishScreenTransition();
+        const auto shot = [&](int row, const juce::String& label) {
+            host.finishScreenTransition();
+            if (writeScreenPng(host.window(), dir.getChildFile(prefix + "-" + juce::String(sc.shotName) + "-" + juce::String(row)
+                                                               + "-" + fileSafe(label) + ".png")))
+                ++written;
+        };
+        int row = 0;
+        std::vector<juce::Component::SafePointer<SectionTabs>> sections;
+        collectShowing(*sc.component, sections);
+        for (auto& safe : sections) {
+            ++row;
+            if (safe == nullptr) continue;
+            const int was = safe->selected();
+            for (int i = 0; safe != nullptr && i < safe->count(); ++i) {
+                if (i == was) continue;
+                safe->setSelected(i, true);
+                shot(row, "view" + juce::String(i + 1));
+            }
+            if (safe != nullptr) safe->setSelected(was, true);
+        }
+        std::vector<juce::Component::SafePointer<SegmentedControl>> segments;
+        collectShowing(*sc.component, segments);
+        for (auto& safe : segments) {
+            ++row;
+            if (safe == nullptr) continue;
+            const int was = safe->getSelected();
+            for (int i = 0; safe != nullptr && i < safe->getNumSegments(); ++i) {
+                if (i == was) continue;
+                const auto label = safe->getSegmentLabel(i);
+                safe->setSelected(i);
+                if (safe->onChange) safe->onChange(i);
+                shot(row, label);
+            }
+            if (safe != nullptr) {
+                safe->setSelected(was);
+                if (safe->onChange) safe->onChange(was);
+            }
+        }
+        // The Dashboard's group cards have their own pass (31-card-*).
+        if (sc.type == ScreenType::Dashboard) continue;
+        std::vector<juce::Component::SafePointer<CardGroup>> groups;
+        collectShowing(*sc.component, groups);
+        for (auto& safe : groups) {
+            ++row;
+            if (safe == nullptr) continue;
+            const std::string was = safe->activeMemberId();
+            const auto members = safe->members();
+            for (const auto& m : members) {
+                if (safe == nullptr) break;
+                if (m.id == was) continue;
+                safe->selectMember(m.id);
+                shot(row, juce::String(m.id));
+            }
+            if (safe != nullptr) safe->selectMember(was);
+        }
+    }
+    return written;
 }
 
 } // namespace
@@ -467,7 +624,7 @@ int writeScreenshots(IDiagnosticsHost& host, const juce::File& dir)
     auto& window = host.window();
     int written = 0;
     // As launched: no showScreen() call, so a launch-time layout bug shows up.
-    if (writePng(window, dir.getChildFile("00-launch.png"))) ++written;
+    if (writeScreenPng(window, dir.getChildFile("00-launch.png"))) ++written;
     juce::String tree;
     dumpTree(window, 0, tree);
     dir.getChildFile("00-launch-tree.txt").replaceWithText(tree);
@@ -475,8 +632,13 @@ int writeScreenshots(IDiagnosticsHost& host, const juce::File& dir)
     for (const auto& s : host.diagnosticScreens()) {
         host.showScreen(s.type);
         host.finishScreenTransition(); // end the fade-in (alpha starts at 0)
-        if (writePng(window, dir.getChildFile(juce::String(s.shotName) + ".png"))) ++written;
+        if (writeScreenPng(window, dir.getChildFile(juce::String(s.shotName) + ".png"))) ++written;
     }
+    // UI reach: the dialogs that need no session (first-run setup, keyboard
+    // help, command palette, reference ritual).
+    juce::String overlayLog;
+    captureOverlays(host, dir, "02-dialog", &overlayLog);
+    dir.getChildFile("02-dialogs.txt").replaceWithText(overlayLog);
     host.showScreen(ScreenType::Intake);
     tree.clear();
     dumpTree(window, 0, tree);
@@ -500,7 +662,7 @@ void runAnalysisScreenshots(IDiagnosticsHost& host, const juce::File& dir, const
         }
     }
     auto log = std::make_shared<juce::String>();
-    if (!host.startDiagnosticSession(audio)) {
+    if (!host.startDiagnosticSession(audio, gScreenshotGenre)) {
         dir.getChildFile("analysis-gate-log.txt").replaceWithText("could not start a session\n");
         quitWith(1);
         return;
@@ -510,7 +672,7 @@ void runAnalysisScreenshots(IDiagnosticsHost& host, const juce::File& dir, const
 
     auto capture = [hostPtr, dir](const juce::String& name) {
         hostPtr->finishScreenTransition();
-        writePng(hostPtr->window(), dir.getChildFile(name + ".png"));
+        writeScreenPng(hostPtr->window(), dir.getChildFile(name + ".png"));
         // The component tree too, so a stray element on a results screen can
         // be found by its bounds (as 00-launch-tree.txt does for the launch).
         juce::String tree;
@@ -530,6 +692,7 @@ void runAnalysisScreenshots(IDiagnosticsHost& host, const juce::File& dir, const
     auto intakeStage = std::make_shared<int>(0); // 0 not started, 1 dropped
     auto intakeAt = std::make_shared<double>(0.0);
     auto exitCode = std::make_shared<int>(0);
+    auto cardOk = std::make_shared<bool>(true); // AUD-UX-002
     auto fixResult = std::make_shared<int>(0); // 0 pending, 1 rendered, 2 nothing to fix, -1 failed
     auto shotReleased = std::make_shared<bool>(false);
     auto releasedAt = std::make_shared<double>(0.0);
@@ -541,7 +704,7 @@ void runAnalysisScreenshots(IDiagnosticsHost& host, const juce::File& dir, const
     auto exPressAt = std::make_shared<double>(0.0);
     auto exSkipped = std::make_shared<PressedList>(); // disabled on the first pass: tried once more at the end
     auto exRetried = std::make_shared<bool>(false);
-    *poll = [hostPtr, safe, poll, log, capture, finish, dir, started, shotPending, shotReleased, releasedAt, shotChecked, fixResult, intakeStage, intakeAt, exitCode, audio, openSeenAt, exStage, exAt, exPressed, exIndex, exPressAt, exSkipped, exRetried] {
+    *poll = [hostPtr, safe, poll, log, capture, finish, dir, started, shotPending, shotReleased, releasedAt, shotChecked, fixResult, intakeStage, intakeAt, exitCode, cardOk, audio, openSeenAt, exStage, exAt, exPressed, exIndex, exPressAt, exSkipped, exRetried] {
         if (safe.getComponent() == nullptr) return;
         const auto t = (juce::Time::getMillisecondCounter() - started) / 1000.0;
         const auto g = hostPtr->gateSnapshot();
@@ -565,14 +728,16 @@ void runAnalysisScreenshots(IDiagnosticsHost& host, const juce::File& dir, const
             capture("20-dashboard-while-analyzing");
             *shotPending = true;
         }
-        // VIZ-F3: the results screens are compared image by image, so they are
-        // captured once the song timeline (measured in the background) is in
-        // - never half-filled - or after 20 s at the most.
+        // VIZ-F3: the results screens are compared image by image, so wait for
+        // both the measured song timeline and all service follow-ups to settle.
+        // The initial results gate can open while deep analysis is still in
+        // flight; capturing then leaves service-only cards half-filled.
         if (!g.pending && g.open && *openSeenAt < 0.0) *openSeenAt = t;
         // In for two polls in a row: the card has had a turn to draw it.
         static int timelinePolls = 0;
         timelinePolls = timeline_cache::find(audio.getFullPathName()) != nullptr ? timelinePolls + 1 : 0;
-        if (!g.pending && g.open && !*shotReleased && (timelinePolls >= 2 || t - *openSeenAt > 20.0)) {
+        const bool analysisSettled = !g.pending && g.open && g.pendingScans == 0 && !g.inFlight;
+        if (analysisSettled && !*shotReleased && (timelinePolls >= 2 || t - *openSeenAt > 20.0)) {
             capture("21-dashboard-results");
             // CON-2..8: each group card, one image per tab.
             for (auto& [groupId, card] : hostPtr->dashboardCardsForDiagnostics())
@@ -622,6 +787,11 @@ void runAnalysisScreenshots(IDiagnosticsHost& host, const juce::File& dir, const
                     *log << "fix check: " << g.verification << "\n";
                     hostPtr->showScreen(ScreenType::Issues);
                     capture("23-issues-after-fix");
+                    const auto card = hostPtr->checkFixCardForDiagnostics();
+                    *cardOk = card.problem.isEmpty();
+                    *log << "fix card: " << card.line << "\n"
+                         << (*cardOk ? juce::String("fix card: matches the rendered file")
+                                     : "FAIL: fix card - " + card.problem) << "\n";
                     hostPtr->showScreen(ScreenType::Dashboard);
                 }
             }
@@ -714,16 +884,33 @@ void runAnalysisScreenshots(IDiagnosticsHost& host, const juce::File& dir, const
                         if (n > 0) capture("33-export-" + juce::String(step));
                     }
                     hostPtr->showExportStepForDiagnostics(0);
+                    // UI reach: every tab row on every screen, then the
+                    // dialogs that need a session, with the song loaded.
+                    *log << "tabs: " << captureTabs(*hostPtr, dir, "34-tab") << " images\n";
+                    captureOverlays(*hostPtr, dir, "35-dialog", log.get());
+                    if (gA11yReport != juce::File()) {
+                        // AUD-CI-002: with populated cards, not an empty app.
+                        const int gaps = writeAccessibilityAudit(*hostPtr, gA11yReport);
+                        *log << "accessibility audit (song loaded): " << gaps << " gap(s)\n";
+                        if (gaps != 0) gCaptureProblems.add(juce::String(gaps) + " accessibility gap(s) - see " + gA11yReport.getFileName());
+                    }
+                    hostPtr->showScreen(ScreenType::Dashboard);
                     // A fix that did not render fails the run too (VER-3): its log
                     // line used to be the only trace, with exit code 0.
-                    *exitCode = (g.stemsAvailable && *fixResult > 0) ? 0 : 1;
+                    *exitCode = (g.stemsAvailable && *fixResult > 0 && *cardOk) ? 0 : 1;
                     if (gExerciseAll) hostPtr->playForDiagnostics(0.0, false);
                     // UX-12: Intake after a drop - detected context, Confirm, Create Session.
                     hostPtr->showScreen(ScreenType::Intake);
                     hostPtr->dropIntoIntakeForDiagnostics(audio);
                     *intakeStage = 1;
-                    *intakeAt = t;
-                } else if (hostPtr->intakeReadyForDiagnostics() || t - *intakeAt > 120.0) {
+                    // The clock now, not `t`: the full pass above ran inside
+                    // this callback for half a minute, so `t` dated the drop
+                    // that much too early. The capture then came half a
+                    // second after the drop and was read as "24 s after, the
+                    // instant meters still say ..." (AUD-UI-003).
+                    *intakeAt = (juce::Time::getMillisecondCounter() - started) / 1000.0;
+                } else if ((hostPtr->intakeReadyForDiagnostics() && t - *intakeAt > kIntakeSettleSeconds)
+                           || t - *intakeAt > 120.0) {
                     const bool ready = hostPtr->intakeReadyForDiagnostics();
                     capture("24-intake-after-drop");
                     *log << "intake after drop: " << (ready ? "Create Session ready" : "FAIL: not ready in 120 s")
@@ -876,7 +1063,7 @@ void runSoak(IDiagnosticsHost& host, const juce::File& audio, double minutes, co
                 audio = st->files[(st->cycle - 1) % st->files.size()];
             }
             st->current = audio.getFileName();
-            if (!hostPtr->startDiagnosticSession(audio)) {
+            if (!hostPtr->startDiagnosticSession(audio, {})) {
                 st->line("FAIL: cycle " + juce::String(st->cycle) + " could not start a session");
                 quitWith(1);
                 return;
@@ -946,6 +1133,78 @@ void runSoak(IDiagnosticsHost& host, const juce::File& audio, double minutes, co
     (*poll)();
 }
 
+namespace {
+
+/// AUD-CI-002: a diagnostics command line is checked before anything runs.
+/// The first run flag used to win and the rest were dropped without a word
+/// (--a11y-audit after --screenshot never ran). Returns the problem, or an
+/// empty string.
+juce::String commandLineProblem(const juce::StringArray& args)
+{
+    static const char* const kRuns[] = {"--screenshot=", "--a11y-audit=", "--ui-bench=", "--soak-audio="};
+    static const char* const kOptions[] = {"--theme=", "--render-scale=", "--window-size=", "--data-dir=",
+                                           "--screenshot-audio=", "--screenshot-genre=", "--exercise-all",
+                                           "--soak-minutes=", "--soak-log="};
+    juce::StringArray runs;
+    for (const auto& arg : args) {
+        if (!arg.startsWith("--")) continue;
+        bool known = false;
+        for (const char* run : kRuns)
+            if (arg.startsWith(run)) {
+                known = true;
+                if (runs.contains(run)) return "the flag " + juce::String(run) + " is given twice";
+                runs.add(run);
+            }
+        for (const char* option : kOptions)
+            known = known || arg.startsWith(option);
+        if (!known) return "unknown flag " + arg.upToFirstOccurrenceOf("=", true, false);
+    }
+    const bool shots = runs.contains("--screenshot=");
+    if (runs.size() > 1 && !(runs.size() == 2 && shots && runs.contains("--a11y-audit=")))
+        return "these runs cannot be combined: " + runs.joinIntoString(" ")
+               + " (only --screenshot with --a11y-audit can)";
+    const auto has = [&args](const char* flag) {
+        for (const auto& arg : args)
+            if (arg.startsWith(flag)) return true;
+        return false;
+    };
+    if (!shots && (has("--screenshot-audio=") || has("--screenshot-genre=") || has("--exercise-all")))
+        return "--screenshot-audio, --screenshot-genre and --exercise-all need --screenshot=<folder>";
+    if (has("--exercise-all") && !has("--screenshot-audio=")) return "--exercise-all needs --screenshot-audio=<file>";
+    if (!runs.contains("--soak-audio=") && (has("--soak-minutes=") || has("--soak-log=")))
+        return "--soak-minutes and --soak-log need --soak-audio=<file>";
+    if (has("--window-size=") && run_profile::requestedWindowSize().isEmpty())
+        return "--window-size wants WIDTHxHEIGHT between 640x480 and 7680x4320, for example --window-size=1024x640";
+    for (const auto& arg : args)
+        if (arg.startsWith("--screenshot-audio=") || arg.startsWith("--soak-audio=")) {
+            const juce::File audio(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            if (!audio.existsAsFile()) return "no such audio file: " + audio.getFullPathName();
+        }
+    return {};
+}
+
+/// --window-size=WxH: the window at that size, or - when the display is
+/// smaller than that and Windows will not make the window so large - the
+/// app laid out at that size for the capture alone.
+void applyRequestedWindowSize(IDiagnosticsHost& host)
+{
+    const auto wanted = run_profile::requestedWindowSize();
+    if (wanted.isEmpty()) return;
+    auto& content = host.window();
+    if (auto* top = content.getTopLevelComponent(); top != nullptr && top != &content)
+        top->centreWithSize(wanted.getWidth(), wanted.getHeight());
+    if (std::abs(content.getWidth() - wanted.getWidth()) > 2 || std::abs(content.getHeight() - wanted.getHeight()) > 2) {
+        juce::Logger::writeToLog("Diagnostics: the display cannot hold a " + juce::String(wanted.getWidth()) + " x "
+                                 + juce::String(wanted.getHeight()) + " window (got " + juce::String(content.getWidth())
+                                 + " x " + juce::String(content.getHeight()) + "); laying the app out at that size for the captures");
+        content.setSize(wanted.getWidth(), wanted.getHeight());
+    }
+    juce::Logger::writeToLog("Diagnostics: window size " + juce::String(content.getWidth()) + " x "
+                             + juce::String(content.getHeight()));
+}
+
+} // namespace
+
 bool scheduleFromCommandLine(IDiagnosticsHost& host)
 {
     juce::Component::SafePointer<juce::Component> safe(&host.window());
@@ -954,6 +1213,19 @@ bool scheduleFromCommandLine(IDiagnosticsHost& host)
     auto valueOf = [](const juce::String& arg) {
         return juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
     };
+    if (!run_profile::isDiagnosticsRun()) return false;
+    if (const auto problem = commandLineProblem(args); problem.isNotEmpty()) {
+        // Exit 2: the run was not attempted (1 means it ran and failed).
+        juce::Logger::writeToLog("Diagnostics: " + problem);
+        std::cerr << "Khensu Mixing: " << problem << std::endl;
+        for (const auto& arg : args)
+            if (arg.startsWith("--screenshot=")) {
+                valueOf(arg).createDirectory();
+                valueOf(arg).getChildFile("command-line-error.txt").replaceWithText(problem + "\n");
+            }
+        juce::Timer::callAfterDelay(200, [] { quitWith(2); });
+        return true;
+    }
     // --theme=light|high-contrast|dark: switch the palette before any run, so
     // --screenshot can capture each theme (the theme is not persisted).
     for (const auto& arg : args) {
@@ -968,6 +1240,9 @@ bool scheduleFromCommandLine(IDiagnosticsHost& host)
     for (const auto& arg : args)
         if (arg.startsWith("--render-scale="))
             gRenderScale = juce::jlimit(0.5f, 4.0f, arg.fromFirstOccurrenceOf("=", false, false).getFloatValue());
+    juce::File a11yReport;
+    for (const auto& arg : args)
+        if (arg.startsWith("--a11y-audit=")) a11yReport = valueOf(arg);
     // Each run starts 3 s after launch, once the window is laid out.
     for (const auto& arg : args) {
         if (arg.startsWith("--soak-audio=")) {
@@ -983,52 +1258,68 @@ bool scheduleFromCommandLine(IDiagnosticsHost& host)
                 if (other.startsWith("--soak-log=")) log = valueOf(other);
             }
             juce::Timer::callAfterDelay(3000, [safe, hostPtr, audio = valueOf(arg), minutes, log] {
-                if (safe.getComponent() != nullptr) runSoak(*hostPtr, audio, minutes, log);
-            });
-            return true;
-        }
-        if (arg.startsWith("--a11y-audit=")) {
-            // Every screen in the real app; exit 0 = clean, 1 = gaps. A
-            // whole-app check the unit tests can't do.
-            juce::Timer::callAfterDelay(3000, [safe, hostPtr, report = valueOf(arg)] {
-                if (safe.getComponent() != nullptr) quitWith(writeAccessibilityAudit(*hostPtr, report) == 0 ? 0 : 1);
+                if (safe.getComponent() == nullptr) return;
+                applyRequestedWindowSize(*hostPtr);
+                runSoak(*hostPtr, audio, minutes, log);
             });
             return true;
         }
         if (arg.startsWith("--ui-bench=")) {
             // JSON to <file>, exit 1 if any screen/frame/memory budget is exceeded.
             juce::Timer::callAfterDelay(3000, [safe, hostPtr, report = valueOf(arg)] {
-                if (safe.getComponent() != nullptr) quitWith(writeUiBenchmark(*hostPtr, report) == 0 ? 0 : 1);
+                if (safe.getComponent() == nullptr) return;
+                applyRequestedWindowSize(*hostPtr);
+                quitWith(writeUiBenchmark(*hostPtr, report) == 0 ? 0 : 1);
             });
             return true;
         }
         if (arg.startsWith("--screenshot=")) {
             // A PNG of the whole window as launched, then one per screen,
-            // plus each screen's component tree (bounds / visibility). With
-            // --screenshot-audio=<file>, afterwards analyse it in a throwaway
-            // session and capture the Dashboard during and after the
-            // analysis (the results gate), then delete that session.
+            // plus each screen's component tree (bounds / visibility) and
+            // each dialog. With --screenshot-audio=<file>, afterwards analyse
+            // it in a throwaway session and capture the Dashboard during and
+            // after the analysis (the results gate), every tab and the
+            // dialogs that need a session, then delete that session. With
+            // --a11y-audit=<file> too, the audit runs once the song is
+            // loaded (or after the screens, with no song).
             juce::File audio;
-            juce::File(valueOf(arg)).createDirectory();
-            gRunLog = std::make_unique<juce::FileLogger>(juce::File(valueOf(arg)).getChildFile("app-log.txt"),
-                                                         "Khensu screenshot run", 0);
-            juce::Logger::setCurrentLogger(gRunLog.get());
+            gShotDir = valueOf(arg);
+            gShotDir.createDirectory();
+            gShotDir.getChildFile("capture-problems.txt").deleteFile();
+            gShotDir.getChildFile("command-line-error.txt").deleteFile();
+            gShotDir.getChildFile("app-log.txt").deleteFile();
+            run_profile::addLogCopy(gShotDir.getChildFile("app-log.txt"), "Khensu screenshot run");
             for (const auto& other : args)
             {
                 if (other.startsWith("--screenshot-audio=")) audio = valueOf(other);
                 if (other == "--exercise-all") gExerciseAll = true;
+                if (other.startsWith("--screenshot-genre=")) gScreenshotGenre = other.fromFirstOccurrenceOf("=", false, false);
             }
-            juce::Timer::callAfterDelay(3000, [safe, hostPtr, dir = valueOf(arg), audio] {
+            juce::Timer::callAfterDelay(3000, [safe, hostPtr, dir = gShotDir, audio, a11yReport] {
                 if (safe.getComponent() == nullptr) return;
+                applyRequestedWindowSize(*hostPtr);
                 const int written = writeScreenshots(*hostPtr, dir);
                 if (audio.existsAsFile()) {
+                    gA11yReport = a11yReport;
                     runAnalysisScreenshots(*hostPtr, dir, audio); // quits when that finishes
                     return;
                 }
-                quitWith(written > 0 ? 0 : 1);
+                int code = written > 0 ? 0 : 1;
+                if (a11yReport != juce::File() && writeAccessibilityAudit(*hostPtr, a11yReport) != 0) code = 1;
+                quitWith(code);
             });
             return true;
         }
+    }
+    if (a11yReport != juce::File()) {
+        // On its own: every screen in the real app with no song; exit 0 =
+        // clean, 1 = gaps. A whole-app check the unit tests can't do.
+        juce::Timer::callAfterDelay(3000, [safe, hostPtr, a11yReport] {
+            if (safe.getComponent() == nullptr) return;
+            applyRequestedWindowSize(*hostPtr);
+            quitWith(writeAccessibilityAudit(*hostPtr, a11yReport) == 0 ? 0 : 1);
+        });
+        return true;
     }
     return false;
 }
